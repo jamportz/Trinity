@@ -706,7 +706,7 @@ Trinity.prototype.onClick = function(event)
 {
     if (this.onTrinityLink)
     {
-        window.open("https://github.com/portsmouth/Trinity");
+        window.open("https://github.com/jamportz/Trinity");
     }
     event.preventDefault();
 }
