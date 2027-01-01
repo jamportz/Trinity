@@ -79,6 +79,7 @@ Renderer.defaultSettings = function()
         craterColor: [0.24, 0.20, 0.16],
         mountains: false,
         sea: false,                     // is the ground water?
+        bushes: 0.0,                    // how common are they, from 0 to 1?
 
         // Collider
         colliderSpec: [0.5, 0.5, 0.5],
@@ -164,6 +165,7 @@ Renderer.prototype.compileShaders = function()
         'upsample':   Shaders['render-upsample'],
         'ground':     indirect + Shaders['render-ground'],
         'sky':        Shaders['render-sky'],
+        'soil':       Shaders['render-soil'],
         'bloom-down': Shaders['render-bloom-down'],
         'bloom-up':   Shaders['render-bloom-up'],
         'exposure':   Shaders['render-exposure'],
@@ -176,6 +178,21 @@ Renderer.prototype.compileShaders = function()
         if (this.programs[name] && this.programs[name].source == source) continue;
         this.new_programs[name] = Object.assign(new GLU.Program(name, source, (name == 'lines') ? Shaders['render-lines-vertex'] : undefined), { source: source });
     }
+}
+
+/** Draw the pattern of the ground, when it is first needed (see render-soil.glsl) */
+Renderer.prototype.getSoil = function()
+{
+    if (!this.soil)
+    {
+        this.soil = new GLU.RenderTarget([new GLU.Texture([1024, 1024], 'rgba8', {linear: true, repeat: true, mips: true, slanted: true})]);
+        this.soil.bind();
+        this.programs['soil'].bind();
+        GLU.drawFullscreen();
+        gl.bindTexture(gl.TEXTURE_2D, this.soil.textures[0].glName);
+        gl.generateMipmap(gl.TEXTURE_2D);
+    }
+    return this.soil.textures[0];
 }
 
 /** Would finishShaders return at once? */
@@ -606,6 +623,8 @@ Renderer.prototype.renderJobs = function*(solver)
         uClouds: air*S.clouds,
         uMountains: S.mountains && S.ground,
         uSea: S.sea,
+        uBushes: S.bushes,
+        soil_sampler: this.getSoil(),
         uCraterColor: S.craterColor,
         uTransparent: this.transparent,
         uColliderDiffuse: S.colliderDiffuse,

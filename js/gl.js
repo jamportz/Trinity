@@ -307,7 +307,7 @@ uniform int ZERO; // (this is never set. Starting a loop from it stops compilers
     * @constructor
     * @param {number[]} size  - [width, height]
     * @param {string} format  - one of the names in formatInfo
-    * @param {object} [options] - {linear: bilinear filtering, repeat: wrap around, mips: allocate a mip chain, data: initial texels}
+    * @param {object} [options] - {linear: bilinear filtering, repeat: wrap around, mips: allocate a mip chain, slanted: average over long thin areas, data: initial texels}
     */
     this.Texture = function(size, format, options={})
     {
@@ -321,6 +321,8 @@ uniform int ZERO; // (this is never set. Starting a loop from it stops compilers
         gl.bindTexture(gl.TEXTURE_2D, this.glName);
         gl.texStorage2D(gl.TEXTURE_2D, this.levels, this.info.internal, size[0], size[1]);
         setSampling(gl.TEXTURE_2D, options.linear && this.info.filter, options.repeat, this.levels > 1);
+        let anisotropic = options.slanted && gl.getExtension('EXT_texture_filter_anisotropic');
+        if (anisotropic) gl.texParameterf(gl.TEXTURE_2D, anisotropic.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16.0, gl.getParameter(anisotropic.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
         if (options.data)
             gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, size[0], size[1], this.info.format, dataType(options.data, this.info), options.data);
     }

@@ -9,6 +9,11 @@ uniform bool  uMountains;
 uniform bool  uSea;                // is the ground water?
 uniform float uClouds;             // amount of cloud, high above
 
+#if !defined(HAS_STRUCTURE) || defined(HAS_MODEL)
+#define HAS_SOIL
+uniform sampler2D soil_sampler;    // (see render-soil.glsl)
+uniform float uBushes;             // how common are they, from 0 to 1?
+#endif
 uniform vec3  uCraterColor;
 uniform vec2  uHills;              // height of the highest ground, and the slope of the steepest
 
@@ -202,12 +207,12 @@ vec3 colliderRadiance(in vec3 pos, in vec3 dir)
 
 /////////////////////////////// ground ///////////////////////////////
 
-Surface groundSurface(in vec3 pos, in float dist)
+Surface groundSurface(in vec3 pos, in vec3 dir, in float dist)
 {
     vec3 albedo = uGroundColor;
     vec3 s = fromCenter(pos);
 
-    // Patches of soil and scrub, over a range of scales above the size of a pixel
+    // Patches of soil, over a range of scales above the size of a pixel
     float pixel = dist*dist*uTanHalfFov*2.0/uResolution.y/max(1.0, abs(uCamPos.y - uVolMin.y));
     float scale = 1000.0*uDL;
     float value = 0.0;
@@ -217,6 +222,9 @@ Surface groundSurface(in vec3 pos, in float dist)
     {
         float visible = smoothstep(1.0, 4.0, scale/pixel);
         if (visible <= 0.0) break;
+#ifdef HAS_SOIL
+        if (scale < 90.0 && n > 1) break; // (the rest comes from the pattern below)
+#endif
         vec2 q = pos.xz/scale + 17.3*float(n);
         float a = noise2(q);
         value += visible*amplitude*(a - 0.5);
@@ -231,6 +239,33 @@ Surface groundSurface(in vec3 pos, in float dist)
     value *= 0.3;
 #endif
     albedo *= clamp(1.0 + 0.45*value, 0.3, 1.8);
+#ifdef HAS_SOIL
+    // Finer details, averaged over the area seen by a pixel, which is long and thin when looking at the ground from low down
+    vec2 along = dist*uTanHalfFov*2.0/uResolution.y*normalize(dir.xz + vec2(1.0e-6, 0.0));
+    vec2 across = vec2(-along.y, along.x);
+    along *= min(40.0, 1.0/max(1.0e-3, abs(dir.y)));
+    const mat2 turn = mat2(0.80, 0.60, -0.60, 0.80);
+    vec4 near = textureGrad(soil_sampler, s.xz/7.3, across/7.3, along/7.3);
+    vec4 wide = textureGrad(soil_sampler, turn*s.xz/53.0 + 0.31, turn*across/53.0, turn*along/53.0);
+    vec4 broad = textureGrad(soil_sampler, turn*(turn*s.xz)/410.0 + 0.17, turn*(turn*across)/410.0, turn*(turn*along)/410.0);
+    albedo *= clamp(1.0 + 1.1*(near.x - 0.5) + 1.3*(wide.x - 0.5) + 1.3*(broad.x - 0.5), 0.35, 1.8);
+    slope += 1.6*(near.zw - 0.5) + 0.8*(transpose(turn)*(wide.zw - 0.5));
+    if (uBushes > 0.0)
+    {
+        // Bushes, which hide more of the ground between them when seen from low down, and their shadows
+        const float SIZE = 67.0;
+        const float HEIGHT = 1.0;
+        float common_ = uBushes*smoothstep(0.30, 0.62, broad.x + 0.5*(wide.x - 0.5) + 0.25*value + 0.08);
+        vec4 plants = textureGrad(soil_sampler, s.zx/SIZE, across.yx/SIZE, along.yx/SIZE);
+        vec2 towards = s.xz + 0.5*HEIGHT*uSunDir.xz/max(0.15, uSunDir.y);
+        float shade = textureGrad(soil_sampler, towards.yx/SIZE, across.yx/SIZE, along.yx/SIZE).y;
+        float lean = min(20.0, 0.35*length(dir.xz)/max(0.01, abs(dir.y)));
+        float cover = common_*(1.0 - pow(1.0 - min(0.999, plants.y), 1.0 + lean));
+        albedo *= 1.0 - 0.75*common_*shade*(1.0 - cover);
+        albedo = mix(albedo, mix(vec3(0.115, 0.115, 0.065), 0.35*uGroundColor, 0.35), cover);
+        slope = mix(slope, 4.0*(plants.wz - 0.5), cover);
+    }
+#endif
 #ifdef HAS_GROUND_REMAP
     groundRemap(s, uTime, albedo);
 #endif
@@ -300,10 +335,18 @@ vec3 addMountains(in vec3 L, in vec3 dir)
         float ridge = 0.0;
         float a = 0.5;
         for (int n=ZERO; n<7; ++n) { ridge += a*noise1(x); x = 2.17*x + 1.3; a *= 0.48; }
-        float height = (0.014 + 0.012*r)*smoothstep(0.25, 0.85, ridge) * (0.6 + 0.4*sin(azimuth*2.0 + 2.1*r));
+        float height = (0.018 + 0.014*r)*smoothstep(0.25, 0.85, ridge)*(0.6 + 0.4*sin(azimuth*2.0 + 2.1*r));
         float cover = smoothstep(-edge, edge, height - dir.y);
-        vec3 rock = uGroundColor*(uSunLight*max(0.1, 0.5*uSunDir.y) + PI_*skyRadiance(vec3(0.0, 1.0, 0.0)))/PI_*0.5;
-        L = mix(L, mix(rock, haze, 0.72 + 0.11*r), cover);
+        if (cover <= 0.0) continue;
+
+        // Ridges run down from the top, and face the sun on one side
+        vec2 q = vec2(azimuth*(70.0 + 20.0*r) + 7.1*r, dir.y*(420.0 - 90.0*r));
+        q.x += 1.3*noise2(0.5*q + 5.0) + 0.5*noise2(1.7*q);
+        float facing = 1.6*(noise2(q + vec2(0.25, 0.0)) - noise2(q)) + 0.8*(noise2(2.7*q + vec2(0.3, 0.0)) - noise2(2.7*q));
+        vec2 side = normalize(vec2(-dir.z, dir.x));
+        float cosine = clamp(0.35*uSunDir.y - 0.45*dot(uSunDir.xz, normalize(dir.xz)) + 2.2*facing*dot(uSunDir.xz, side), 0.0, 1.0);
+        vec3 rock = 0.55*uGroundColor*(uSunLight*cosine + PI_*skyRadiance(vec3(0.0, 1.0, 0.0)))/PI_;
+        L = mix(L, mix(rock, haze, 0.50 + 0.15*r), cover);
     }
     return L;
 }
@@ -329,7 +372,7 @@ void main()
     {
         solid = true;
         t = tg;
-        surface = groundSurface(pos + t*dir, t);
+        surface = groundSurface(pos + t*dir, dir, t);
     }
     float t0, t1, tc;
     if (intersectBox(pos, dir, uVolMin, uVolMax, t0, t1) && traceCollider(pos, dir, max(t0, 0.0), min(t1, t), tc))

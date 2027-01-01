@@ -1796,6 +1796,11 @@ uniform bool  uMountains;
 uniform bool  uSea;                // is the ground water?
 uniform float uClouds;             // amount of cloud, high above
 
+#if !defined(HAS_STRUCTURE) || defined(HAS_MODEL)
+#define HAS_SOIL
+uniform sampler2D soil_sampler;    // (see render-soil.glsl)
+uniform float uBushes;             // how common are they, from 0 to 1?
+#endif
 uniform vec3  uCraterColor;
 uniform vec2  uHills;              // height of the highest ground, and the slope of the steepest
 
@@ -1989,12 +1994,12 @@ vec3 colliderRadiance(in vec3 pos, in vec3 dir)
 
 /////////////////////////////// ground ///////////////////////////////
 
-Surface groundSurface(in vec3 pos, in float dist)
+Surface groundSurface(in vec3 pos, in vec3 dir, in float dist)
 {
     vec3 albedo = uGroundColor;
     vec3 s = fromCenter(pos);
 
-    // Patches of soil and scrub, over a range of scales above the size of a pixel
+    // Patches of soil, over a range of scales above the size of a pixel
     float pixel = dist*dist*uTanHalfFov*2.0/uResolution.y/max(1.0, abs(uCamPos.y - uVolMin.y));
     float scale = 1000.0*uDL;
     float value = 0.0;
@@ -2004,6 +2009,9 @@ Surface groundSurface(in vec3 pos, in float dist)
     {
         float visible = smoothstep(1.0, 4.0, scale/pixel);
         if (visible <= 0.0) break;
+#ifdef HAS_SOIL
+        if (scale < 90.0 && n > 1) break; // (the rest comes from the pattern below)
+#endif
         vec2 q = pos.xz/scale + 17.3*float(n);
         float a = noise2(q);
         value += visible*amplitude*(a - 0.5);
@@ -2018,6 +2026,33 @@ Surface groundSurface(in vec3 pos, in float dist)
     value *= 0.3;
 #endif
     albedo *= clamp(1.0 + 0.45*value, 0.3, 1.8);
+#ifdef HAS_SOIL
+    // Finer details, averaged over the area seen by a pixel, which is long and thin when looking at the ground from low down
+    vec2 along = dist*uTanHalfFov*2.0/uResolution.y*normalize(dir.xz + vec2(1.0e-6, 0.0));
+    vec2 across = vec2(-along.y, along.x);
+    along *= min(40.0, 1.0/max(1.0e-3, abs(dir.y)));
+    const mat2 turn = mat2(0.80, 0.60, -0.60, 0.80);
+    vec4 near = textureGrad(soil_sampler, s.xz/7.3, across/7.3, along/7.3);
+    vec4 wide = textureGrad(soil_sampler, turn*s.xz/53.0 + 0.31, turn*across/53.0, turn*along/53.0);
+    vec4 broad = textureGrad(soil_sampler, turn*(turn*s.xz)/410.0 + 0.17, turn*(turn*across)/410.0, turn*(turn*along)/410.0);
+    albedo *= clamp(1.0 + 1.1*(near.x - 0.5) + 1.3*(wide.x - 0.5) + 1.3*(broad.x - 0.5), 0.35, 1.8);
+    slope += 1.6*(near.zw - 0.5) + 0.8*(transpose(turn)*(wide.zw - 0.5));
+    if (uBushes > 0.0)
+    {
+        // Bushes, which hide more of the ground between them when seen from low down, and their shadows
+        const float SIZE = 67.0;
+        const float HEIGHT = 1.0;
+        float common_ = uBushes*smoothstep(0.30, 0.62, broad.x + 0.5*(wide.x - 0.5) + 0.25*value + 0.08);
+        vec4 plants = textureGrad(soil_sampler, s.zx/SIZE, across.yx/SIZE, along.yx/SIZE);
+        vec2 towards = s.xz + 0.5*HEIGHT*uSunDir.xz/max(0.15, uSunDir.y);
+        float shade = textureGrad(soil_sampler, towards.yx/SIZE, across.yx/SIZE, along.yx/SIZE).y;
+        float lean = min(20.0, 0.35*length(dir.xz)/max(0.01, abs(dir.y)));
+        float cover = common_*(1.0 - pow(1.0 - min(0.999, plants.y), 1.0 + lean));
+        albedo *= 1.0 - 0.75*common_*shade*(1.0 - cover);
+        albedo = mix(albedo, mix(vec3(0.115, 0.115, 0.065), 0.35*uGroundColor, 0.35), cover);
+        slope = mix(slope, 4.0*(plants.wz - 0.5), cover);
+    }
+#endif
 #ifdef HAS_GROUND_REMAP
     groundRemap(s, uTime, albedo);
 #endif
@@ -2087,10 +2122,18 @@ vec3 addMountains(in vec3 L, in vec3 dir)
         float ridge = 0.0;
         float a = 0.5;
         for (int n=ZERO; n<7; ++n) { ridge += a*noise1(x); x = 2.17*x + 1.3; a *= 0.48; }
-        float height = (0.014 + 0.012*r)*smoothstep(0.25, 0.85, ridge) * (0.6 + 0.4*sin(azimuth*2.0 + 2.1*r));
+        float height = (0.018 + 0.014*r)*smoothstep(0.25, 0.85, ridge)*(0.6 + 0.4*sin(azimuth*2.0 + 2.1*r));
         float cover = smoothstep(-edge, edge, height - dir.y);
-        vec3 rock = uGroundColor*(uSunLight*max(0.1, 0.5*uSunDir.y) + PI_*skyRadiance(vec3(0.0, 1.0, 0.0)))/PI_*0.5;
-        L = mix(L, mix(rock, haze, 0.72 + 0.11*r), cover);
+        if (cover <= 0.0) continue;
+
+        // Ridges run down from the top, and face the sun on one side
+        vec2 q = vec2(azimuth*(70.0 + 20.0*r) + 7.1*r, dir.y*(420.0 - 90.0*r));
+        q.x += 1.3*noise2(0.5*q + 5.0) + 0.5*noise2(1.7*q);
+        float facing = 1.6*(noise2(q + vec2(0.25, 0.0)) - noise2(q)) + 0.8*(noise2(2.7*q + vec2(0.3, 0.0)) - noise2(2.7*q));
+        vec2 side = normalize(vec2(-dir.z, dir.x));
+        float cosine = clamp(0.35*uSunDir.y - 0.45*dot(uSunDir.xz, normalize(dir.xz)) + 2.2*facing*dot(uSunDir.xz, side), 0.0, 1.0);
+        vec3 rock = 0.55*uGroundColor*(uSunLight*cosine + PI_*skyRadiance(vec3(0.0, 1.0, 0.0)))/PI_;
+        L = mix(L, mix(rock, haze, 0.50 + 0.15*r), cover);
     }
     return L;
 }
@@ -2116,7 +2159,7 @@ void main()
     {
         solid = true;
         t = tg;
-        surface = groundSurface(pos + t*dir, t);
+        surface = groundSurface(pos + t*dir, dir, t);
     }
     float t0, t1, tc;
     if (intersectBox(pos, dir, uVolMin, uVolMax, t0, t1) && traceCollider(pos, dir, max(t0, 0.0), min(t1, t), tc))
@@ -2270,6 +2313,81 @@ void main()
         t = tnext;
     }
     sky_out = vec4(L, 1.0);
+}
+`,
+
+'render-soil': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// A pattern for the surface of the ground, which repeats seamlessly: soil, stones and bushes. This is drawn once, then looked up at several
+// scales (see groundSurface, in render-scene.glsl). Graphics cards can average it over the long thin area seen by a pixel close to the horizon.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+in vec2 vTexCoord;
+layout(location = 0) out vec4 soil_out;  // lightness of the soil, fraction covered by bushes, and slope in each direction (all from 0 to 1)
+
+float hash(in ivec2 cell, in int period, in uint seed)
+{
+    // PCG, see "Hash Functions for GPU Rendering", Jarzynski & Olano (2020)
+    uvec2 q = uvec2((cell % period + period) % period);
+    uint state = (q.x + 1024u*q.y + seed*1048576u)*747796405u + 2891336453u;
+    uint w = ((state >> ((state >> 28u) + 4u)) ^ state)*277803737u;
+    return float(((w >> 22u) ^ w) >> 8u)/16777216.0;
+}
+
+float noise(in vec2 p, in int period, in uint seed)
+{
+    ivec2 i = ivec2(floor(p));
+    vec2 f = p - vec2(i);
+    f = f*f*f*(f*(f*6.0 - 15.0) + 10.0);
+    return mix(mix(hash(i, period, seed), hash(i + ivec2(1, 0), period, seed), f.x), mix(hash(i + ivec2(0, 1), period, seed), hash(i + ivec2(1, 1), period, seed), f.x), f.y);
+}
+
+float bumps(in vec2 uv)
+{
+    float sum = 0.0;
+    float amplitude = 0.5;
+    int period = 6;
+    for (int n=0; n<7; ++n)
+    {
+        sum += amplitude*noise(uv*float(period), period, uint(n));
+        amplitude *= 0.55;
+        period = 2*period + 1;
+    }
+    return sum; // (about 1.1 at most)
+}
+
+// Scattered bushes. Returns how high this is above the ground, relative to the tallest
+float bushes(in vec2 uv, in int period, in float common_, in uint seed)
+{
+    vec2 p = uv*float(period);
+    ivec2 cell = ivec2(floor(p));
+    float highest = 0.0;
+    for (int j=-1; j<=1; ++j)
+    for (int i=-1; i<=1; ++i)
+    {
+        ivec2 c = cell + ivec2(i, j);
+        if (hash(c, period, seed) > common_) continue;
+        vec2 center = vec2(c) + vec2(hash(c, period, seed + 1u), hash(c, period, seed + 2u));
+        float radius = mix(0.10, 0.34, pow(hash(c, period, seed + 3u), 1.6));
+        float ragged = 1.0 + 0.9*(noise(uv*float(period*9), period*9, seed + 4u) - 0.5) + 0.5*(noise(uv*float(period*23), period*23, seed + 5u) - 0.5);
+        float r = length(p - center)/(radius*ragged);
+        highest = max(highest, radius/0.34*sqrt(max(0.0, 1.0 - r*r)));
+    }
+    return highest;
+}
+
+float plants(in vec2 uv) { return max(bushes(uv, 17, 0.75, 20u), 0.7*bushes(uv, 29, 0.5, 30u)); }
+
+void main()
+{
+    vec2 uv = vTexCoord;
+    vec2 e = vec2(1.0/1024.0, 0.0);
+    float height = bumps(uv);
+    float plant = plants(uv);
+    vec2 slope = 0.02*vec2(bumps(uv + e.xy) - height, bumps(uv + e.yx) - height)/e.x;
+    if (plant > 0.0) slope = 0.035*vec2(plants(uv + e.xy) - plants(uv - e.xy), plants(uv + e.yx) - plants(uv - e.yx))/(2.0*e.x);
+    float stones = smoothstep(0.80, 0.86, noise(uv*211.0, 211, 11u))*smoothstep(0.45, 0.6, noise(uv*13.0, 13, 12u));
+    soil_out = vec4(clamp(height/1.1 + 0.25*stones, 0.0, 1.0), smoothstep(0.0, 0.25, plant), clamp(0.5 + 0.25*slope, 0.0, 1.0));
 }
 `,
 

@@ -46,8 +46,8 @@ uniform float humidity;       // {"name":"humidity", "label":"Humidity", "min":0
 uniform float smoke_opacity;  // {"name":"smoke_opacity", "label":"Thickness of smoke", "min":0.0, "max":2.0, "step":0.01, "default":0.5}
 uniform float hot_gas;        // {"name":"hot_gas", "label":"Thickness of hot gas", "min":0.0, "max":1.0, "step":0.01, "default":0.05}
 uniform float dust_opacity;   // {"name":"dust_opacity", "label":"Thickness of dust", "min":0.0, "max":2.0, "step":0.01, "default":0.3}
-uniform vec3 smoke_color;     // {"name":"smoke_color", "label":"Color of smoke", "default":[0.72, 0.56, 0.43]}
-uniform vec3 dust_color;      // {"name":"dust_color", "label":"Color of dust", "default":[0.86, 0.73, 0.57]}
+uniform vec3 smoke_color;     // {"name":"smoke_color", "label":"Color of smoke", "default":[0.90, 0.78, 0.66]}
+uniform vec3 dust_color;      // {"name":"dust_color", "label":"Color of dust", "default":[0.95, 0.87, 0.75]}
 
 const float STEFAN_BOLTZMANN = 5.67e-8;
 
@@ -427,7 +427,7 @@ add('Trinity', 'Trinity',
         group: 'Nuclear',
         description: 'The first nuclear test: 21 kilotons, on a 30 m tower in the New Mexico desert, 16 July 1945. Or try one of the others in the same place.',
         solver: Object.assign({}, physics, { max_timesteps: 100000, air_pressure: 8.5e4, air_temperature: 295.0 }),
-        renderer: Object.assign({}, appearance, { sunLatitude: 28.0, sunLongitude: 155.0, turbidity: 3.0, contrast: 1.35, mountains: true, groundColor: [0.40, 0.31, 0.22] }),
+        renderer: Object.assign({}, appearance, { sunLatitude: 28.0, sunLongitude: 155.0, turbidity: 3.0, exposure: 1.3, contrast: 1.55, mountains: true, bushes: 0.8, groundColor: [0.40, 0.31, 0.22] }),
         parameters: {},
         programs: { common, initial, inject, influence, collide, render }
     });
