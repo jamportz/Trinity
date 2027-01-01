@@ -68,7 +68,7 @@ Trinity.prototype.create_graphics = function()
     this.step = null;       // the timestep being worked out, and
     this.picture = null;    // the picture being drawn, if nothing is moving (see advance)
     this.solver = new Solver();
-    this.solver.most_substeps = 12;
+    this.solver.most_substeps = 20;
     this.solver.hold = () => this.keep_waiting();
     this.renderer = new Renderer();
 }

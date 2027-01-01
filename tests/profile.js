@@ -30,6 +30,13 @@ Profile.until = async function(time, seconds=40.0)
 /** Watch it for some seconds, without interfering */
 Profile.rate = async function(seconds=3.0)
 {
+    // (browsers take up to a second to notice that a page is visible again)
+    for (let n=0, last=performance.now(); n<10; ++n)
+    {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (performance.now() - last > 500.0) n = 0;
+        last = performance.now();
+    }
     let step = trinity.solver.frame, image = trinity.renderer.sample_index, shown = trinity.solver.shown_time, start = performance.now();
     let frames = 0, worst = 0.0, last = start;
     let loop = () => {

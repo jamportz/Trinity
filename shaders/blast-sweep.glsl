@@ -18,6 +18,7 @@ uniform sampler3D aperture_sampler;
 uniform float uH;            // voxel size before this substep
 uniform float uHnew;         // and after it
 uniform vec3  uAnchor;       // fixed point of the expansion, as a fraction of the domain
+uniform float uStrong;       // how strong is the shock wave, from zero to one?
 
 #if AXIS == 0
     #define E ivec3(1, 0, 0)
@@ -163,9 +164,9 @@ void flux(in vec4 aL, in vec4 bL, in vec4 aR, in vec4 bR, in float w, in float p
         // Reducing the dissipation of sound where there is little flow through the face prevents strong shocks which are aligned
         // with the grid from growing spurious bumps: "A shock-stable modification of the HLLC Riemann
         // solver with reduced numerical dissipation", Fleischmann, Adami & Adams (2020)
+        // (But neighboring voxels start to oscillate without it. So only do this while it is needed)
         float mach = max(abs(uL_)/cL, abs(uR_)/cR);
-        // (but some is needed to stop neighboring voxels from oscillating)
-        float f = max(0.25, sin(min(1.0, mach/0.1)*1.5707963));
+        float f = mix(1.0, max(0.25, sin(min(1.0, mach/0.1)*1.5707963)), uStrong);
 
         // A little mixing across the boundary between hot and cold gas keeps its instabilities resolved by the grid
         float mixing = max(abs(SM), 0.06*min(cL, cR));

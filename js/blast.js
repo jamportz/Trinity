@@ -33,6 +33,7 @@ Blast.prototype.allocate = function()
     });
     if (!ok) { this.textures = []; return false; }
     this.requested = false;
+    this.front = null;
     this.speed = new GLU.RenderTarget([new GLU.Texture([N[0], N[1]], 'rgba32f')]);
     return true;
 }
@@ -107,12 +108,14 @@ Blast.prototype.step = function*(solver, time, dt)
     if (!(substeps < 2000)) { console.warn('[Trinity] the blast solution became unstable'); substeps = 1; }
     this.substeps = substeps;
     let sub = dt/substeps;
+    let overpressure = this.front ? this.front.pressure/solver.settings.air_pressure : 100.0;
+    let strong = Math.min(1.0, Math.max(0.0, (overpressure - 8.0)/16.0));
     for (let n=0; n<substeps; ++n)
     {
         let h0 = solver.domainAt(time + n*sub).dL;
         let h1 = solver.domainAt(time + (n + 1)*sub).dL;
         // One sweep along each axis, in alternating order so that the splitting error cancels
         for (const axis of ((solver.frame + n) % 2) ? ['z', 'y', 'x'] : ['x', 'y', 'z'])
-            yield* this.update(solver, 'blast-sweep-' + axis, { uDt: sub, uH: h0, uHnew: h1, uAnchor: solver.domain.anchor, aperture_sampler: solver.aperture });
+            yield* this.update(solver, 'blast-sweep-' + axis, { uDt: sub, uH: h0, uHnew: h1, uAnchor: solver.domain.anchor, uStrong: strong, aperture_sampler: solver.aperture });
     }
 }

@@ -561,7 +561,7 @@ Solver.prototype.restart = function()
     this.frame = 0;
     this.time = 0.0;
     this.budget_request = null;
-    if (this.blast) this.blast.requested = false;
+    if (this.blast) { this.blast.requested = false; this.blast.front = null; }
     if (this.N) { this.domain = this.domainAt(0.0); this.settle(); }
 }
 

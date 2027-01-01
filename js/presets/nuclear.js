@@ -359,7 +359,7 @@ function fit(name, { N, size, smallest, growing, blast, spreading, timestep, dur
         solver: {
             Nx: N[0], Ny: N[1], Nz: N[2], voxel_size: round(size*extent/N[0]), explosion: name,
             // (each step is shown for 1/12 s, see Trinity.advance_film, so this starts off in slow motion)
-            timestep: round(timestep*slower), timestep_start: round(0.0006*scale), timestep_growth: 0.05,
+            timestep: round(timestep*slower), timestep_start: round(0.0006*scale), timestep_growth: 0.07,
             growth_time: round(spreading*larger*extent/slower), growth_power: 1.0, early_scale: round(first), early_time: round(growing*larger*larger*extent),
             blast_duration: round(blast*extent + Math.max(0.0, height - 200.0)/350.0*scale), max_time: duration ? round(duration*slower) : 0.0
         },
@@ -418,7 +418,7 @@ const physics = {
 };
 
 add('Trinity', 'Trinity',
-    { N: [160, 128, 160], size: 640.0, smallest: 0.4, growing: 0.06, blast: 1.0, spreading: 10.0, timestep: 0.125, duration: 45.0, camera: { pos: [0.0, 45.0, 660.0], tar: [0.0, 165.0, 0.0] } },
+    { N: [160, 128, 160], size: 640.0, smallest: 0.4, growing: 0.06, blast: 0.65, spreading: 10.0, timestep: 0.125, duration: 45.0, camera: { pos: [0.0, 45.0, 660.0], tar: [0.0, 165.0, 0.0] } },
     {
         group: 'Nuclear',
         description: 'The first nuclear test: 21 kilotons, on a 30 m tower in the New Mexico desert, 16 July 1945. Or try one of the others in the same place.',
