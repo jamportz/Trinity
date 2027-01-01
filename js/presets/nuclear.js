@@ -405,9 +405,9 @@ function add(name, explosion, suits, preset)
             solver: Object.assign({}, fitted.solver, preset.solver),
             parameters: Object.assign({}, preset.parameters, fitted.parameters),
             bomb: fitted.parameters,
-            // (with the sun over the shoulder of the camera)
+            // (with the sun to the left of the camera, and behind it)
             renderer: Object.assign({}, preset.renderer, { turbidity: Number((preset.renderer.turbidity/fitted.clarity).toPrecision(2)) },
-                                    view ? { sunLongitude: Math.round(Math.atan2(view[2], view[0])*180.0/Math.PI + 50.0) } : {}),
+                                    view ? { sunLongitude: (Math.round(Math.atan2(view[2], view[0])*180.0/Math.PI) + 295) % 360 } : {}),
             camera: fitted.camera
         });
     };
@@ -416,7 +416,7 @@ function add(name, explosion, suits, preset)
 
 const appearance = {
     extinctionScale: 0.0, emissionScale: 0.0, anisotropy: 0.3, shadow_steps: 5,
-    sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.0, 1.0, 1.0], sunPower: 0.0, turbidity: 6.0,
+    sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.1, 1.0, 0.88], sunPower: 0.0, turbidity: 6.0,
     tonemapper: 'filmic', exposure: 0.7, auto_exposure: true, highlights: 0.7, saturation: 1.2, contrast: 1.2, bloom: 0.06,
     ground: true, show_bounds: false
 };
@@ -483,7 +483,7 @@ const cityInject = insert(inject, '    vec3 X = fromGroundZero(wsP, L);\n', `
 `).replace('dust_lift*0.02*', 'dust_lift*0.006*');
 
 add('City', 'Hiroshima',
-    { N: [192, 112, 192], size: 3168.0, smallest: 0.25, growing: 1.2, blast: 3.6, spreading: 40.0, timestep: 0.125, duration: 60.0, camera: { pos: [-1254.0, 420.0, 1696.0], tar: [0.0, 330.0, 0.0] }, closeness: 0.4 },
+    { N: [192, 112, 192], size: 3168.0, smallest: 0.25, growing: 1.2, blast: 3.6, spreading: 40.0, timestep: 0.125, duration: 80.0, camera: { pos: [-1254.0, 420.0, 1696.0], tar: [0.0, 390.0, 0.0] }, closeness: 0.4 },
     {
         group: 'Nuclear',
         description: 'What one of these bombs would do to a city. The shock wave, falling buildings, dust and fires are all simulated.',
@@ -491,8 +491,8 @@ add('City', 'Hiroshima',
             max_timesteps: 100000, air_pressure: 1.013e5, air_temperature: 293.0, billow_size: 4.0,
             structure: { city: 'new-york', width: 6000, voxel: 4.0 }, fire_speed: 3.0, always_label: true, start_paused: true, start_label: 'Detonate'
         }),
-        renderer: Object.assign({}, appearance, { sunLatitude: 26.0, sunLongitude: 205.0, turbidity: 10.0, clouds: 0.6, groundColor: [0.27, 0.27, 0.22], exposure: 1.4, highlights: 0.5, saturation: 1.25, contrast: 1.35, bloom: 0.05 }),
-        parameters: { humidity: 0.45, dust_color: [0.60, 0.53, 0.45] },
+        renderer: Object.assign({}, appearance, { sunLatitude: 20.0, sunLongitude: 205.0, sunColor: [1.15, 1.0, 0.82], turbidity: 3.0, clouds: 0.6, groundColor: [0.27, 0.27, 0.22], exposure: 1.8, highlights: 0.5, saturation: 1.2, contrast: 1.6, bloom: 0.05 }),
+        parameters: { humidity: 0.45, dust_color: [0.72, 0.64, 0.54], dust_weight: 0.04 },
         programs: { common: cityCommon, initial, inject: cityInject, influence, collide, render }
     });
 

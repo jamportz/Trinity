@@ -102,7 +102,7 @@ const physics = {
 
 const appearance = {
     extinctionScale: 0.0, emissionScale: 0.0, anisotropy: 0.3, shadow_steps: 5,
-    sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.0, 1.0, 1.0], sunPower: 0.0, sunLatitude: 24.0, sunLongitude: 205.0, turbidity: 6.0,
+    sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.1, 1.0, 0.88], sunPower: 0.0, sunLatitude: 24.0, sunLongitude: 205.0, turbidity: 6.0,
     ground: true, tonemapper: 'filmic', exposure: 0.6, auto_exposure: true, highlights: 0.6, saturation: 1.2, contrast: 1.2, bloom: 0.05, show_bounds: false
 };
 

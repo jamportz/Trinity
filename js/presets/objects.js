@@ -267,7 +267,7 @@ const solver = {
 
 const renderer = {
     extinctionScale: 0.0, emissionScale: 0.0, anisotropy: 0.2, shadow_steps: 5,
-    sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.0, 1.0, 1.0], sunPower: 0.0, sunLatitude: 34.0, sunLongitude: 130.0, turbidity: 8.0, clouds: 0.4,
+    sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.1, 1.0, 0.88], sunPower: 0.0, sunLatitude: 34.0, sunLongitude: 130.0, turbidity: 8.0, clouds: 0.4,
     ground: true, mountains: false, groundColor: [0.24, 0.25, 0.15],
     tonemapper: 'filmic', exposure: 0.5, auto_exposure: true, highlights: 0.5, saturation: 1.2, contrast: 1.15, bloom: 0.04, show_bounds: false
 };

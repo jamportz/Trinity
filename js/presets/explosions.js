@@ -265,7 +265,7 @@ Presets.add('Fuel explosion', {
     },
     renderer: {
         extinctionScale: 0.0, emissionScale: 0.0, anisotropy: 0.2, shadow_steps: 5,
-        sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.0, 1.0, 1.0], sunPower: 0.0,
+        sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.1, 1.0, 0.88], sunPower: 0.0,
         sunLatitude: 32.0, sunLongitude: 150.0, turbidity: 5.0, clouds: 0.3,
         ground: true, mountains: true, groundColor: [0.30, 0.27, 0.23],
         tonemapper: 'filmic', exposure: 1.0, auto_exposure: true, highlights: 0.6, saturation: 1.2, contrast: 1.45, bloom: 0.05,
