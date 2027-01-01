@@ -10,6 +10,7 @@
 
 uniform sampler3D billows_sampler;
 uniform sampler3D surface_sampler;    // (see sim-surface.glsl)
+uniform sampler3D height_sampler;
 uniform sampler3D offsets0_sampler;
 uniform sampler3D offsets1_sampler;
 uniform vec2  uBillowWeights;         // of the two sets of coordinates
@@ -29,9 +30,13 @@ vec3 billows(in vec3 uvw, out float deep, out float near)
     if (surface.w*uBillowDepth < 0.01) return vec3(0.0);
     near = surface.w;
 
+    // Look up the pattern closer to the surface. (If this used all of the height, each billow would have vertical sides. Without it, some would float in the air)
     vec3 x = uvw*vec3(uN);
-    vec4 offset0 = textureLod(offsets0_sampler, uvw, 0.0);
-    vec4 offset1 = textureLod(offsets1_sampler, uvw, 0.0);
+    float height = textureLod(height_sampler, uvw, 0.0).x;
+    float floor_ = x.y - height*surface.y; // (and how far is the surface above the floor of the domain?)
+    x -= 0.8*height*surface.xyz;
+    vec4 offset0 = textureLod(offsets0_sampler, x/vec3(uN), 0.0);
+    vec4 offset1 = textureLod(offsets1_sampler, x/vec3(uN), 0.0);
     vec3 c0 = (x + offset0.xyz)/(8.0*uBillowSize) + uBillowShift0;
     vec3 c1 = (x + offset1.xyz)/(8.0*uBillowSize) + uBillowShift1;
 
@@ -41,7 +46,8 @@ vec3 billows(in vec3 uvw, out float deep, out float near)
     lod += log2(6.1);
     vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, lod.x).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, lod.y).xyz);
     deep = dot(1.0 - large, vec3(0.50, 0.27, 0.14)) + dot(1.0 - small.xy, vec2(0.08, 0.04));
-    vec3 shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize*surface.xyz/vec3(uN); // (on average, the surface stays where it was)
+    float shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize; // (on average, the surface stays where it was)
+    shift = min(shift, 0.6*max(0.0, floor_)/max(0.25, surface.y));  // (creases should not go all the way through a layer of dust)
     deep *= surface.w*min(1.0, uBillowDepth);
-    return shift;
+    return shift*surface.xyz/vec3(uN);
 }

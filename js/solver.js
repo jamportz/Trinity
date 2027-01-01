@@ -174,7 +174,7 @@ Solver.prototype.compileShaders = function()
         'project':          [common,    'sim-project',          { slab: 4, fields: 2 }],
         'noise':            ['',        'sim-noise',            { slab: 8 }],
         'billows':          ['',        'sim-billows',          { slab: 8 }],
-        'surface':          [common,    'sim-surface',          { slab: 8 }],
+        'surface':          [common,    'sim-surface',          { slab: 4, fields: 2 }],
         'coordinates':      [common,    'sim-coordinates',      { slab: 4, fields: 2 }]
     };
     if (S.si_units) programs['budget'] = [common, 'sim-budget', { image: true, precise: 4 }];
@@ -456,11 +456,12 @@ Solver.prototype.tryAllocate = function(N, quality)
         this.offsets      = [volumes(2, 'rgba16f'), volumes(2, 'rgba16f')]; // (see sim-coordinates.glsl)
         this.activity     = new GLU.Texture3D(N, 'rg16f', {linear: true, mips: true}); // optical depth of each voxel
         this.openness     = new GLU.Texture3D(N.map(n => Math.ceil(n/2)), 'r16f', {linear: true});
-        this.surface      = [0, 1].map(() => new GLU.Texture3D(N.map(n => Math.ceil(n/2)), 'rgba16f', {linear: true})); // (see sim-surface.glsl)
+        let half = N.map(n => Math.ceil(n/2));
+        this.surface      = [0, 1].map(() => ['rgba16f', 'r16f'].map(format => new GLU.Texture3D(half, format, {linear: true}))); // (see sim-surface.glsl)
         this.heating      = S.si_units ? volumes(1, 'r16f') : []; // rate of expansion due to this (see sim-correct-scalars.glsl)
         this.multigrid    = new Multigrid(N, openLo, openHi);
         this.textures = [].concat(this.V, [this.advected, this.impulse], this.T, this.absorption, this.scattering,
-                                  this.displacement, ...this.offsets, this.surface, [this.motion, this.vorticity, this.aperture, this.activity, this.openness], this.heating);
+                                  this.displacement, ...this.offsets, ...this.surface, [this.motion, this.vorticity, this.aperture, this.activity, this.openness], this.heating);
         return this.textures.concat(...this.multigrid.levels.map(level => [level.P[0], level.P[1], level.R, level.C]));
     });
     if (!ok)
@@ -593,7 +594,7 @@ Solver.prototype.updateActivity = function*(index)
     yield* this.run('activity', [this.activity], Object.assign(trinity.getRenderer().mediumUniforms(), this.scalarUniforms(index)));
     if (this.usesOpenness() || this.usesBillows()) this.activity.generateMips();
     if (this.usesOpenness()) yield* this.run('openness', [this.openness], { activity_sampler: this.activity, uOpennessN: this.openness.size });
-    if (this.usesBillows())  yield* this.run('surface', [this.surface[1]], { activity_sampler: this.activity, uSurfaceN: this.surface[1].size });
+    if (this.usesBillows())  yield* this.run('surface', this.surface[1], { activity_sampler: this.activity, uSurfaceN: this.surface[1][0].size });
     this.new_surface = true;
 }
 
@@ -624,7 +625,7 @@ Solver.prototype.billowUniforms = function(time=this.time, next=false)
     let phase = this.pattern_phase, offsets = this.offsets[0], surface = this.surface[0];
     if (next && this.pattern_phase_next !== null) [phase, offsets] = [this.pattern_phase_next, this.offsets[1]];
     if (next && this.new_surface) surface = this.surface[1];
-    return { billows_sampler: this.billow_pattern, surface_sampler: surface, offsets0_sampler: offsets[0], offsets1_sampler: offsets[1],
+    return { billows_sampler: this.billow_pattern, surface_sampler: surface[0], height_sampler: surface[1], offsets0_sampler: offsets[0], offsets1_sampler: offsets[1],
              uBillowWeights: [weight(phase), weight(phase + 0.5)], uBillowShift0: Solver.patternShift(Math.floor(phase)), uBillowShift1: Solver.patternShift(0.5 + Math.floor(phase + 0.5)),
              uBillowSize: S.billow_size, uBillowDepth: S.billows*grown, uBillowContrast: S.billow_contrast*grown };
 }

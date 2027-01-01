@@ -411,7 +411,7 @@ function add(name, explosion, suits, preset)
 const appearance = {
     extinctionScale: 0.0, emissionScale: 0.0, anisotropy: 0.3, shadow_steps: 5,
     sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.0, 1.0, 1.0], sunPower: 0.0, turbidity: 6.0,
-    tonemapper: 'filmic', exposure: 0.4, auto_exposure: true, highlights: 0.7, saturation: 1.2, contrast: 1.2, bloom: 0.06,
+    tonemapper: 'filmic', exposure: 0.7, auto_exposure: true, highlights: 0.7, saturation: 1.2, contrast: 1.2, bloom: 0.06,
     ground: true, show_bounds: false
 };
 

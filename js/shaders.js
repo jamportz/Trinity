@@ -83,6 +83,7 @@ vec4 packFields(in vec4 T, in float height) { return T; }
 
 uniform sampler3D billows_sampler;
 uniform sampler3D surface_sampler;    // (see sim-surface.glsl)
+uniform sampler3D height_sampler;
 uniform sampler3D offsets0_sampler;
 uniform sampler3D offsets1_sampler;
 uniform vec2  uBillowWeights;         // of the two sets of coordinates
@@ -102,9 +103,13 @@ vec3 billows(in vec3 uvw, out float deep, out float near)
     if (surface.w*uBillowDepth < 0.01) return vec3(0.0);
     near = surface.w;
 
+    // Look up the pattern closer to the surface. (If this used all of the height, each billow would have vertical sides. Without it, some would float in the air)
     vec3 x = uvw*vec3(uN);
-    vec4 offset0 = textureLod(offsets0_sampler, uvw, 0.0);
-    vec4 offset1 = textureLod(offsets1_sampler, uvw, 0.0);
+    float height = textureLod(height_sampler, uvw, 0.0).x;
+    float floor_ = x.y - height*surface.y; // (and how far is the surface above the floor of the domain?)
+    x -= 0.8*height*surface.xyz;
+    vec4 offset0 = textureLod(offsets0_sampler, x/vec3(uN), 0.0);
+    vec4 offset1 = textureLod(offsets1_sampler, x/vec3(uN), 0.0);
     vec3 c0 = (x + offset0.xyz)/(8.0*uBillowSize) + uBillowShift0;
     vec3 c1 = (x + offset1.xyz)/(8.0*uBillowSize) + uBillowShift1;
 
@@ -114,9 +119,10 @@ vec3 billows(in vec3 uvw, out float deep, out float near)
     lod += log2(6.1);
     vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, lod.x).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, lod.y).xyz);
     deep = dot(1.0 - large, vec3(0.50, 0.27, 0.14)) + dot(1.0 - small.xy, vec2(0.08, 0.04));
-    vec3 shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize*surface.xyz/vec3(uN); // (on average, the surface stays where it was)
+    float shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize; // (on average, the surface stays where it was)
+    shift = min(shift, 0.6*max(0.0, floor_)/max(0.25, surface.y));  // (creases should not go all the way through a layer of dust)
     deep *= surface.w*min(1.0, uBillowDepth);
-    return shift;
+    return shift*surface.xyz/vec3(uN);
 }
 `,
 
@@ -4437,7 +4443,8 @@ void kernel(in ivec3 X, out vec4 T_out)
 
 'sim-surface': `
 // Which way is out? Finds the direction in which the smoke gets thinner, in and around the surface of anything dense. This is smoothed over
-// a few voxels, so that it is defined some way below the surface. The last channel is close to one wherever there is a surface. See billows.glsl
+// a few voxels, so that it is defined some way below the surface. The last channel is close to one wherever there is a surface. Also estimates the
+// height above it in voxels (which is negative below it). See billows.glsl
 
 uniform sampler3D activity_sampler;
 uniform ivec3 uSurfaceN;
@@ -4448,7 +4455,7 @@ float opacity(in vec3 uvw, in float lod)
     return 1.0 - exp(-exp2(lod)*textureLod(activity_sampler, uvw, lod).y);
 }
 
-void kernel(in ivec3 X, out vec4 surface_out)
+void kernel(in ivec3 X, out vec4 surface_out, out vec4 height_out)
 {
     vec3 uvw = (vec3(X) + 0.5)/vec3(uSurfaceN);
     vec3 outwards = vec3(0.0);
@@ -4467,6 +4474,11 @@ void kernel(in ivec3 X, out vec4 surface_out)
     // (but not if there is only a thin wisp)
     float thick = smoothstep(0.5, 0.95, opacity(uvw - 4.0*outwards/vec3(uN), 2.0));
     surface_out = vec4(outwards, thick*smoothstep(0.1, 0.5, steepness));
+
+    // (each of the coarser grids blurs it over about twice the size of its voxels)
+    float fine = 0.5 - opacity(uvw, 2.0);
+    float coarse = 0.5 - opacity(uvw, 3.0);
+    height_out = vec4(mix(8.0*fine, 16.0*coarse, smoothstep(0.35, 0.5, abs(fine))));
 }
 `,
 
