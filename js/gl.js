@@ -1082,6 +1082,40 @@ ${store}    }
         return this.waiting || this.pending < 0.6*this.budget;
     }
 
+    /**
+    * Measures how long the GPU takes over something which is done again and again, if the browser allows that
+    * @constructor
+    */
+    this.Stopwatch = function()
+    {
+        this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+        this.query = null;          // the measurement in progress
+        this.running = false;
+        this.milliseconds = null;   // the average so far
+    }
+
+    this.Stopwatch.prototype.start = function()
+    {
+        if (!this.timer) return;
+        if (this.query && gl.getQueryParameter(this.query, gl.QUERY_RESULT_AVAILABLE))
+        {
+            let time = gl.getQueryParameter(this.query, gl.QUERY_RESULT)/1.0e6;
+            if (!gl.getParameter(this.timer.GPU_DISJOINT_EXT)) this.milliseconds = (this.milliseconds === null) ? time : 0.8*this.milliseconds + 0.2*time;
+            gl.deleteQuery(this.query);
+            this.query = null;
+        }
+        if (this.query) return; // (the last one has not arrived yet)
+        this.query = gl.createQuery();
+        gl.beginQuery(this.timer.TIME_ELAPSED_EXT, this.query);
+        this.running = true;
+    }
+
+    this.Stopwatch.prototype.stop = function()
+    {
+        if (this.running) gl.endQuery(this.timer.TIME_ELAPSED_EXT);
+        this.running = false;
+    }
+
     /** Find out how fast the GPU is at the sort of work which the simulation consists of. Returns the time it takes, in milliseconds, to update a million
     *   voxels with 8 interpolated samples for each */
     this.benchmark = function()

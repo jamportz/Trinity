@@ -916,11 +916,12 @@ Solver.prototype.stepBlast = function*(time, dt, domain)
     if (this.bricks)
     {
         let [back, forward] = this.displacement;
+        yield* this.requestBricks();
         yield* this.run('trace', [back, forward], { V_sampler: this.V[0], uDLold: this.domain.dL, uAnchor: domain.anchor });
         this.traced = true;
         yield* this.run('advect-scalars', this.scalars(1), Object.assign({ back_sampler: back }, this.scalarUniforms(0)));
         yield* this.run('vorticity', [this.vorticity], { V_sampler: this.V[1] });
-        yield* this.stepBricks(back, forward, time, dt);
+        yield* this.stepBricks(back, forward, time, dt, 1);
         this.release(back, forward, this.vorticity, this.T[0], this.T[2]);
         updated = 1;
     }
@@ -1008,21 +1009,26 @@ Solver.prototype.stepPatterns = function*(back, time, dt)
              uTurbulence: this.settings.turbulence };
 }
 
-/** Advect the scalars on the sparse fine grid, and use the result to improve the coarse version.
-*   The new coarse fields are read from index 2, and written to index 1. */
-Solver.prototype.stepBricks = function*(back, forward, time, dt)
+/** Ask which bricks are needed to store what is visible in the new coarse fields. It takes a while for the answer to arrive, so do this early */
+Solver.prototype.requestBricks = function*()
 {
     let bricks = this.bricks;
+    yield* this.kernels['importance'].request(bricks.importance, Object.assign({}, this.uniforms_grid, {
+        uScale: bricks.scale, uBricks: bricks.size, uColumns: bricks.columns, uThreshold: 4.0e-3, activity_sampler: this.activity }));
+}
 
-    // Work out which bricks are needed to store what is visible in the new coarse fields
-    yield* this.run('importance', bricks.importance, {
-        uScale: bricks.scale, uBricks: bricks.size, uColumns: bricks.columns, uThreshold: 4.0e-3, activity_sampler: this.activity });
+/** Advect the scalars on the sparse fine grid, and use the result to improve the coarse version.
+*   The new coarse fields are read from index 2, and written to index 1. The velocity at the end of the step is V[velocity]. */
+Solver.prototype.stepBricks = function*(back, forward, time, dt, velocity)
+{
+    let bricks = this.bricks;
+    yield* bricks.importance.receive(bricks.readback);
     bricks.update();
 
     // Advect, in the same two stages as on the coarse grid
     let turbulence = (this.settings.turbulence > 0.0 || this.usesBillows()) ? yield* this.stepPatterns(back, time, dt) : {};
     let uniforms = Object.assign(bricks.getUniforms(), turbulence, {
-        V_sampler: this.V[1], V0_sampler: this.V[0], uDLold: this.domain.dL, uStarting: this.blasting && this.frame == 0,
+        V_sampler: this.V[velocity], V0_sampler: this.V[1 - velocity], uDLold: this.domain.dL, uStarting: this.blasting && this.frame == 0,
         back_sampler: back, forward_sampler: forward, T_sampler: this.T[0], T1_sampler: this.T[1],
         T2_sampler: this.T[2], uBlast: this.blasting, uExcessHeat: this.excess_heat, uHeatSmoothing: this.settings.heat_smoothing });
     yield* bricks.advect(this.kernels['advect-bricks'], this.kernels['correct-bricks'], Object.assign({}, this.uniforms_user, this.uniforms_grid, uniforms));
@@ -1111,22 +1117,17 @@ Solver.prototype.stepFlow = function*(time, dt, domain)
         V_sampler: this.V[1], back_sampler: back, forward_sampler: forward, uExcessHeat: this.excess_heat }, this.scalarUniforms(0), this.scalarUniforms(1, 1)));
     yield* this.run('vorticity', [this.vorticity], { V_sampler: this.V[1] });
     yield* this.updateActivity(2);
-    let updated = 2;
-    if (this.bricks)
-    {
-        yield* this.stepBricks(back, forward, time, dt);
-        updated = 1;
-    }
-    this.release(this.T[0], this.T[3 - updated]);
+    if (this.bricks) yield* this.requestBricks();
+    else this.release(this.T[0], this.T[1]);
 
     // The same for the velocity
     let explicit = 0.5*S.reflection; // fraction of the forces applied at the start of each step
     yield* this.run('correct-velocity', [this.V[2], this.impulse], Object.assign({
         V_sampler: this.advected, V1_sampler: this.V[1], back_sampler: back, forward_sampler: forward,
         W_sampler: this.vorticity, P_sampler: this.multigrid.getSolution(), uVorticityScale: S.vorticity_scale,
-        uImplicit: 1.0 - explicit, uMomentumKept: Math.exp(-S.drag*dt) }, this.scalarUniforms(updated)));
-    this.release(this.advected, this.V[1], back, forward, this.vorticity);
-    yield* this.run('inject-velocity', [this.V[1]], { V_sampler: this.V[2], T_sampler: this.T[updated] });
+        uImplicit: 1.0 - explicit, uMomentumKept: Math.exp(-S.drag*dt) }, this.scalarUniforms(2)));
+    this.release(this.advected, this.V[1]);
+    yield* this.run('inject-velocity', [this.V[1]], { V_sampler: this.V[2], T_sampler: this.T[2] });
     this.release(this.V[2]);
 
     // Pressure (1 -> 0). The solver works with p dt/h, so correct the initial guess for any change in this.
@@ -1134,8 +1135,18 @@ Solver.prototype.stepFlow = function*(time, dt, domain)
     let guess = (this.frame > 0 && this.pressure_unit > 0.0) ? unit/this.pressure_unit : 0.0;
     this.pressure_unit = unit;
     let reflect = explicit/(1.0 - explicit) * this.timestepAt(time + dt)/dt;
-    yield* this.project(this.V[1], this.V[0], updated, Math.max(1, Math.round(S.pressure_cycles)), guess, reflect, true);
-    this.release(this.V[1], this.impulse);
+    yield* this.project(this.V[1], this.V[0], 2, Math.max(1, Math.round(S.pressure_cycles)), guess, reflect, true);
+    this.release(this.impulse);
+
+    // Finally, the scalars at high resolution
+    let updated = 2;
+    if (this.bricks)
+    {
+        yield* this.stepBricks(back, forward, time, dt, 0);
+        this.release(this.T[0], this.T[2]);
+        updated = 1;
+    }
+    this.release(this.V[1], back, forward, this.vorticity);
     yield* this.requestBudget(updated, dt, domain);
     return updated;
 }

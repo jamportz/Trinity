@@ -25,14 +25,20 @@ vec3 drift(in vec3 uvw)
     return -uBehind*textureLod(motion_sampler, uvw + offset, 0.0).xyz/vec3(uN);
 }
 
-// Fraction of sunlight reaching a point in the volume. Very close to it, sample the medium at full
-// resolution to resolve the self-shadowing of small features, beyond that use the table.
-vec3 sunlightAt(in vec3 pos, in float xi, in int steps)
+// The table of sunlight is too coarse to contain the shadows which small features cast on each other. So the first part of the way from each point towards
+// the sun is done at full resolution instead. This is the length of that part,
+float nearby()
+{
+    return 0.75*uVoxel*(pow(1.8, float(uShadowSteps)) - 1.0)/0.8;
+}
+
+// and the fraction of the light which gets through it
+vec3 selfShadow(in vec3 pos, in float xi)
 {
     vec3 depth = vec3(0.0);
     float t = 0.0;
     float dt = 0.75*uVoxel;
-    for (int n=0; n<steps; ++n)
+    for (int n=0; n<uShadowSteps; ++n)
     {
         vec3 extinction, scattering, emission;
         evaluateMedium((pos + (t + xi*dt)*uSunDir - uVolMin)/uL, extinction, scattering, emission);
@@ -40,15 +46,17 @@ vec3 sunlightAt(in vec3 pos, in float xi, in int steps)
         t += dt;
         dt *= 1.8;
     }
-    return exp(-depth)*sunTransmittance(pos + t*uSunDir);
+    return exp(-depth);
 }
 
 float brightness(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
 
 // Indirect light reaching a point, relative to that in the table. The table is too coarse to contain the shading of small features, so look for
 // whatever is in the way close by, in the direction from which most of the light comes
-float shelter(in vec3 pos, in vec3 uvw, in float mean, in float xi)
+float shelter(in vec3 pos, in float xi)
 {
+    vec3 uvw = (pos - uVolMin)/uL;
+    float mean = brightness(uvw);
     vec2 e = vec2(1.0, 0.0);
     vec3 n = 1.0/vec3(uFluenceN);
     vec3 change = vec3(brightness(uvw + e.xyy*n) - brightness(uvw - e.xyy*n), brightness(uvw + e.yxy*n) - brightness(uvw - e.yxy*n), brightness(uvw + e.yyx*n) - brightness(uvw - e.yyx*n));
@@ -92,9 +100,17 @@ void main()
         float h = max(uStepSize*uVoxel, pixel*t0);
         float hLight = uL.x/float(uLightN.x);
         bool building = (uJitter.x >= 0.0);
-        float offset = building ? dither() : rand();
+        vec2 random = building ? dithers() : vec2(rand(), rand());
+        float offset = random.x;
         float t = t0;
         float dt = h*offset;
+
+        // The light which the gas scatters towards us, before taking account of what is in the way close to each point. Finding that out takes much longer
+        // than everything else, so it is only done for one point, chosen at random (in proportion to how much it contributes)
+        vec3 sunlit = vec3(0.0), skylit = vec3(0.0), chosen = vec3(0.0);
+        float total = 0.0;
+        float dice = random.y;
+        vec3 towardsSun = nearby()*uSunDir;
         for (int n=ZERO; n<1024; ++n)
         {
             if (t >= t1) break;
@@ -109,8 +125,8 @@ void main()
             }
 
             // and fairly large ones through the thin gas inside a fireball, as long as its crust is not too close
-            vec3 nearby = textureLod(extinction_sampler, uvw, 1.0).rgb;
-            dt *= clamp(0.06/max(1.0e-6, max(nearby.x, max(nearby.y, nearby.z))*h), 1.0, 4.0);
+            vec3 around = textureLod(extinction_sampler, uvw, 1.0).rgb;
+            dt *= clamp(0.06/max(1.0e-6, max(around.x, max(around.y, around.z))*h), 1.0, 4.0);
 
             dt = min(dt, t1 - t);
             float xi = building ? offset : rand();
@@ -125,19 +141,20 @@ void main()
             float density = max(extinction.x, max(extinction.y, extinction.z));
             if (density + dot(emission, vec3(1.0)) > 0.0)
             {
-                // (Gas which is white hot gives out far more light than it scatters, and most of what is a little way below the surface can't be seen)
-                vec3 source = emission;
-                vec3 fluence = uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb;
-                if (dot(scattering*(uSunLight + fluence), vec3(1.0)) > 0.05*dot(emission, vec3(1.0)))
-                {
-                    bool deep = max(Tr.x, max(Tr.y, Tr.z)) < 0.2;
-                    vec3 sunlight = uSunLight*sunlightAt(p, xi, deep ? 1 : uShadowSteps);
-                    if (uShadowSteps > 2 && !deep) fluence *= exp(-1.5*hidden)*shelter(p, uvw, dot(fluence, vec3(1.0/3.0)), xi);
-                    source += scattering*(phase*sunlight + fluence/(4.0*PI_));
-                }
                 vec3 dTr = exp(-extinction*dt);
                 vec3 weight = Tr*mix((1.0 - dTr)/max(extinction, vec3(1.0e-12)), vec3(dt), lessThan(extinction*dt, vec3(1.0e-4)));
-                L += weight*source;
+                L += weight*emission;
+                if (max(scattering.x, max(scattering.y, scattering.z)) > 0.0)
+                {
+                    vec3 sun = weight*scattering*phase*uSunLight*sunTransmittance(p + towardsSun);
+                    vec3 sky = weight*scattering*uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb*exp(-1.5*hidden)/(4.0*PI_);
+                    sunlit += sun;
+                    skylit += sky;
+                    float share = dot(sun + sky, vec3(1.0));
+                    total += share;
+                    dice = fract(dice + 0.618034);
+                    if (dice*total < share) chosen = p;
+                }
                 float w = dot(Tr*(1.0 - dTr), vec3(1.0)) + 1.0e-6;
                 meanDepth += w*t;
                 meanWeight += w;
@@ -150,6 +167,7 @@ void main()
             // Take smaller steps through dense regions to resolve their surfaces, and larger ones once most of the light is blocked
             dt = h*clamp(0.6/max(1.0e-6, density*h), 0.3, 1.0)*mix(3.0, 1.0, max(Tr.x, max(Tr.y, Tr.z)));
         }
+        if (total > 1.0e-3*dot(L, vec3(1.0))) L += sunlit*selfShadow(chosen, offset) + skylit*((uShadowSteps > 2) ? shelter(chosen, offset) : 1.0);
     }
 
     // Haze between the camera and the gas

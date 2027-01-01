@@ -102,11 +102,10 @@ BrickGrid.prototype.getUniforms = function()
     return { uScale: this.scale, pool_sampler: this.pools[0], table_sampler: this.tables[0] };
 }
 
-/** Decide which bricks to store from now on, given the image written by shaders/sim-importance.glsl */
+/** Decide which bricks to store from now on, given the image written by shaders/sim-importance.glsl (in this.readback) */
 BrickGrid.prototype.update = function()
 {
     let w = this.importance.size[0];
-    this.importance.read(this.readback);
     let [nx, ny, nz] = this.size;
     let codes = new Uint8Array(this.count);
     let depth = new Float32Array(this.count);

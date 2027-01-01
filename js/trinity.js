@@ -65,6 +65,7 @@ Trinity.prototype.create_graphics = function()
     this.render_canvas = GLU.canvas;
     this.render_canvas.addEventListener('webglcontextlost', this, false);
     this.pacer = new GLU.Pacer(24.0);
+    this.stopwatch = new GLU.Stopwatch();
     this.step = null;       // the timestep being worked out, and
     this.picture = null;    // the picture being drawn, if nothing is moving (see advance)
     this.solver = new Solver();
@@ -548,14 +549,17 @@ Trinity.prototype.draw_film = function(now)
     this.drawn_at = now;
     this.renderer.pace = Math.min(3.0, interval/33.3);
     this.renderer.resetImage();
+    this.stopwatch.start();
     this.renderer.render(solver);
+    this.stopwatch.stop();
     this.images.push({ fence: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) });
     gl.flush();
 
-    // Take fewer samples if it can't manage 24 images per second
+    // Take fewer samples if it can't manage 24 images per second, or if they leave too little time for the simulation
     this.image_interval = this.image_interval ? 0.95*this.image_interval + 0.05*Math.min(200.0, interval) : interval;
-    if (this.image_interval > 45.0) this.renderer.workload = Math.max(0.6, 0.99*this.renderer.workload);
-    else if (this.image_interval < 38.0) this.renderer.workload = Math.min(1.0, 1.003*this.renderer.workload);
+    let share = (this.stopwatch.milliseconds || 0.0)/33.3, most = this.pacer.holding ? 0.8 : 0.4;
+    if (this.image_interval > 45.0 || share > 1.1*most) this.renderer.workload = Math.max(0.5, 0.985*this.renderer.workload);
+    else if (this.image_interval < 38.0 && share < 0.9*most) this.renderer.workload = Math.min(1.0, 1.005*this.renderer.workload);
 }
 
 /** Give the GPU more of the work in the background to do, if it is ready. Returns whether to call this again soon, rather than waiting for the next frame */
