@@ -49,12 +49,16 @@ template<class T> struct Ref2
     T &a, &b;
     INLINE void operator=(V2<T> v);
     INLINE void operator+=(V2<T> v); INLINE void operator-=(V2<T> v); INLINE void operator*=(V2<T> v); INLINE void operator/=(V2<T> v);
+    INLINE void operator*=(T k) { a *= k; b *= k; }
+    INLINE void operator/=(T k) { a /= k; b /= k; }
 };
 template<class T> struct Ref3
 {
     T &a, &b, &c;
     INLINE void operator=(V3<T> v);
     INLINE void operator+=(V3<T> v); INLINE void operator-=(V3<T> v); INLINE void operator*=(V3<T> v); INLINE void operator/=(V3<T> v);
+    INLINE void operator*=(T k) { a *= k; b *= k; c *= k; }
+    INLINE void operator/=(T k) { a /= k; b /= k; c /= k; }
 };
 template<class T> struct Ref4
 {

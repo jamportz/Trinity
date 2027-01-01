@@ -1,12 +1,12 @@
 // Apply the user's "inject" program to the gas (e.g. loss of heat by radiation, and dust lifted from the ground), and buoyancy.
 
-uniform sampler3D U0_sampler;
-uniform sampler3D U1_sampler;
+uniform floatSampler3D U0_sampler;
+uniform floatSampler3D U1_sampler;
 
 void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 {
     vec4 a, b;
-    toPrimitive(texelFetch(U0_sampler, X, 0), texelFetch(U1_sampler, X, 0), a, b);
+    toPrimitive(fetchFloat(U0_sampler, X), fetchFloat(U1_sampler, X), a, b);
     vec3 wsP = (vec3(X) + 0.5)*uDL;
     if (collisionSDF(wsP, uTime, uL, uDL) >= 0.0)
     {

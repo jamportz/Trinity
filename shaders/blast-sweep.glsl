@@ -10,8 +10,8 @@
 // pressure gradient. Otherwise the slight error in the balance of the two would make still air start to move.
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
-uniform sampler3D U0_sampler;
-uniform sampler3D U1_sampler;
+uniform floatSampler3D U0_sampler;
+uniform floatSampler3D U1_sampler;
 #ifdef HAS_COLLIDER
 uniform sampler3D aperture_sampler;
 #endif
@@ -78,7 +78,7 @@ bool fetchState(in ivec3 X, in int k, out vec4 a, out vec4 b)
     if (i < 0)  { if (ALONG(uOpenLo) == 1) { i = 0;     outside = true; } else { i = -1 - i;        mirrored = true; } }
     if (i >= n) { if (ALONG(uOpenHi) == 1) { i = n - 1; outside = true; } else { i = 2*n - 1 - i;   mirrored = true; } }
     ivec3 Y = X + (i - ALONG(X))*E;
-    toPrimitive(texelFetch(U0_sampler, Y, 0), texelFetch(U1_sampler, Y, 0), a, b);
+    toPrimitive(fetchFloat(U0_sampler, Y), fetchFloat(U1_sampler, Y), a, b);
     a.yzw = TO_AXIS(a.yzw);
 #ifdef AMBIENT_INFLOW
     if (outside) b.yzw = outsideScalars(X + k*E);

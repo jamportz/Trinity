@@ -15,6 +15,69 @@ vec3 sideNormal(in vec3 dir, in vec3 crossing, in float t)
     return (crossing.x == t) ? vec3(-sign(dir.x), 0.0, 0.0) : (crossing.y == t) ? vec3(0.0, -sign(dir.y), 0.0) : vec3(0.0, 0.0, -sign(dir.z));
 }
 
+#ifdef HAS_MODEL
+// How far (in meters) a block has moved from where it started
+vec3 displacement(in ivec3 X)
+{
+    uvec4 tile = texelFetch(structure_table, X >> 3, 0);
+    return uStructureH*vec3(unpackMoved(texelFetch(origin_sampler, ivec3(tile.xyz)*8 + (X & 7), 0)));
+}
+
+ivec3 cellAt(in vec3 s) { return ivec3(floor(s/uStructureH + vec3(0.5, 0.0, 0.5)*vec3(uStructureN))); }
+vec3 cellCenter(in ivec3 X) { return (vec3(X) + 0.5 - vec3(0.5, 0.0, 0.5)*vec3(uStructureN))*uStructureH; }
+
+float modelDistance(in vec3 s)
+{
+    int material;
+    float shade, fuel;
+    return evaluateModel(s, material, shade, fuel);
+}
+
+// The direction in which the distance from the surface of the object increases
+vec3 modelNormal(in vec3 s)
+{
+    const vec2 e = vec2(1.0, -1.0);
+    float h = 0.12*uStructureH;
+    return normalize(e.xyy*modelDistance(s + h*e.xyy) + e.yyx*modelDistance(s + h*e.yyx) + e.yxy*modelDistance(s + h*e.yxy) + e.xxx*modelDistance(s + h*e.xxx) + 1.0e-9);
+}
+
+// Blocks are drawn with the shape of the part of the object which they came from, rather than as cubes. So given that a ray enters a solid voxel V
+// at a distance t, look for the surface nearby. Returns false if the ray just misses it. Otherwise the distance and normal are updated, unless
+// this is where something broke off, in which case the side of the voxel is as good as any other surface
+bool refineSurface(in vec3 s, in vec3 dir, in ivec3 V, inout float t, inout vec3 normal)
+{
+    float h = uStructureH;
+    vec3 moved = displacement(V);
+    s -= moved;
+    float a = max(0.0, t - 1.2*h);
+    if (modelDistance(s + a*dir) < ((a > 0.0) ? 0.0 : -0.1*h)) return true;
+    const int STEPS = 9;
+    float dt = (t + 1.8*h - a)/float(STEPS);
+    for (int n=0; n<STEPS; ++n)
+    {
+        float b = a + dt;
+        if (modelDistance(s + b*dir) < 0.0)
+        {
+            for (int i=0; i<5; ++i)
+            {
+                float middle = 0.5*(a + b);
+                if (modelDistance(s + middle*dir) < 0.0) b = middle; else a = middle;
+            }
+            // Is this part of the surface still there, next to V?
+            vec3 p = s + b*dir;
+            ivec3 C = cellAt(p + moved);
+            bool stored;
+            if (C != V && (structureState(C, stored).r <= 0.0 || distance(displacement(C), moved) > 0.5*h) && modelDistance(cellCenter(C) - moved) < OUTSIDE*h) return true;
+            t = b;
+            normal = modelNormal(p);
+            return true;
+        }
+        a = b;
+    }
+    return false;
+}
+#endif
+
 // Find the first solid voxel along a ray, whose origin is relative to the center of the floor
 bool traceStructure(in vec3 s, in vec3 dir, in float tmax, out float t, out ivec3 cell, out vec3 normal)
 {
@@ -49,8 +112,13 @@ bool traceStructure(in vec3 s, in vec3 dir, in float tmax, out float t, out ivec
             if (texelFetch(structure_sampler, corner + (V & 7), 0).r > 0.0)
             {
                 cell = V;
+            #ifdef HAS_MODEL
+                float hit = t*uStructureH;
+                if (refineSurface(s, dir, V, hit, normal)) { t = hit; return true; }
+            #else
                 t *= uStructureH;
                 return true;
+            #endif
             }
             edge = vec3(V) + ahead;
         }
@@ -214,10 +282,14 @@ vec3 cityIrradiance(in vec3 pos, in vec3 normal, out vec3 facing)
     vec3 E = vec3(0.0);
     if (cosine > 0.0 && uSunDir.y > 0.0 && !inShadow(s, uSunDir, 1.0e5) && !behindHill(s))
     {
+    #ifdef HAS_MODEL
+        E += cosine*sun*sunTransmittance(origin);
+    #else
         float t;
         ivec2 lot;
         vec3 n;
         if (onMap(s.xz) || !traceOutskirts(s, uSunDir, 400.0, 10, t, lot, n)) E += cosine*sun*sunTransmittance(origin);
+    #endif
     }
 
     // Light from the sky, and that reflected by sunlit buildings nearby
@@ -321,6 +393,45 @@ vec3 windowRadiance(in vec3 pos, in vec3 dir, in vec3 E, in vec3 facing, in Surf
                         + facing*6.0*pow(max(0.0, dot(r, ray)), 40.0));
 }
 
+#ifdef HAS_MODEL
+Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 normal)
+{
+    bool stored;
+    vec4 state = structureState(cell, stored);
+    float shade;
+    int material = describe(state.r, shade);
+    vec3 moved = displacement(cell);
+    vec3 s = fromCenter(pos) - moved;
+    ivec3 from = cellAt(s);
+    float variation = hash2(vec2(from.xz)*0.71 + float(from.y)*3.17);
+
+    // Is this the original surface, or where something broke?
+    int actual;
+    float tone, fuel;
+    bool raw = evaluateModel(s - 0.02*uStructureH*normal, actual, tone, fuel) < -0.15*uStructureH;
+    if (!raw && actual > 0) { material = actual; shade = tone; }
+
+    vec3 albedo = (material == GLASS)    ? vec3(0.03, 0.035, 0.04) :
+                  (material == CONCRETE) ? mix(vec3(0.30, 0.29, 0.28), vec3(0.62, 0.60, 0.56), shade) :
+                  (material == MASONRY)  ? mix(vec3(0.33, 0.17, 0.12), vec3(0.58, 0.52, 0.43), shade) :
+                  (material == WOOD)     ? mix(vec3(0.22, 0.14, 0.08), vec3(0.62, 0.58, 0.50), shade) :
+                  (material == TREE)     ? mix(vec3(0.035, 0.06, 0.018), vec3(0.085, 0.11, 0.035), shade) : mix(vec3(0.16, 0.17, 0.18), vec3(0.55, 0.56, 0.58), shade);
+#ifdef HAS_STRUCTURE_COLOR
+    if (!raw) albedo = structureColor(s, normal, material, shade);
+#endif
+    if (raw) albedo = mix(0.9*albedo, vec3(0.34, 0.31, 0.27), 0.3)*(0.65 + 0.6*variation);
+    else if (state.g > 0.05) albedo *= mix(1.0, 0.7 + 0.5*variation, 0.6*smoothstep(0.05, 0.6, state.g));
+    if (dot(moved, moved) > 0.0) albedo = mix(albedo, vec3(0.36, 0.33, 0.29), 0.25); // (dusty)
+
+    // Whatever has burned is charred
+    float other, full;
+    evaluateModel(cellCenter(cell) - moved, actual, other, full);
+    albedo = mix(albedo, vec3(0.025), clamp((state.b > 0.0 ? 0.5 : 0.0) + 1.6*(full - state.a), 0.0, 0.95));
+    vec3 embers = vec3(0.0);
+    if (state.b > 0.0) embers = vec3(3.2, 0.9, 0.16)*state.b*(0.25 + 1.3*noise2(vec2(s.x + s.z, s.y - 0.6*uTime)*2.3 + variation));
+    return Surface(normal, albedo, embers, 0.0, (material == GLASS && !raw) ? 1.0 : 0.0, 0.4, 0.08, state.g > 0.3);
+}
+#else
 Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 normal)
 {
     bool stored;
@@ -384,6 +495,7 @@ Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 norm
     }
     return Surface(normal, albedo, flames, 0.0, window, pane, (material == GLASS) ? 0.14 : 0.06, broken);
 }
+#endif
 
 // The same for one of the made up buildings outside the map
 Surface outskirtsSurface(in vec3 pos, in float dist, in ivec2 cell, in vec3 normal)
@@ -479,6 +591,7 @@ bool traceCity(in vec3 pos, in vec3 dir, in float tmax, inout float t, out Surfa
         surface = structureSurface(pos + hit*dir, hit, cell, normal);
         return true;
     }
+#ifndef HAS_MODEL
     ivec2 lot;
     if (uAroundWidth > 0.0 && traceOutskirts(s, dir, min(tmax, min(0.5*uAroundWidth, 0.45*LOT*uResolution.y/uTanHalfFov)), 120, hit, lot, normal))
     {
@@ -486,5 +599,6 @@ bool traceCity(in vec3 pos, in vec3 dir, in float tmax, inout float t, out Surfa
         surface = outskirtsSurface(pos + hit*dir, hit, lot, normal);
         return true;
     }
+#endif
     return false;
 }

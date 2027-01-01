@@ -9,7 +9,7 @@
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D V_sampler;
-uniform sampler3D P_sampler;
+uniform floatSampler3D P_sampler;
 uniform sampler3D coefficient_sampler;
 uniform sampler3D aperture_sampler;
 uniform sampler3D impulse_sampler;  // force applied at the end of the last step
@@ -29,9 +29,9 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 advected_out)
     vec3 b = vec3(texelFetch(coefficient_sampler, Fx, 0).x, texelFetch(coefficient_sampler, Fy, 0).y, texelFetch(coefficient_sampler, Fz, 0).z);
 
     const ivec2 e = ivec2(1, 0);
-    vec3 dp = vec3(texelFetch(P_sampler, Fx, 0).x - texelFetch(P_sampler, max(Fx - e.xyy, 0), 0).x,
-                   texelFetch(P_sampler, Fy, 0).x - texelFetch(P_sampler, max(Fy - e.yxy, 0), 0).x,
-                   texelFetch(P_sampler, Fz, 0).x - texelFetch(P_sampler, max(Fz - e.yyx, 0), 0).x);
+    vec3 dp = vec3(fetchFloat(P_sampler, Fx).x - fetchFloat(P_sampler, max(Fx - e.xyy, 0)).x,
+                   fetchFloat(P_sampler, Fy).x - fetchFloat(P_sampler, max(Fy - e.yxy, 0)).x,
+                   fetchFloat(P_sampler, Fz).x - fetchFloat(P_sampler, max(Fz - e.yyx, 0)).x);
 
     // There is no flow through walls or colliders
     vec3 flows = vec3(greaterThan(a, vec3(0.0))) * vec3(notEqual(ivec3(Fx.x, Fy.y, Fz.z), ivec3(0)));

@@ -32,7 +32,7 @@ var Renderer = function()
     this.exposure = [0, 1].map(() => new GLU.RenderTarget([new GLU.Texture([1, 1], 'rgba16f')]));
     this.groundMap = [0, 1].map(() => new GLU.RenderTarget([new GLU.Texture([96, 96], 'rgba16f', {linear: true})]));
     this.sky = new GLU.RenderTarget([new GLU.Texture([128, 96], 'rgba16f', {linear: true})]);
-    this.fireball = new GLU.RenderTarget([new GLU.Texture([1, 1], 'rgba32f')]);
+    this.fireball = new GLU.RenderTarget([new GLU.Texture([1, 1], GLU.fullFloat ? 'rgba32f' : 'rgba16f')]);
     this.intensity = [0, 1].map(() => new GLU.RenderTarget([new GLU.Texture([16, 16], 'rgba16f', {linear: true})]));
 }
 
@@ -59,6 +59,7 @@ Renderer.defaultSettings = function()
         sunPower: 1.0,                  // log10
         sunLatitude: 60.0,
         sunLongitude: 0.0,
+        sunCurve: null,                 // optional changes of its brightness over time, as a list of [time, factor]
         turbidity: 4.0,                 // amount of haze in the atmosphere, relative to the clearest air (a hazy day is 30)
         clouds: 0.0,                    // amount of cloud, high above
 
@@ -98,9 +99,11 @@ Renderer.programOptions = function()
     let options = '\n';
     if (trinity.getSolver().settings.use_medium)              options += '#define HAS_MEDIUM\n';
     if (trinity.getSolver().settings.si_units)                options += '#define SI_UNITS\n';
-    if (trinity.getSolver().settings.structure)               options += '#define HAS_STRUCTURE\n';
+    if (trinity.getSolver().settings.structure)               options += '#define HAS_STRUCTURE\n' + Structure.programOptions();
     if (Solver.defines(code, 'void', 'mediumFromFields'))     options += '#define HAS_MEDIUM_FROM_FIELDS\n';
+    if (Solver.defines(code, 'vec3', 'emissionAt'))           options += '#define HAS_EMISSION_AT\n';
     if (Solver.defines(code, 'void', 'groundRemap'))          options += '#define HAS_GROUND_REMAP\n';
+    if (Solver.defines(code, 'vec3', 'structureColor'))       options += '#define HAS_STRUCTURE_COLOR\n';
     return options;
 }
 
@@ -139,7 +142,7 @@ Renderer.prototype.compileShaders = function()
     let scene = Shaders['render-scene'].replace('void main()\n{', 'void main()\n{\n    init();');
     if (trinity.getSolver().settings.structure)
     {
-        structure = Shaders['structure-common'];
+        structure = Shaders['structure-common'] + '\n#ifdef HAS_MODEL\n' + Shaders['structure-model'] + '\n#endif\n';
         scene = scene.replace('//STRUCTURE', Shaders['render-structure']);
     }
     let programs = {
@@ -198,14 +201,14 @@ Renderer.prototype.allocateImages = function()
 
     for (const target of [].concat(this.images || [], this.scene || [], this.bloomDown || [], this.bloomUp || [])) target.dispose();
 
-    let format = GLU.floatLinearExt ? 'rgba32f' : 'rgba16f';
+    let format = (GLU.fullFloat && GLU.floatLinearExt) ? 'rgba32f' : 'rgba16f';
     this.images = [0, 1].map(() => {
         let t = new GLU.Texture(size, format);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         return new GLU.RenderTarget([t]);
     });
-    this.scene = new GLU.RenderTarget([new GLU.Texture(size, 'rgba32f')]);
+    this.scene = new GLU.RenderTarget([new GLU.Texture(size, GLU.fullFloat ? 'rgba32f' : 'rgba16f')]);
 
     this.bloomDown = [];
     this.bloomUp = [];
@@ -328,6 +331,7 @@ Renderer.prototype.setSceneUniforms = function(solver)
         }
         sunLight = sunLight.map((c, i) => c*this.transmittance[i]);
     }
+    if (S.sunCurve) sunLight = sunLight.map(c => c*Renderer.interpolate(S.sunCurve, solver.time));
 
     this.uniforms = Object.assign({}, solver.getUserUniforms(), this.mediumUniforms(), solver.atmosphereUniforms(), {
         uVolMin: domain.boundsMin,
@@ -361,6 +365,15 @@ Renderer.prototype.setSceneUniforms = function(solver)
         this.uniforms.absorption_sampler = solver.getAbsorption();
         this.uniforms.scattering_sampler = solver.getScattering();
     }
+}
+
+/** Value of a curve at some time, given a list of [time, value] in order */
+Renderer.interpolate = function(curve, time)
+{
+    let n = curve.findIndex(point => point[0] > time);
+    if (n <= 0) return curve[n == 0 ? 0 : curve.length - 1][1];
+    let [[t0, a], [t1, b]] = [curve[n - 1], curve[n]];
+    return a + (b - a)*(time - t0)/(t1 - t0);
 }
 
 /** Uniforms used to evaluate the optical properties of the gas (see render-medium.glsl) */
@@ -490,7 +503,7 @@ Renderer.prototype.renderJobs = function*(solver)
         uTanHalfFov: Math.tan(0.5*camera.fov*Math.PI/180.0),
         uVoxel: domain.dL/(solver.getBricks() ? solver.getBricks().scale : 1.0),
         uStepSize: S.step_size,
-        uShadowSteps: S.shadow_steps,
+        uShadowSteps: running ? Math.min(S.shadow_steps, trinity.fast_shadows || 5) : S.shadow_steps,
         uAirScattering: [5.802e-6, 13.558e-6, 33.1e-6].map(x => air*x), // (as in render-sky.glsl)
         uHazeExtinction: air*S.turbidity*4.44e-6,
         uClouds: air*S.clouds,

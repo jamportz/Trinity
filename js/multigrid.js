@@ -53,7 +53,7 @@ Multigrid.compile = function()
     for (const name of ['coarsen', 'smooth', 'restrict', 'prolong'])
     {
         let source = (name=='coarsen') ? Shaders['mg-coarsen'] : Shaders['mg-common'] + Shaders['mg-' + name];
-        kernels[name] = new GLU.Kernel('mg-' + name, source);
+        kernels[name] = new GLU.Kernel('mg-' + name, source, (name=='coarsen') ? {} : { precise: 1 });
         if (!kernels[name].ok) return false;
     }
     Multigrid.kernels = kernels;

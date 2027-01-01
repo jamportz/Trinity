@@ -33,15 +33,15 @@ void stencil(in sampler3D C, in ivec3 X, out vec3 lo, out vec3 hi)
 }
 
 // Sum over faces of C_f p_neighbor (with p = 0 beyond the sides of the domain)
-float neighborSum(in sampler3D P, in ivec3 X, in vec3 lo, in vec3 hi)
+float neighborSum(in floatSampler3D P, in ivec3 X, in vec3 lo, in vec3 hi)
 {
     const ivec2 e = ivec2(1, 0);
     float s = 0.0;
-    if (X.x > 0)      s += lo.x*texelFetch(P, X - e.xyy, 0).x;
-    if (X.y > 0)      s += lo.y*texelFetch(P, X - e.yxy, 0).x;
-    if (X.z > 0)      s += lo.z*texelFetch(P, X - e.yyx, 0).x;
-    if (X.x < uN.x-1) s += hi.x*texelFetch(P, X + e.xyy, 0).x;
-    if (X.y < uN.y-1) s += hi.y*texelFetch(P, X + e.yxy, 0).x;
-    if (X.z < uN.z-1) s += hi.z*texelFetch(P, X + e.yyx, 0).x;
+    if (X.x > 0)      s += lo.x*fetchFloat(P, X - e.xyy).x;
+    if (X.y > 0)      s += lo.y*fetchFloat(P, X - e.yxy).x;
+    if (X.z > 0)      s += lo.z*fetchFloat(P, X - e.yyx).x;
+    if (X.x < uN.x-1) s += hi.x*fetchFloat(P, X + e.xyy).x;
+    if (X.y < uN.y-1) s += hi.y*fetchFloat(P, X + e.yxy).x;
+    if (X.z < uN.z-1) s += hi.z*fetchFloat(P, X + e.yyx).x;
     return s;
 }

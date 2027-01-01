@@ -472,6 +472,9 @@ City.packed = {
     'san-francisco': 'San Francisco', 'dubai': 'Dubai', 'shanghai': 'Shanghai', 'sydney': 'Sydney', 'singapore': 'Singapore'
 };
 
+/** Other places, for scenes which are not about cities */
+City.places = { 'vesuvius': 'Vesuvius' };
+
 City.files = new Map();
 
 /** Read one of the files in cities/, whose format is described in scripts/pack_city.py */
@@ -536,7 +539,7 @@ City.load = async function(name)
 }
 
 /** Make a map from one of these */
-City.fromPacked = function(city, width, voxel)
+City.fromPacked = function(city, width, voxel, bare=false)
 {
     let map = City.blank(width, voxel, 0.0);
     let [nx, nz] = map.size;
@@ -555,7 +558,7 @@ City.fromPacked = function(city, width, voxel)
             let p = y*city.size[0] + x;
             let color = city.color[p];
             let ground = map.ground[n/4] = City.groundLevel(city.terrain, (i + 0.5 - 0.5*nx)*voxel, (k + 0.5 - 0.5*nz)*voxel);
-            map.data[n] = 0.5*(city.low[p] + 256*city.high[p]);
+            map.data[n] = bare ? 0.0 : 0.5*(city.low[p] + 256*city.high[p]);
             highest = Math.max(highest, ground + map.data[n]);
             map.data[n + 1] = city.kind[p] >> 3;
             map.data[n + 2] = ((color*167 + city.low[p]*59) & 31)/31.0; // (so that buildings differ)
@@ -573,13 +576,15 @@ City.isReal = function(description) { return !!(description.city || description.
 /** The name of a city, given its description */
 City.title = function(description)
 {
-    if (description.city) return City.packed[description.city] || description.city;
+    if (description.model) return description.model;
+    if (description.city) return City.packed[description.city] || City.places[description.city] || description.city;
     return description.place ? description.place.name : 'an invented city';
 }
 
 /** Is everything needed to make a map from this description already here? Otherwise City.fetch has to be called first */
 City.isReady = function(description)
 {
+    if (description.model) return true;
     if (description.city) return City.files.has(description.city);
     return !description.place || City.downloaded.has(City.key(Object.assign({ width: description.width }, description.place)));
 }
@@ -602,21 +607,28 @@ City.fetch = async function(description)
 *   { seed, width, voxel }                       an invented city
 *   { city, width, voxel }                       one of those which come with the program (see City.packed)
 *   { place: { name, lat, lon }, width, voxel }  anywhere else
+*   { model: name, size: [x, y, z], voxel }      not a city at all, but whatever shape is defined by structureSDF in the "collide" program
 *
-* where the width of the area and the size of each voxel are in meters. The voxels are made larger or smaller according to the quality setting,
+* where the width of the area and the size of each voxel are in meters. (With { bare: true }, buildings and trees are left out) The voxels are made larger or smaller according to the quality setting,
 * and larger still if the city would not fit within the given number of bytes of memory.
 */
 City.fromDescription = function(description, quality, bytes=Infinity)
 {
-    let voxel = description.voxel/Math.min(1.5, Math.max(0.5, quality));
+    let voxel = description.voxel/Math.min(1.5, Math.max(0.5, description.model ? Math.sqrt(quality) : quality));
     while (true)
     {
         let map;
-        if (description.city) map = City.fromPacked(City.files.get(description.city), description.width, voxel);
+        if (description.city) map = City.fromPacked(City.files.get(description.city), description.width, voxel, description.bare);
         else if (description.place)
         {
             let place = Object.assign({ width: description.width }, description.place);
             map = City.fromElements(City.downloaded.get(City.key(place)), place, voxel);
+        }
+        else if (description.model)
+        {
+            // (in whole bricks, and an odd number of them would put the middle of the object in the middle of a brick)
+            let N = description.size.map((x, a) => (a == 1) ? 8*Math.ceil(x/voxel/8) : 16*Math.ceil(x/voxel/16));
+            map = { size: [N[0], N[2]], height: N[1], voxel: voxel, data: new Float32Array(4*N[0]*N[2]), dense: true };
         }
         else map = City.invent(description.seed, description.width, voxel);
         let structure = new Structure(map);

@@ -77,6 +77,16 @@ vec3 fireballLight(in vec3 pos, out vec3 axis, out float covers, out float apart
     return apart*2.0*PI_*(1.0 - covers)*textureLod(intensity_sampler, directionToMap(-axis), 0.0).rgb*exp(-depth);
 }
 
+// Sunlight which enters a dense cloud is scattered many times before it finds its way out again, just below the surface. This is how much brighter that makes
+// it than the light scattered only once or twice, which is all that a coarse grid can follow. (From the exact solution for a deep cloud which scatters light
+// evenly in all directions, see "Radiative Transfer", Chandrasekhar (1960), using the approximation of Hapke (1981) for his H-function)
+vec3 trappedLight(in vec3 albedo)
+{
+    vec3 e = sqrt(clamp(1.0 - albedo, 0.0, 1.0));
+    vec3 H = 3.0/(1.0 + 2.0*e);
+    return max(vec3(1.0), (H*H - 1.0)*(1.0 + e*e)/max(vec3(0.1), 1.0 - e*e));
+}
+
 // Average radiance arriving at a point from within a cone of directions, with the given tangent of its half-angle. The light from the gas (but not
 // from whatever is behind it) is multiplied by the last argument
 vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start, in float brightness)
@@ -101,8 +111,13 @@ vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start, i
             float mean      = dot(extinction, vec3(1.0/3.0));
             vec3 emission   = glow.rgb*(h*mean + FAINT)/max(glow.a, 1.0e-7);
             vec3 scattering = scattered.rgb*mean/max(scattered.a, 1.0e-7);
-            vec3 sunlight   = uSunLight*exp(-textureLod(shadow_sampler, uvw, 0.0).rgb);
             vec3 fluence    = textureLod(fluence_sampler, uvw, 0.0).rgb;
+            vec4 shade      = textureLod(shadow_sampler, uvw, 0.0);
+
+            // If the gas is so dense that light can't get far into a voxel, what matters is whether the side which can be seen from here is in the sun
+            float dense     = 1.0 - exp(-0.4*h*mean);
+            vec3 sunlight   = mix(exp(-shade.rgb), vec3(0.25*(1.0 - dot(dir, uSunDir))*exp(-shade.a)), dense);
+            sunlight *= uSunLight*mix(vec3(1.0), trappedLight(scattering/max(extinction, vec3(1.0e-12))), dense);
             vec3 source = brightness*(emission + scattering*(sunlight + uMultipleScattering*fluence)/(4.0*PI_));
             vec3 dTr = exp(-extinction*dt);
             L += Tr*source*mix((1.0 - dTr)/max(extinction, vec3(1.0e-12)), vec3(dt), lessThan(extinction*dt, vec3(1.0e-4)));

@@ -12,7 +12,7 @@ uniform sampler3D V1_sampler;       // result of the first stage
 uniform sampler3D back_sampler;     // backward displacements
 uniform sampler3D forward_sampler;  // forward displacements
 uniform sampler3D W_sampler;        // vorticity
-uniform sampler3D P_sampler;        // pressure (of the previous step)
+uniform floatSampler3D P_sampler;        // pressure (of the previous step)
 uniform sampler3D T_sampler;        // temperature
 #ifdef HAS_MEDIUM
 uniform sampler3D absorption_sampler;
@@ -52,7 +52,7 @@ vec3 acceleration(in vec3 x)
     vec3 invN = 1.0/vec3(uN);
     vec3 uvw = x*invN;
     vec3 v = sampleVelocity(V1_sampler, x);
-    float P = uDL*texelFetch(P_sampler, clamp(ivec3(x), ivec3(0), uN - 1), 0).x;
+    float P = uDL*fetchFloat(P_sampler, clamp(ivec3(x), ivec3(0), uN - 1)).x;
     vec4 T = unpackFields(textureLod(T_sampler, uvw, 0.0), x.y*uDL);
 #ifdef HAS_MEDIUM
     vec3 medium = textureLod(absorption_sampler, uvw, 0.0).rgb + textureLod(scattering_sampler, uvw, 0.0).rgb;

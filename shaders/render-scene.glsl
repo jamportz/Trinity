@@ -225,7 +225,7 @@ Surface groundSurface(in vec3 pos, in float dist)
         scale *= 0.45;
     }
     float water = uSea ? 1.0 : 0.0;
-#ifdef HAS_STRUCTURE
+#if defined(HAS_STRUCTURE) && !defined(HAS_MODEL)
     albedo = cityGround(s.xz, albedo, pixel, water);
     slope *= 0.1;
     value *= 0.3;

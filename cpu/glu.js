@@ -60,6 +60,7 @@ module.exports = function(options = {})
     const library = koffi.load(runtimePath);
     const native = {
         start:         library.func('void start(int)'),
+        stop:          library.func('void stop()'),
         threads:       library.func('int thread_count()'),
         create:        library.func('void* texture_create(int, int, int, int, int, int, int)'),
         destroy:       library.func('void texture_destroy(void*)'),
@@ -79,6 +80,7 @@ module.exports = function(options = {})
         takeLeaves:    library.func('void leaves_take(void*, void*)')
     };
     native.start(options.threads || 0);
+    process.on('exit', () => native.stop());
     GLU.native = native;
     GLU.koffi = koffi;
     GLU.library = library;
@@ -219,7 +221,7 @@ module.exports = function(options = {})
     {
         // Strip the comments, but keep their lines so that errors make sense
         let code = source.replace(/\/\*[\s\S]*?\*\//g, c => c.replace(/[^\n\\]/g, '')).replace(/\/\/.*$/gm, '').replace(/^\s*precision .*$/gm, '');
-        code = preprocess(code);
+        code = '#define floatSampler3D sampler3D\n#define fetchFloat(s, X) texelFetch(s, X, 0)\n' + preprocess(code);
 
         // Uniforms become members of the class
         let uniforms = [];
@@ -231,6 +233,9 @@ module.exports = function(options = {})
 
         // Parameters
         code = code.replace(/\b(?:inout|out)\s+(\w+)\s+(\w+)/g, '$1 &$2').replace(/([(,]\s*)(?:const\s+)?in\s+(\w+)/g, '$1$2');
+
+        // Lists of values
+        code = code.replace(/=\s*\w+\s*\[\s*\d*\s*\]\s*\(([\s\S]*?)\)\s*;/g, '= {$1};');
 
         // Constants, and numbers
         code = code.replace(/^const\s+(float|int|uint|bool)\b/gm, 'static constexpr $1');
@@ -400,6 +405,7 @@ ${loop}}
                 // Tiles of some other size than those of the smoke are stored like any other texture
                 let border = (options.border === undefined) ? 1 : options.border;
                 let size = options.brick + 2*border;
+                let fields = Array.from({ length: options.fields || 1 }, (x, f) => f);
                 define(this, name, source, `
     for (long n=first; n<last; ++n)
     {
@@ -413,10 +419,10 @@ ${loop}}
                 size_t index = outputs[0]->mips[0].index(tile.x, tile.y + y, tile.z + z);
                 for (int x=0; x<${size}; ++x, ++index)
                 {
-                    vec4 o;
+                    vec4 ${fields.map(f => 'o' + f).join(', ')};
                     s.brickTexel = tile + ivec3(x, y, z);
-                    s.kernel(brick + ivec3(x, y, z) - ${border}, o);
-                    store(outputs[0], index, o);
+                    s.kernel(brick + ivec3(x, y, z) - ${border}, ${fields.map(f => 'o' + f).join(', ')});
+                    ${fields.map(f => `store(outputs[${f}], index, o${f});`).join(' ')}
                 }
             }
     }
@@ -444,10 +450,10 @@ ${loop}}
 `);
         }
 
-        *jobs(tiles, pool, uniforms)
+        *jobs(tiles, pools, uniforms)
         {
             let args = pack(this, uniforms);
-            if (tiles.count) timed(this, () => native.runTiles(this.index, ...args, [pool.pointer], tiles.data, tiles.count));
+            if (tiles.count) timed(this, () => native.runTiles(this.index, ...args, [].concat(pools).map(p => p.pointer), tiles.data, tiles.count));
             yield 1;
         }
         dispose() {}

@@ -32,7 +32,7 @@ var Trinity = function(editor)
     this.camControls.keyPanSpeed = 100.0;
     this.camControls.addEventListener('change', () => this.camera_dirty());
 
-    this.pacer = new GLU.Pacer(12.0);
+    this.pacer = new GLU.Pacer(24.0);
     this.job = null;
     this.solver = new Solver();
     this.renderer = new Renderer();
@@ -401,10 +401,7 @@ Trinity.prototype.frameJobs = function*()
     let simulated = !this.solver.paused && !this.io.busy;
     if (simulated)
     {
-        let start = performance.now();
         yield* this.solver.stepJobs();
-        let elapsed = (performance.now() - start)/1000;
-        this.step_time = this.step_time ? 0.9*this.step_time + 0.1*elapsed : elapsed;
         this.follow_domain();
         this.render_dirty();
         this.confirm_quality();
@@ -413,6 +410,27 @@ Trinity.prototype.frameJobs = function*()
     for (let n=this.recorder.samplesWanted(); n>0; --n)
         yield* this.renderer.renderJobs(this.solver);
     if (simulated) this.recorder.onFrame();
+    this.measure_speed(simulated);
+}
+
+/** Keep track of how long each new image takes. If that is too long, use a lower resolution, unless the user chose this one */
+Trinity.prototype.measure_speed = function(simulated)
+{
+    let now = performance.now();
+    let elapsed = now - (this.previous_image || now);
+    this.previous_image = simulated ? now : null;
+    if (!simulated || elapsed <= 0.0 || elapsed > 2.0e4) return;
+    this.step_time = this.step_time ? 0.9*this.step_time + 0.1*elapsed/1000 : elapsed/1000;
+
+    // (the first few are slow, while the driver finishes compiling the shaders)
+    this.images_timed = (this.images_timed || 0) + 1;
+    if (this.images_timed == 8) this.step_time = 0.0;
+    if (this.images_timed < 24 || !this.automatic_quality || this.quality_level == 0 || this.recorder.active) return;
+    if (this.step_time > GUI.SLOWEST)
+    {
+        this.notify('This is running slowly, so using a lower resolution');
+        setTimeout(() => this.set_quality_level(this.quality_level - 1, true), 0);
+    }
 }
 
 /** Abandon any work in progress, before changing something it depends on */
@@ -446,8 +464,21 @@ Trinity.prototype.runFrame = function()
 /** Call once, to start everything going */
 Trinity.prototype.run = function()
 {
+    // Between frames, keep feeding the GPU as it catches up
+    let feed = () => {
+        this.feeding = false;
+        if (!this.job || this.terminated) return;
+        if (this.pacer.ready() && this.pacer.advance(this.job)) this.job = null;
+        else feedLater();
+    };
+    let feedLater = () => {
+        if (this.feeding) return;
+        this.feeding = true;
+        setTimeout(feed, 1);
+    };
     let frame = () => {
         this.runFrame();
+        if (this.job) feedLater();
 
         // Browsers stop drawing pages which are hidden, but a recording should carry on
         if (document.hidden && this.recorder.active) VolumeIO.pause().then(frame);
@@ -492,39 +523,52 @@ Trinity.remember = function(key, value)
 Trinity.prototype.choose_quality = function()
 {
     let info = gl.getExtension('WEBGL_debug_renderer_info');
-    let name = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '';
-    let level = GUI.small() ? 0 : /nvidia|geforce|radeon|apple m\d/i.test(name) ? 2 : 1;
-    let saved = Trinity.remember('quality');
+    this.graphics_card = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '';
+    let saved = Trinity.remember('resolution');
+    this.automatic_quality = (saved === null);
+    let level = 0;
     if (saved !== null) level = Math.min(GUI.resolutions.length - 1, Math.max(0, Number(saved) || 0));
+    else
+    {
+        this.benchmark = GLU.benchmark();
+        while (level + 1 < GUI.resolutions.length && this.benchmark < GUI.resolutions[level + 1].fastest) level++;
+        if (GUI.small()) level = Math.min(level, 1);
+    }
 
     // If the page never got as far as running the simulation last time, it was probably too much
     let attempted = Trinity.remember('attempt');
     if (attempted !== null)
     {
-        level = Math.max(0, Math.min(level, Number(attempted) - 1));
-        setTimeout(() => this.notify(`Using a lower resolution, since "${GUI.resolutions[Number(attempted)][0]}" did not work last time`), 500);
+        attempted = Math.min(GUI.resolutions.length - 1, Math.max(0, Number(attempted) || 0));
+        level = Math.max(0, Math.min(level, attempted - 1));
+        setTimeout(() => this.notify(`Using a lower resolution, since "${GUI.resolutions[attempted].name}" did not work last time`), 500);
     }
     this.apply_quality(level);
 }
 
 Trinity.prototype.apply_quality = function(level)
 {
-    let [name, quality, detail, memory] = GUI.resolutions[level];
+    let { quality, detail, memory, shadows } = GUI.resolutions[level];
     this.quality_level = level;
+    this.fast_shadows = shadows;
     this.solver.quality = quality;
     this.solver.detail_boost = detail/4;
     this.solver.memory_budget = memory*1.0e9;
-    Trinity.remember('quality', level);
+    if (!this.automatic_quality) Trinity.remember('resolution', level);
     Trinity.remember('attempt', level);
     this.steps_to_confirm = 8;
+    this.images_timed = 0;
+    this.step_time = 0.0;
 }
 
 /** Change the resolution (and start again) */
-Trinity.prototype.set_quality_level = function(level)
+Trinity.prototype.set_quality_level = function(level, automatic=false)
 {
     if (level < 0) return;
     this.cancel_job();
+    this.automatic_quality = automatic;
     this.apply_quality(level);
+    this.update_resolution_scale();
     this.solver.allocate();
     this.compile();
     this.restartSim();
@@ -542,8 +586,8 @@ Trinity.prototype.context_lost = function()
 {
     this.terminated = true;
     Trinity.remember('attempt', null);
-    Trinity.remember('quality', Math.max(0, this.quality_level - 1));
-    GLU.showFailure('The graphics card gave up', `It probably ran out of memory, or took too long over one step, at the "${GUI.resolutions[this.quality_level][0]}" resolution. Reload the page to carry on at the next one down.`, true);
+    Trinity.remember('resolution', Math.max(0, this.quality_level - 1));
+    GLU.showFailure('The graphics card gave up', `It probably ran out of memory, or took too long over one step, at the "${GUI.resolutions[this.quality_level].name}" resolution. Reload the page to carry on at the next one down.`, true);
 }
 
 
@@ -578,7 +622,7 @@ Trinity.prototype.resize = function()
     this.render_canvas.style.objectFit = this.fixed_size ? 'contain' : 'fill';
     this.camera.aspect = width/height;
     this.update_projection();
-    this.renderer.resolution_scale = this.solver.paused ? 1.0 : 1.0/ratio;
+    this.renderer.resolution_scale = this.image_scale();
     this.renderer.resize(width, height);
 }
 
@@ -597,11 +641,15 @@ Trinity.prototype.set_fixed_size = function(size)
     this.resize();
 }
 
-/** On screens with very small pixels, only use all of them while paused */
-Trinity.prototype.update_resolution_scale = function()
+/** While something is moving, only draw as many pixels as can be done quickly. Once paused, use all of them */
+Trinity.prototype.image_scale = function()
 {
-    this.renderer.setResolutionScale(this.solver.paused ? 1.0 : 1.0/this.pixel_ratio);
+    if (this.solver.paused || this.fixed_size) return 1.0;
+    let pixels = this.render_canvas.width*this.render_canvas.height;
+    return Math.min(1.0/this.pixel_ratio, Math.sqrt(1.0e6*GUI.resolutions[Math.max(0, this.quality_level)].pixels/pixels));
 }
+
+Trinity.prototype.update_resolution_scale = function() { this.renderer.setResolutionScale(this.image_scale()); }
 
 Trinity.prototype.handleEvent = function(event)
 {

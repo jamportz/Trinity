@@ -3,7 +3,7 @@
 // around it. Positions named s below are relative to the center of the floor, which both boxes share.
 //
 // Only the bricks of 8^3 voxels near buildings are stored, one after another in a "pool" texture. The state of each voxel is:
-//      r:  what it is, see describe() below (zero if it is empty)
+//      r:  what it is, see describe() below (zero if it is empty). The names of the materials are defined by js/structure.js
 //      g:  damage: 0 if it is intact, 0.5 if only the frame of the building is left, and 1 once it has broken loose.
 //          (For empty voxels, this is the mass of anything there which just turned to dust)
 //      b:  how fiercely it is burning
@@ -19,15 +19,9 @@
 uniform sampler3D  structure_sampler;   // the pool
 uniform usampler3D structure_table;     // position of each brick within it (the last channel is zero if it is not stored)
 uniform sampler3D  summary_sampler;
+uniform sampler3D  movement_sampler;    // mean velocity of the loose blocks in each voxel of the summary, and what fraction of it they fill (only in models)
 uniform ivec3 uStructureN;              // resolution
 uniform float uStructureH;              // size of the voxels
-
-const int GLASS    = 1;   // towers
-const int CONCRETE = 2;
-const int MASONRY  = 3;
-const int WOOD     = 4;
-const int TREE     = 5;
-const int BRIDGE   = 6;
 
 // State of a voxel, which also sets whether it is stored
 vec4 structureState(in ivec3 X, out bool stored)
@@ -58,4 +52,13 @@ vec4 sampleStructure(in vec3 s)
     vec3 uvw = structureCoordinates(s);
     if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return vec4(0.0);
     return textureLod(summary_sampler, uvw, 0.0);
+}
+
+// The velocity of any debris at a point, and how much of it there is. (Only for an object defined by the scene)
+vec4 sampleDebris(in vec3 s)
+{
+    vec3 uvw = structureCoordinates(s);
+    if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return vec4(0.0);
+    vec4 movement = textureLod(movement_sampler, uvw, 0.0);
+    return vec4(movement.xyz/max(1.0e-3, movement.w), movement.w);
 }

@@ -29,9 +29,11 @@ var gl;
         this.gl = _gl;
         gl = _gl;
 
-        // Rendering into floating point textures is essential, since that is how all the simulation state is updated
-        if (!gl.getExtension("EXT_color_buffer_float"))
-            this.fail("Your platform does not support EXT_color_buffer_float (rendering to float textures).");
+        // Rendering into floating point textures is essential, since that is how all the simulation state is updated. Phones and tablets often only
+        // allow this with 16 bits. The few things which need 32 are then stored as integers with the same bits (see formatInfo, and FLOAT_ACCESS)
+        this.fullFloat = !!gl.getExtension("EXT_color_buffer_float") && !/[?&]half\b/.test(window.location.search); // (add ?half to the address to test this)
+        if (!this.fullFloat && !gl.getExtension("EXT_color_buffer_half_float"))
+            this.fail("Your platform does not support rendering to floating point textures (EXT_color_buffer_float or EXT_color_buffer_half_float).");
         this.floatLinearExt = gl.getExtension("OES_texture_float_linear");
         this.parallelCompileExt = gl.getExtension("KHR_parallel_shader_compile");
 
@@ -39,11 +41,44 @@ var gl;
                                    gl.getParameter(gl.MAX_COLOR_ATTACHMENTS));
         this.max3D = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
         this.maxTextureBytes = 2.0e9; // (Direct3D allows no more than 2 GB)
+        this.maxTargetBytes = this.fullFloat ? 128 : 64; // (for each pixel, over all the render targets)
 
         // All passes are full-viewport triangles generated from gl_VertexID, so there is no vertex data at all
         this.emptyVAO = gl.createVertexArray();
         this.layeredTargets = new Map();
         this.allocatedBytes = 0; // by 3D textures
+
+        // Find out how many layers can really be written at once, since some platforms claim more than they can do
+        while (this.maxTargets > 1 && !canRender(this.maxTargets)) this.maxTargets = Math.floor(this.maxTargets/2);
+        this.maxTargetBytes = Math.min(this.maxTargetBytes, 16*this.maxTargets);
+    }
+
+    function canRender(count)
+    {
+        let texture = new GLU.Texture3D([4, 4, count], 'rgba16f');
+        let fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        for (let n=0; n<count; ++n) gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + n, texture.glName, 0, n);
+        let ok = (gl.checkFramebufferStatus(gl.FRAMEBUFFER) == gl.FRAMEBUFFER_COMPLETE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.deleteFramebuffer(fbo);
+        texture.dispose();
+        return ok;
+    }
+
+    /** The textures whose values are stored as the bits of integers, if this platform can not render to 32 bit floats, can only be read with
+    *   fetchFloat (rather than texelFetch), and have to be declared as floatSampler3D */
+    function floatAccess()
+    {
+        return GLU.fullFloat ? '#define floatSampler3D sampler3D\n#define fetchFloat(s, X) texelFetch(s, X, 0)\n'
+                             : '#define floatSampler3D usampler3D\n#define fetchFloat(s, X) uintBitsToFloat(texelFetch(s, X, 0))\n';
+    }
+
+    /** A tiny texture, to bind to the samplers of this kind which are not used at the moment */
+    this.emptyFloat = function()
+    {
+        if (!this.emptyFloatTexture) this.emptyFloatTexture = new GLU.Texture3D([1, 1, 1], 'rgba32f');
+        return this.emptyFloatTexture;
     }
 
     /** Draw a single triangle which covers the whole viewport. */
@@ -92,7 +127,7 @@ precision highp usampler3D;
         this.uniforms = {};
 
         let vs = compile(name, gl.VERTEX_SHADER, vertexSource ? "#version 300 es\n" + vertexSource : FULLSCREEN_VERTEX_SHADER);
-        let fs = compile(name, gl.FRAGMENT_SHADER, FRAGMENT_PREAMBLE + fragmentSource);
+        let fs = compile(name, gl.FRAGMENT_SHADER, FRAGMENT_PREAMBLE + floatAccess() + '#line 1\n' + fragmentSource);
         if (!vs || !fs) return;
 
         let program = gl.createProgram();
@@ -209,8 +244,10 @@ precision highp usampler3D;
             case 'r16f':    return { internal: gl.R16F,    format: gl.RED,  type: gl.HALF_FLOAT,    channels: 1, bytes: 2,  filter: true  };
             case 'rg16f':   return { internal: gl.RG16F,   format: gl.RG,   type: gl.HALF_FLOAT,    channels: 2, bytes: 4,  filter: true  };
             case 'rgba16f': return { internal: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT,    channels: 4, bytes: 8,  filter: true  };
-            case 'r32f':    return { internal: gl.R32F,    format: gl.RED,  type: gl.FLOAT,         channels: 1, bytes: 4,  filter: false };
-            case 'rgba32f': return { internal: gl.RGBA32F, format: gl.RGBA, type: gl.FLOAT,         channels: 4, bytes: 16, filter: false };
+            case 'r32f':    return GLU.fullFloat ? { internal: gl.R32F,     format: gl.RED,          type: gl.FLOAT,        channels: 1, bytes: 4,  filter: false }
+                                                 : { internal: gl.R32UI,    format: gl.RED_INTEGER,  type: gl.UNSIGNED_INT, channels: 1, bytes: 4,  filter: false, bits: true };
+            case 'rgba32f': return GLU.fullFloat ? { internal: gl.RGBA32F,  format: gl.RGBA,         type: gl.FLOAT,        channels: 4, bytes: 16, filter: false }
+                                                 : { internal: gl.RGBA32UI, format: gl.RGBA_INTEGER, type: gl.UNSIGNED_INT, channels: 4, bytes: 16, filter: false, bits: true };
             case 'rgba8ui': return { internal: gl.RGBA8UI, format: gl.RGBA_INTEGER, type: gl.UNSIGNED_BYTE, channels: 4, bytes: 4, filter: false };
         }
         throw new Error("Unknown texture format " + format);
@@ -393,7 +430,8 @@ precision highp usampler3D;
     this.RenderTarget.prototype.read = function(out)
     {
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
-        gl.readPixels(0, 0, this.size[0], this.size[1], gl.RGBA, (out instanceof Float32Array) ? gl.FLOAT : gl.UNSIGNED_BYTE, out);
+        if (this.textures[0].info.bits) gl.readPixels(0, 0, this.size[0], this.size[1], gl.RGBA_INTEGER, gl.UNSIGNED_INT, new Uint32Array(out.buffer, out.byteOffset, out.length));
+        else gl.readPixels(0, 0, this.size[0], this.size[1], gl.RGBA, (out instanceof Float32Array) ? gl.FLOAT : gl.UNSIGNED_BYTE, out);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         return out;
     }
@@ -410,10 +448,12 @@ precision highp usampler3D;
     this.Texture3D.prototype.clear = function()
     {
         gl.clearColor(0.0, 0.0, 0.0, 0.0);
-        for (const fbo of getLayeredTargets([this], GLU.maxTargets))
+        let slab = Math.max(1, Math.min(GLU.maxTargets, Math.floor(GLU.maxTargetBytes/this.info.bytes)));
+        for (const fbo of getLayeredTargets([this], slab))
         {
             gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-            gl.clear(gl.COLOR_BUFFER_BIT);
+            if (this.info.bits) for (let n=0; n<slab; ++n) gl.clearBufferuiv(gl.COLOR, n, [0, 0, 0, 0]);
+            else gl.clear(gl.COLOR_BUFFER_BIT);
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
@@ -448,25 +488,29 @@ precision highp usampler3D;
     * @param {string} name     - identifies the kernel in error reports
     * @param {string} source   - GLSL
     * @param {object} [options] - {fields: number of 3D textures written, slab: max number of layers per draw call,
-    *                              preamble: statement to run once per fragment}
+    *                              preamble: statement to run once per fragment, precise: number of channels of the textures, if they have 32 bits}
     */
     this.Kernel = function(name, source, options={})
     {
         let fields = options.fields || 1;
         this.fields = fields;
-        this.slab = Math.max(1, Math.min(Math.floor(GLU.maxTargets/fields), options.slab || 8));
+        let bytes = options.precise ? 4*options.precise : 8;
+        this.slab = Math.max(1, Math.min(Math.floor(GLU.maxTargets/fields), Math.floor(GLU.maxTargetBytes/(fields*bytes)), options.slab || 8));
 
+        let bits = options.precise && !GLU.fullFloat;
         let outputs = '';
         let calls = '';
         for (let k=0; k<this.slab; ++k)
         {
-            let args = '';
+            let args = '', store = '';
             for (let f=0; f<fields; ++f)
             {
-                outputs += `layout(location = ${k*fields + f}) out vec4 out_${k*fields + f};\n`;
-                args += `, out_${k*fields + f}`;
+                let n = k*fields + f;
+                outputs += bits ? `layout(location = ${n}) out uvec4 bits_${n};\nvec4 out_${n};\n` : `layout(location = ${n}) out vec4 out_${n};\n`;
+                args += `, out_${n}`;
+                if (bits) store += `    bits_${n} = floatBitsToUint(out_${n});\n`;
             }
-            calls += `    kernel(ivec3(ij, uLayer + ${k})${args});\n`;
+            calls += `    kernel(ivec3(ij, uLayer + ${k})${args});\n${store}`;
         }
         let main = `
 uniform int uLayer;
@@ -562,9 +606,16 @@ ${calls}}
     ///////////////////////////////////////////////////
 
     /** A function evaluated at every pixel of a 2D render target, whose results are needed by the CPU. The source must define main().
+    * (If the target has 32 bits, set options.precise)
     * @constructor */
-    this.ImageKernel = function(name, source)
+    this.ImageKernel = function(name, source, options={})
     {
+        if (options.precise && !GLU.fullFloat)
+        {
+            let output = /layout\s*\(.*?\)\s*out\s+vec4\s+(\w+)\s*;/.exec(source);
+            source = source.replace(output[0], `layout(location = 0) out uvec4 bits; vec4 ${output[1]};`).replace(/\bvoid\s+main\s*\(\s*\)/, 'void evaluate()')
+                   + `\nvoid main()\n{\n    evaluate();\n    bits = floatBitsToUint(${output[1]});\n}\n`;
+        }
         this.program = new GLU.Program(name, source);
         this.ok = (this.program.program !== null);
     }
@@ -655,8 +706,8 @@ void main()
     * Each draw call covers a slab of the pool, and draws one square for each of the tiles which it intersects.
     * The kernel has the same form as for a regular grid. It also has access to the position of the texel being written, as brickTexel.
     *
-    * In the options, brick is the size of the bricks (by default 16^3 voxels), and border the number of extra voxels stored all
-    * round each (by default 1).
+    * In the options, brick is the size of the bricks (by default 16^3 voxels), border the number of extra voxels stored all
+    * round each (by default 1), and fields the number of pools written (by default 1).
     * @constructor
     */
     this.BrickKernel = function(name, source, options={})
@@ -664,13 +715,19 @@ void main()
         let brick = options.brick || 16;
         let border = (options.border === undefined) ? 1 : options.border;
         this.tile = brick + 2*border;
-        this.slab = [8, 6, 4, 3, 2, 1].find(n => this.tile % n == 0 && n <= Math.min(GLU.maxTargets, options.slab || 6));
+        let fields = options.fields || 1;
+        this.slab = [8, 6, 4, 3, 2, 1].find(n => this.tile % n == 0 && n <= Math.min(Math.floor(GLU.maxTargets/fields), options.slab || 6));
         let outputs = '';
         let calls = '';
         for (let k=0; k<this.slab; ++k)
         {
-            outputs += `layout(location = ${k}) out vec4 out_${k};\n`;
-            calls += `    brickTexel = ivec3(ij, uLayer + ${k});\n    kernel(X + ivec3(0, 0, ${k}), out_${k});\n`;
+            let args = '';
+            for (let f=0; f<fields; ++f)
+            {
+                outputs += `layout(location = ${k*fields + f}) out vec4 out_${k*fields + f};\n`;
+                args += `, out_${k*fields + f}`;
+            }
+            calls += `    brickTexel = ivec3(ij, uLayer + ${k});\n    kernel(X + ivec3(0, 0, ${k})${args});\n`;
         }
         let main = `
 ${/ivec3 brickTexel;/.test(source) ? '' : 'ivec3 brickTexel;'}
@@ -690,10 +747,12 @@ ${calls}}
         this.ok = (this.program.program !== null);
     }
 
-    /** Evaluate the kernel at all the voxels of a list of tiles. This is a generator, see GLU.Kernel.jobs. */
-    this.BrickKernel.prototype.jobs = function*(tiles, pool, uniforms)
+    /** Evaluate the kernel at all the voxels of a list of tiles, writing to a pool (or a list of them). This is a generator, see GLU.Kernel.jobs. */
+    this.BrickKernel.prototype.jobs = function*(tiles, pools, uniforms)
     {
-        let fbos = getLayeredTargets([pool], this.slab);
+        pools = [].concat(pools);
+        let pool = pools[0];
+        let fbos = getLayeredTargets(pools, this.slab);
         let program = this.program;
         let begin = () => {
             program.bind().set(uniforms);
@@ -782,56 +841,147 @@ ${calls}}
     this.SYNC = 'sync';
 
     /**
-    * Feeds work to the GPU in small batches.
+    * Feeds work to the GPU in small batches, just fast enough to keep it busy.
     *
     * At high resolution a single timestep can take the GPU seconds. Submitting that much work in one go freezes the browser, and
     * worse, the operating system resets the graphics driver if it stops responding for too long (usually 2 seconds),
-    * which kills the page. So jobs are written as generators which yield between draw calls, and this runs them a batch at a time,
-    * using fences to measure how long each batch takes, and never letting more than two batches queue up.
+    * which kills the page. So jobs are written as generators which yield between draw calls, and this runs them a batch at a time. It uses
+    * fences to find out how far the GPU has got, and never lets it fall behind by more than a given time.
     *
     * @constructor
-    * @param {number} target - how long each batch should keep the GPU busy, in milliseconds
+    * @param {number} latency - how far the GPU can fall behind, in milliseconds
     */
-    this.Pacer = function(target)
+    this.Pacer = function(latency)
     {
-        this.target = target;
-        this.quantum = 2.0e7;   // size of a batch, in the (arbitrary) units of work reported by jobs
+        this.latency = latency;
+        this.budget = 4.0e7;      // the most work which can be waiting for the GPU, in the (arbitrary) units reported by jobs
+        this.pending = 0.0;       // how much there is now
         this.batches = [];
-        this.waiting = false;
+        this.limited = false;     // could it have been given more?
+        this.busySince = 0.0;     // the GPU has been busy since this time,
+        this.completed = 0.0;     // and has done this much since then
     }
 
-    /** Submit the next batch of a job, if the GPU is ready for it. Returns whether the job is finished. */
+    /** See how far the GPU has got, and work out how much to give it at once */
+    this.Pacer.prototype.poll = function()
+    {
+        let now = performance.now();
+        while (this.batches.length && gl.clientWaitSync(this.batches[0].fence, 0, 0) != gl.TIMEOUT_EXPIRED)
+        {
+            let batch = this.batches.shift();
+            gl.deleteSync(batch.fence);
+            this.pending -= batch.work;
+            this.completed += batch.work;
+        }
+        if (!this.batches.length)
+        {
+            // It finished everything, at some point since this was last called. So it might be much faster than this suggests
+            if (this.limited) this.budget *= 2.0;
+            this.limited = false;
+            this.pending = 0.0;
+        }
+        else if (now - this.busySince > this.latency)
+        {
+            // It was busy all this time, so this is how fast it is
+            let ideal = this.latency*this.completed/(now - this.busySince);
+            this.budget = Math.min(1.5*this.budget, Math.max(0.5*this.budget, ideal));
+            this.busySince = now;
+            this.completed = 0.0;
+        }
+        this.budget = Math.min(1.0e11, Math.max(1.0e6, this.budget));
+    }
+
+    /** Everything submitted so far has finished, because something had to wait for its results */
+    this.Pacer.prototype.caughtUp = function(since)
+    {
+        let now = performance.now();
+        let speed = (this.completed + this.pending)/Math.max(1.0, now - Math.min(since, this.busySince || since));
+        this.budget = Math.max(this.budget, Math.min(2.0*this.budget, this.latency*speed));
+        this.batches.forEach(batch => gl.deleteSync(batch.fence));
+        this.batches = [];
+        this.pending = 0.0;
+        this.completed = 0.0;
+        this.busySince = now;
+    }
+
+    /** Submit as much of a job as the GPU is ready for. Returns whether all of it has been. */
     this.Pacer.prototype.advance = function(job)
     {
-        while (this.batches.length)
+        this.poll();
+        let began = performance.now();
+        this.limited = false;
+        while (true)
         {
-            let batch = this.batches[0];
-            let status = gl.clientWaitSync(batch.fence, 0, 0);
-            if (status == gl.TIMEOUT_EXPIRED) break;
-            let now = performance.now();
-            let elapsed = Math.max(1.0, now - Math.max(batch.start, this.finished || 0.0));
-            this.finished = now;
-            gl.deleteSync(batch.fence);
-            this.batches.shift();
-            if (batch.work > 0.25*this.quantum)
-                this.quantum = Math.min(4.0e9, Math.max(1.0e6, this.quantum*Math.min(1.5, Math.max(0.4, this.target/elapsed))));
-        }
-        if (this.batches.length >= (this.waiting ? 1 : 2)) return false;
-        this.waiting = false;
+            if (this.pending >= this.budget) { this.limited = true; return false; }
+            if (performance.now() - began > 12.0) return false; // (this is taking too much of the CPU's time, so let the browser do something else)
 
-        let start = performance.now();
-        let work = 0;
-        let finished = false;
-        while (work < this.quantum)
-        {
-            let next = job.next();
-            if (next.done) { finished = true; break; }
-            if (next.value === GLU.SYNC) { this.waiting = true; break; }
-            work += next.value;
+            if (!this.batches.length) { this.busySince = performance.now(); this.completed = 0.0; }
+            let start = performance.now();
+            let work = 0.0;
+            let finished = false;
+            while (work < 0.25*this.budget)
+            {
+                let next = job.next();
+                if (next.done) { finished = true; break; }
+                if (next.value !== GLU.SYNC) { work += next.value; continue; }
+
+                // The next part of the job starts by reading back the results, which waits for the GPU to catch up. This never takes long
+                this.pending += work;
+                work = 0.0;
+                next = job.next();
+                this.caughtUp(start);
+                start = performance.now();
+                if (next.done) { finished = true; break; }
+                if (next.value !== GLU.SYNC) work += next.value;
+            }
+            if (work > 0.0)
+            {
+                this.batches.push({ fence: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), work: work });
+                this.pending += work;
+                gl.flush();
+            }
+            if (finished) return true;
         }
-        this.batches.push({ fence: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), start: start, work: work });
-        gl.flush();
-        return finished;
+    }
+
+    /** Is the GPU about to run out of things to do? */
+    this.Pacer.prototype.ready = function()
+    {
+        this.poll();
+        return this.pending < 0.6*this.budget;
+    }
+
+    /** Find out how fast the GPU is at the sort of work which the simulation consists of. Returns the time it takes, in milliseconds, to update a million
+    *   voxels with 8 interpolated samples for each */
+    this.benchmark = function()
+    {
+        const N = 96;
+        let textures = [0, 1].map(() => new GLU.Texture3D([N, N, N], 'rgba16f', {linear: true}));
+        let kernel = new GLU.Kernel('benchmark', `
+uniform sampler3D source_sampler;
+void kernel(in ivec3 X, out vec4 result)
+{
+    vec3 x = (vec3(X) + 0.5)/${N}.0;
+    vec4 sum = vec4(0.1);
+    for (int n=0; n<8; ++n) sum += textureLod(source_sampler, x + 0.04*sum.xyz + 0.01*float(n), 0.0);
+    result = 0.1*sum;
+}`);
+        let run = passes => {
+            let start = performance.now();
+            for (let n=0; n<passes; ++n)
+            {
+                kernel.run([textures[1]], { source_sampler: textures[0] });
+                textures.reverse();
+            }
+            textures[0].readLayer(0); // (this waits for it to finish)
+            return performance.now() - start;
+        };
+        run(1); // (the first time, the driver has to finish compiling it)
+        let passes = 2, time = run(passes);
+        while (time < 12.0 && passes < 512) { passes *= 2; time = run(passes); }
+        textures.forEach(t => t.dispose());
+        kernel.dispose();
+        return time/passes*1.0e6/(N*N*N);
     }
 
     /** Run a job to completion without interruption */

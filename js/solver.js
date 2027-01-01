@@ -86,6 +86,9 @@ Solver.defaults = {
     // Optional buildings, as a description of a city (see City.fromDescription)
     structure: null,
     fire_speed: 1.0,            // speeds up the spread of fire
+    wind_load: 1.0,             // for objects defined by the scene: pressure of the wind on them, relative to rho v^2/2 (several times more if it can get inside)
+    piece_size: 3.0,            // the same: typical size of the pieces which they break into, in meters
+    reach: 1.0,                 // the same: how far things can stick out without support, relative to what is usual for each material
 
     explosion: '',              // name of the historical explosion which this reproduces, if any (see js/presets/nuclear.js)
 
@@ -130,7 +133,7 @@ Solver.prototype.compileShaders = function()
     if (S.use_medium)     options += '#define HAS_MEDIUM\n';
     if (S.si_units)       options += '#define SI_UNITS\n';
     if (S.ambient_inflow) options += '#define AMBIENT_INFLOW\n';
-    if (S.structure)      options += '#define HAS_STRUCTURE\n';
+    if (S.structure)      options += '#define HAS_STRUCTURE\n' + Structure.programOptions();
     let influence_code = trinity.getGlsl('influence');
     if (Solver.defines(influence_code, 'float', 'fluidDensity'))  options += '#define HAS_DENSITY\n';
     if (Solver.defines(influence_code, 'float', 'expansionRate')) options += '#define HAS_EXPANSION\n';
@@ -160,14 +163,14 @@ Solver.prototype.compileShaders = function()
         'correct-velocity': [influence, 'sim-correct-velocity', { slab: 4, preamble: init, fields: 2 }],
         'inject-velocity':  [inject,    'sim-inject-velocity',  { slab: 4, preamble: init }],
         'coefficients':     [influence, 'sim-coefficients',     { slab: 4, preamble: init, fields: 2 }],
-        'divergence':       [influence, 'sim-divergence',       { slab: 4, preamble: init }],
+        'divergence':       [influence, 'sim-divergence',       { slab: 4, preamble: init, precise: 1 }],
         'project':          [common,    'sim-project',          { slab: 4, fields: 2 }],
         'noise':            ['',        'sim-noise',            { slab: 8 }],
         'billows':          ['',        'sim-billows',          { slab: 8 }],
         'surface':          [common,    'sim-surface',          { slab: 4 }],
         'coordinates':      [common,    'sim-coordinates',      { slab: 4, fields: 2 }]
     };
-    if (S.si_units) programs['budget'] = [common, 'sim-budget', { image: true }];
+    if (S.si_units) programs['budget'] = [common, 'sim-budget', { image: true, precise: 4 }];
     if (this.usesBricks() || this.usesOpenness())
     {
         let render = common + trinity.getProgramGlsl(['common', 'collide', 'render']) + Renderer.programOptions() + Shaders['render-medium'];
@@ -189,13 +192,13 @@ Solver.prototype.compileShaders = function()
     {
         let blast = common + Shaders['blast-common'];
         Object.assign(programs, {
-            'blast-initial': [initial + Shaders['blast-common'], 'blast-initial', { slab: 4, fields: 2, preamble: init }],
-            'blast-sources': [inject + Shaders['blast-common'], 'blast-sources', { slab: 4, fields: 2, preamble: init }],
+            'blast-initial': [initial + Shaders['blast-common'], 'blast-initial', { slab: 4, fields: 2, preamble: init, precise: 4 }],
+            'blast-sources': [inject + Shaders['blast-common'], 'blast-sources', { slab: 4, fields: 2, preamble: init, precise: 4 }],
             'blast-fields':  [blast,       'blast-fields',  { slab: 4, fields: 2 }],
-            'blast-speed':   [blast,       'blast-speed',   { image: true }]
+            'blast-speed':   [blast,       'blast-speed',   { image: true, precise: 4 }]
         });
         ['x', 'y', 'z'].forEach((axis, n) => {
-            programs['blast-sweep-' + axis] = [`#define AXIS ${n}\n` + entering + Shaders['blast-common'], 'blast-sweep', { slab: 2, fields: 2, preamble: S.ambient_inflow ? init : '' }];
+            programs['blast-sweep-' + axis] = [`#define AXIS ${n}\n` + entering + Shaders['blast-common'], 'blast-sweep', { slab: 2, fields: 2, preamble: S.ambient_inflow ? init : '', precise: 4 }];
         });
     }
 
@@ -211,7 +214,7 @@ Solver.prototype.compileShaders = function()
         let existing = this.kernels[name];
         if (existing && existing.source == source) continue;
         let kernel;
-        if (kernelOptions.image)       kernel = new GLU.ImageKernel(name, source);
+        if (kernelOptions.image)       kernel = new GLU.ImageKernel(name, source, kernelOptions);
         else if (kernelOptions.bricks) kernel = new GLU.BrickKernel(name, source, kernelOptions);
         else                           kernel = new GLU.Kernel(name, source, kernelOptions);
         if (!kernel.ok) return;
@@ -665,7 +668,7 @@ Solver.prototype.prepareJobs = function*()
 *   velocity(x, y, z, axis):  returns one component of the velocity (this function is optional)
 *   patterns, pattern_phase:  the coordinates used to look up the patterns, see stepPatterns (each a VDB.Sampler; these are optional)
 * and optionally coarse (like scalars, for the clear air outside the sparse grid), absorption and scattering (each a VDB.Sampler), and
-* structure (a pair of them, see Structure.restore)
+* structure (a list of them, see Structure.restore)
 */
 Solver.prototype.restoreJobs = function*(state)
 {
@@ -959,7 +962,7 @@ Solver.prototype.stepJobs = function*()
     this.setGridUniforms(domain, time, dt);
 
     let updated = yield* (this.blasting ? this.stepBlast(time, dt, domain) : this.stepFlow(time, dt, domain));
-    if (this.structure) yield* this.structure.step(this, time, dt, this.V[0]);
+    if (this.structure) yield* this.structure.step(this, time, dt, this.V[0], this.T[updated]);
 
     // Commit the new state
     for (const field of [this.T, this.absorption, this.scattering])

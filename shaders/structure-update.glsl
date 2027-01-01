@@ -16,8 +16,8 @@
 
 uniform sampler3D map_sampler;    // (height, material, kind of ground, level of the ground) for each column
 uniform sampler3D V_sampler;      // velocity of the gas
-uniform sampler3D U0_sampler;     // state of the gas during the blast
-uniform sampler3D U1_sampler;
+uniform floatSampler3D U0_sampler;     // state of the gas during the blast
+uniform floatSampler3D U1_sampler;
 uniform bool  uBlasting;
 uniform ivec3 uMove;
 uniform bool  uReact;             // apply damage and fire this time?
@@ -148,7 +148,7 @@ float pressureAt(in ivec3 X, in vec3 x, out float acting)
     if (!uBlasting) return 0.6*dot(v, v);
     vec4 a, b;
     ivec3 G = clamp(ivec3(x), ivec3(0), uN - 1);
-    toPrimitive(texelFetch(U0_sampler, G, 0), texelFetch(U1_sampler, G, 0), a, b);
+    toPrimitive(fetchFloat(U0_sampler, G), fetchFloat(U1_sampler, G), a, b);
     return uPeak*(abs(b.x - airPressure(x.y*uDL)) + 0.5*a.x*dot(v, v));
 }
 

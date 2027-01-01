@@ -95,7 +95,7 @@ def download_terrain(folder, lat, lon, zoom=12):
     return ndimage.map_coordinates(tiles, where, order=1, mode='nearest')
 
 
-def clean_terrain(height, cover, includes_buildings):
+def clean_terrain(height, cover, includes_buildings, level=None):
     """Remove errors, and buildings (which some sources of heights include), and measure from the level of the water. This takes the heights and
     kinds of ground of the surroundings, and returns the terrain at its own resolution"""
     height = ndimage.median_filter(height, 3)
@@ -108,7 +108,7 @@ def clean_terrain(height, cover, includes_buildings):
         height = height + np.clip(1.6*town - 0.3, 0, 1)*np.minimum(0.0, ground - height)
     water = (cover == WATER)
     middle = (slice(SURROUNDINGS//2 - 110, SURROUNDINGS//2 + 110),)*2
-    level = np.median(height[middle][water[middle]]) if water[middle].sum() > 50 else np.percentile(height[middle], 2)
+    if level is None: level = np.median(height[middle][water[middle]]) if water[middle].sum() > 50 else np.percentile(height[middle], 2)
     height = height - level
     height = np.where(water & (height < 6.0), 0.0, np.maximum(height, 1.0))
     height = ndimage.gaussian_filter(height, 0.7)
@@ -232,6 +232,7 @@ def main():
     parser.add_argument('--pixel', type=float, default=4.0, help='in meters')
     parser.add_argument('--wooden', action='store_true', help='are houses usually made of wood?')
     parser.add_argument('--bare', action='store_true', help='do the heights of the ground in this part of the world leave out buildings?')
+    parser.add_argument('--level', type=float, help='height above sea level to measure from (default: that of any water near the middle)')
     parser.add_argument('--downloads', default='downloads', help='where to keep the downloads')
     parser.add_argument('--output', default=str(pathlib.Path(__file__).resolve().parent.parent/'cities'))
     args = parser.parse_args()
@@ -260,7 +261,7 @@ def main():
     water = read('around/water', around)
     for row in water[~water['sort'].isin(['cape', 'shoal', 'bay', 'strait', 'fairway', 'fishpond', 'swimming_pool']) & ~water['subtype'].isin(['physical'])].itertuples():
         if row.geometry.geom_type.endswith('Polygon'): around.pave(row.geometry, WATER)
-    terrain = np.round(10.0*clean_terrain(elevation, around.ground, not args.bare))
+    terrain = np.round(10.0*clean_terrain(elevation, around.ground, not args.bare, args.level))
 
     # The height of the ground at each pixel of the map (interpolated in the same way as when drawing it)
     c = ((np.arange(canvas.n) + 0.5)*canvas.h - 0.5*canvas.width)/TERRAIN_PIXEL + 0.5*TERRAIN - 0.5

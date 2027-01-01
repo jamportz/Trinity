@@ -111,6 +111,13 @@ void start(int threads)
     pool = new Pool(threads > 0 ? threads : (int)std::thread::hardware_concurrency());
 }
 
+// Call this before the program ends
+void stop()
+{
+    delete pool;
+    pool = nullptr;
+}
+
 int thread_count() { return pool->size(); }
 
 ///////////////////////////////////////////////////////////////

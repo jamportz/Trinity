@@ -150,8 +150,8 @@ void toConserved(in vec4 a, in vec4 b, out vec4 U0, out vec4 U1)
 // Convert the state of the gas into the velocity and scalar fields, which are used for rendering,
 // and by the main solver when it takes over.
 
-uniform sampler3D U0_sampler;
-uniform sampler3D U1_sampler;
+uniform floatSampler3D U0_sampler;
+uniform floatSampler3D U1_sampler;
 uniform bool uRemoveSound;   // give the state the gas would have once its pressure relaxed to that of the air
 
 // Velocity averaged over the surrounding voxels, which removes any ripples at the scale of the grid
@@ -164,7 +164,7 @@ vec3 smoothVelocity(in ivec3 X)
     {
         ivec3 Y = X + ivec3(i, j, k);
         if (any(lessThan(Y, ivec3(0))) || any(greaterThanEqual(Y, uN))) continue;
-        sum += (2.0 - abs(float(i)))*(2.0 - abs(float(j)))*(2.0 - abs(float(k)))*texelFetch(U0_sampler, Y, 0);
+        sum += (2.0 - abs(float(i)))*(2.0 - abs(float(j)))*(2.0 - abs(float(k)))*fetchFloat(U0_sampler, Y);
     }
     return sum.yzw/max(sum.x, 1.0e-4);
 }
@@ -173,11 +173,11 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 T_out)
 {
     const ivec2 e = ivec2(1, 0);
     vec4 a, b;
-    vec4 U0 = texelFetch(U0_sampler, X, 0);
-    toPrimitive(U0, texelFetch(U1_sampler, X, 0), a, b);
-    vec4 x0 = texelFetch(U0_sampler, max(X - e.xyy, 0), 0);
-    vec4 y0 = texelFetch(U0_sampler, max(X - e.yxy, 0), 0);
-    vec4 z0 = texelFetch(U0_sampler, max(X - e.yyx, 0), 0);
+    vec4 U0 = fetchFloat(U0_sampler, X);
+    toPrimitive(U0, fetchFloat(U1_sampler, X), a, b);
+    vec4 x0 = fetchFloat(U0_sampler, max(X - e.xyy, 0));
+    vec4 y0 = fetchFloat(U0_sampler, max(X - e.yxy, 0));
+    vec4 z0 = fetchFloat(U0_sampler, max(X - e.yyx, 0));
     vec3 v = 0.5*(a.yzw + vec3(x0.y/x0.x, y0.z/y0.x, z0.w/z0.x));
     if (uRemoveSound)
     {
@@ -215,13 +215,13 @@ void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 'blast-sources': `
 // Apply the user's "inject" program to the gas (e.g. loss of heat by radiation, and dust lifted from the ground), and buoyancy.
 
-uniform sampler3D U0_sampler;
-uniform sampler3D U1_sampler;
+uniform floatSampler3D U0_sampler;
+uniform floatSampler3D U1_sampler;
 
 void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 {
     vec4 a, b;
-    toPrimitive(texelFetch(U0_sampler, X, 0), texelFetch(U1_sampler, X, 0), a, b);
+    toPrimitive(fetchFloat(U0_sampler, X), fetchFloat(U1_sampler, X), a, b);
     vec3 wsP = (vec3(X) + 0.5)*uDL;
     if (collisionSDF(wsP, uTime, uL, uDL) >= 0.0)
     {
@@ -253,8 +253,8 @@ void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 // For each row of voxels along z: the highest speed at which anything can travel, which limits the timestep, and the highest pressure relative
 // to the undisturbed air. (This is written to a 2D image, to be read back by the CPU)
 
-uniform sampler3D U0_sampler;
-uniform sampler3D U1_sampler;
+uniform floatSampler3D U0_sampler;
+uniform floatSampler3D U1_sampler;
 layout(location = 0) out vec4 speed_out;
 
 void main()
@@ -265,7 +265,7 @@ void main()
     for (int k=0; k<uN.z; ++k)
     {
         vec4 a, b;
-        toPrimitive(texelFetch(U0_sampler, ivec3(ij, k), 0), texelFetch(U1_sampler, ivec3(ij, k), 0), a, b);
+        toPrimitive(fetchFloat(U0_sampler, ivec3(ij, k)), fetchFloat(U1_sampler, ivec3(ij, k)), a, b);
         vec3 v = abs(a.yzw);
         speed = max(speed, max(v.x, max(v.y, v.z)) + sqrt(GAMMA*b.x/a.x));
         pressure = max(pressure, b.x);
@@ -287,8 +287,8 @@ void main()
 // pressure gradient. Otherwise the slight error in the balance of the two would make still air start to move.
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
-uniform sampler3D U0_sampler;
-uniform sampler3D U1_sampler;
+uniform floatSampler3D U0_sampler;
+uniform floatSampler3D U1_sampler;
 #ifdef HAS_COLLIDER
 uniform sampler3D aperture_sampler;
 #endif
@@ -355,7 +355,7 @@ bool fetchState(in ivec3 X, in int k, out vec4 a, out vec4 b)
     if (i < 0)  { if (ALONG(uOpenLo) == 1) { i = 0;     outside = true; } else { i = -1 - i;        mirrored = true; } }
     if (i >= n) { if (ALONG(uOpenHi) == 1) { i = n - 1; outside = true; } else { i = 2*n - 1 - i;   mirrored = true; } }
     ivec3 Y = X + (i - ALONG(X))*E;
-    toPrimitive(texelFetch(U0_sampler, Y, 0), texelFetch(U1_sampler, Y, 0), a, b);
+    toPrimitive(fetchFloat(U0_sampler, Y), fetchFloat(U1_sampler, Y), a, b);
     a.yzw = TO_AXIS(a.yzw);
 #ifdef AMBIENT_INFLOW
     if (outside) b.yzw = outsideScalars(X + k*E);
@@ -669,16 +669,16 @@ void stencil(in sampler3D C, in ivec3 X, out vec3 lo, out vec3 hi)
 }
 
 // Sum over faces of C_f p_neighbor (with p = 0 beyond the sides of the domain)
-float neighborSum(in sampler3D P, in ivec3 X, in vec3 lo, in vec3 hi)
+float neighborSum(in floatSampler3D P, in ivec3 X, in vec3 lo, in vec3 hi)
 {
     const ivec2 e = ivec2(1, 0);
     float s = 0.0;
-    if (X.x > 0)      s += lo.x*texelFetch(P, X - e.xyy, 0).x;
-    if (X.y > 0)      s += lo.y*texelFetch(P, X - e.yxy, 0).x;
-    if (X.z > 0)      s += lo.z*texelFetch(P, X - e.yyx, 0).x;
-    if (X.x < uN.x-1) s += hi.x*texelFetch(P, X + e.xyy, 0).x;
-    if (X.y < uN.y-1) s += hi.y*texelFetch(P, X + e.yxy, 0).x;
-    if (X.z < uN.z-1) s += hi.z*texelFetch(P, X + e.yyx, 0).x;
+    if (X.x > 0)      s += lo.x*fetchFloat(P, X - e.xyy).x;
+    if (X.y > 0)      s += lo.y*fetchFloat(P, X - e.yxy).x;
+    if (X.z > 0)      s += lo.z*fetchFloat(P, X - e.yyx).x;
+    if (X.x < uN.x-1) s += hi.x*fetchFloat(P, X + e.xyy).x;
+    if (X.y < uN.y-1) s += hi.y*fetchFloat(P, X + e.yxy).x;
+    if (X.z < uN.z-1) s += hi.z*fetchFloat(P, X + e.yyx).x;
     return s;
 }
 `,
@@ -686,9 +686,9 @@ float neighborSum(in sampler3D P, in ivec3 X, in vec3 lo, in vec3 hi)
 'mg-prolong': `
 // Add the (trilinearly interpolated) solution of the next coarser level as a correction to this one
 
-uniform sampler3D P_sampler;        // current solution of this level
+uniform floatSampler3D P_sampler;        // current solution of this level
 uniform sampler3D C_sampler;
-uniform sampler3D coarse_sampler;   // solution of the coarser level
+uniform floatSampler3D coarse_sampler;   // solution of the coarser level
 uniform ivec3 uCoarseN;
 uniform ivec3 uRatio;
 uniform vec3 uMirrorLo;             // factors which extrapolate the coarse solution past the sides of the domain:
@@ -712,9 +712,9 @@ void kernel(in ivec3 X, out vec4 P_out)
         vec3 w = mix(1.0 - f, f, vec3(o));
         ivec3 q = a + o;
         vec3 m = mix(vec3(1.0), uMirrorLo, lessThan(q, ivec3(0))) * mix(vec3(1.0), uMirrorHi, greaterThanEqual(q, uCoarseN));
-        sum += w.x*w.y*w.z * m.x*m.y*m.z * texelFetch(coarse_sampler, clamp(q, ivec3(0), uCoarseN - 1), 0).x;
+        sum += w.x*w.y*w.z * m.x*m.y*m.z * fetchFloat(coarse_sampler, clamp(q, ivec3(0), uCoarseN - 1)).x;
     }
-    P_out = vec4(texelFetch(P_sampler, X, 0).x + sum);
+    P_out = vec4(fetchFloat(P_sampler, X).x + sum);
 }
 `,
 
@@ -722,9 +722,9 @@ void kernel(in ivec3 X, out vec4 P_out)
 // Average the residual error of the finer level, to form the right hand side of the next coarser level.
 // (Here the mg-common.glsl uniforms describe the finer level).
 
-uniform sampler3D P_sampler;
+uniform floatSampler3D P_sampler;
 uniform sampler3D C_sampler;
-uniform sampler3D R_sampler;
+uniform floatSampler3D R_sampler;
 uniform ivec3 uRatio;
 
 float residual(in ivec3 X)
@@ -735,7 +735,7 @@ float residual(in ivec3 X)
     float diagonal = dot(lo + hi, vec3(1.0));
     if (diagonal < 1.0e-6) return 0.0;
     diagonal += uLeak;
-    return texelFetch(R_sampler, X, 0).x - (neighborSum(P_sampler, X, lo, hi) - diagonal*texelFetch(P_sampler, X, 0).x);
+    return fetchFloat(R_sampler, X).x - (neighborSum(P_sampler, X, lo, hi) - diagonal*fetchFloat(P_sampler, X).x);
 }
 
 void kernel(in ivec3 X, out vec4 R_out)
@@ -755,9 +755,9 @@ void kernel(in ivec3 X, out vec4 R_out)
 // make the overall error reduction a Chebyshev polynomial, optimal for damping the high frequency errors which
 // the coarser levels cannot see. (On a GPU which can't update in place this beats red-black Gauss-Seidel).
 
-uniform sampler3D P_sampler;
+uniform floatSampler3D P_sampler;
 uniform sampler3D C_sampler;
-uniform sampler3D R_sampler;
+uniform floatSampler3D R_sampler;
 uniform float uOmega;
 uniform float uGuess;  // scale applied to the current p (zero means start from scratch)
 
@@ -770,12 +770,12 @@ void kernel(in ivec3 X, out vec4 P_out)
     float diagonal = dot(lo + hi, vec3(1.0));
     if (diagonal < 1.0e-6) return; // (completely enclosed by solid)
     diagonal += uLeak;
-    float r = texelFetch(R_sampler, X, 0).x;
+    float r = fetchFloat(R_sampler, X).x;
     if (uGuess == 0.0)
         P_out = vec4(-uOmega*r/diagonal);
     else
     {
-        float p = texelFetch(P_sampler, X, 0).x;
+        float p = fetchFloat(P_sampler, X).x;
         float s = neighborSum(P_sampler, X, lo, hi);
         P_out = vec4(mix(uGuess*p, (uGuess*s - r)/diagonal, uOmega));
     }
@@ -1204,6 +1204,16 @@ vec3 fireballLight(in vec3 pos, out vec3 axis, out float covers, out float apart
     return apart*2.0*PI_*(1.0 - covers)*textureLod(intensity_sampler, directionToMap(-axis), 0.0).rgb*exp(-depth);
 }
 
+// Sunlight which enters a dense cloud is scattered many times before it finds its way out again, just below the surface. This is how much brighter that makes
+// it than the light scattered only once or twice, which is all that a coarse grid can follow. (From the exact solution for a deep cloud which scatters light
+// evenly in all directions, see "Radiative Transfer", Chandrasekhar (1960), using the approximation of Hapke (1981) for his H-function)
+vec3 trappedLight(in vec3 albedo)
+{
+    vec3 e = sqrt(clamp(1.0 - albedo, 0.0, 1.0));
+    vec3 H = 3.0/(1.0 + 2.0*e);
+    return max(vec3(1.0), (H*H - 1.0)*(1.0 + e*e)/max(vec3(0.1), 1.0 - e*e));
+}
+
 // Average radiance arriving at a point from within a cone of directions, with the given tangent of its half-angle. The light from the gas (but not
 // from whatever is behind it) is multiplied by the last argument
 vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start, in float brightness)
@@ -1228,8 +1238,13 @@ vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start, i
             float mean      = dot(extinction, vec3(1.0/3.0));
             vec3 emission   = glow.rgb*(h*mean + FAINT)/max(glow.a, 1.0e-7);
             vec3 scattering = scattered.rgb*mean/max(scattered.a, 1.0e-7);
-            vec3 sunlight   = uSunLight*exp(-textureLod(shadow_sampler, uvw, 0.0).rgb);
             vec3 fluence    = textureLod(fluence_sampler, uvw, 0.0).rgb;
+            vec4 shade      = textureLod(shadow_sampler, uvw, 0.0);
+
+            // If the gas is so dense that light can't get far into a voxel, what matters is whether the side which can be seen from here is in the sun
+            float dense     = 1.0 - exp(-0.4*h*mean);
+            vec3 sunlight   = mix(exp(-shade.rgb), vec3(0.25*(1.0 - dot(dir, uSunDir))*exp(-shade.a)), dense);
+            sunlight *= uSunLight*mix(vec3(1.0), trappedLight(scattering/max(extinction, vec3(1.0e-12))), dense);
             vec3 source = brightness*(emission + scattering*(sunlight + uMultipleScattering*fluence)/(4.0*PI_));
             vec3 dTr = exp(-extinction*dt);
             L += Tr*source*mix((1.0 - dTr)/max(extinction, vec3(1.0e-12)), vec3(dt), lessThan(extinction*dt, vec3(1.0e-4)));
@@ -1371,7 +1386,11 @@ void evaluateFields(in vec3 uvw, in vec4 stored, out vec3 extinction, out vec3 s
     mediumRemap(medium, mediumAlbedo);
     extinction = uExtinctionScale*max(medium, vec3(0.0));
     scattering = extinction*clamp(mediumAlbedo, 0.0, 1.0);
-    emission = uEmissionScale*max(temperatureToEmission(T), vec3(0.0));
+    emission = max(temperatureToEmission(T), vec3(0.0));
+#ifdef HAS_EMISSION_AT
+    emission += max(emissionAt(uvw*uL, uTime, uL, uDL, T), vec3(0.0));
+#endif
+    emission *= uEmissionScale;
 }
 
 // The same at the resolution of the flow
@@ -1692,7 +1711,7 @@ Surface groundSurface(in vec3 pos, in float dist)
         scale *= 0.45;
     }
     float water = uSea ? 1.0 : 0.0;
-#ifdef HAS_STRUCTURE
+#if defined(HAS_STRUCTURE) && !defined(HAS_MODEL)
     albedo = cityGround(s.xz, albedo, pixel, water);
     slope *= 0.1;
     value *= 0.3;
@@ -1829,6 +1848,7 @@ void main()
 'render-shadow': `
 // Optical depth between each voxel of the light grid and the sun.
 // The steps grow with distance, while sampling coarser mips to match, so that only a few dozen are needed.
+// The last channel leaves out the nearest voxel, so that it shows which parts of the surface of a dense cloud are in the sun.
 
 uniform ivec3 uLightN;
 uniform sampler3D extinction_sampler;
@@ -1841,6 +1861,7 @@ void kernel(in ivec3 X, out vec4 depth_out)
     float t0, t1;
     intersectBox(pos, uSunDir, uVolMin, uVolMax, t0, t1);
     vec3 depth = vec3(0.0);
+    float beyond = 0.0;
     float t = 0.0;
     for (int n=0; n<64; ++n)
     {
@@ -1849,10 +1870,12 @@ void kernel(in ivec3 X, out vec4 depth_out)
         dt = min(dt, t1 - t);
         if (dt <= 0.0) break;
         vec3 q = uvw + (t + 0.5*dt)*uSunDir/uL;
-        depth += dt*textureLod(extinction_sampler, q, lod).rgb;
+        vec3 step_ = dt*textureLod(extinction_sampler, q, lod).rgb;
+        depth += step_;
+        if (n > 0) beyond += dot(step_, vec3(1.0/3.0));
         t += dt;
     }
-    depth_out = vec4(depth, 0.0);
+    depth_out = vec4(depth, beyond);
 }
 `,
 
@@ -1967,6 +1990,69 @@ vec3 sideNormal(in vec3 dir, in vec3 crossing, in float t)
     return (crossing.x == t) ? vec3(-sign(dir.x), 0.0, 0.0) : (crossing.y == t) ? vec3(0.0, -sign(dir.y), 0.0) : vec3(0.0, 0.0, -sign(dir.z));
 }
 
+#ifdef HAS_MODEL
+// How far (in meters) a block has moved from where it started
+vec3 displacement(in ivec3 X)
+{
+    uvec4 tile = texelFetch(structure_table, X >> 3, 0);
+    return uStructureH*vec3(unpackMoved(texelFetch(origin_sampler, ivec3(tile.xyz)*8 + (X & 7), 0)));
+}
+
+ivec3 cellAt(in vec3 s) { return ivec3(floor(s/uStructureH + vec3(0.5, 0.0, 0.5)*vec3(uStructureN))); }
+vec3 cellCenter(in ivec3 X) { return (vec3(X) + 0.5 - vec3(0.5, 0.0, 0.5)*vec3(uStructureN))*uStructureH; }
+
+float modelDistance(in vec3 s)
+{
+    int material;
+    float shade, fuel;
+    return evaluateModel(s, material, shade, fuel);
+}
+
+// The direction in which the distance from the surface of the object increases
+vec3 modelNormal(in vec3 s)
+{
+    const vec2 e = vec2(1.0, -1.0);
+    float h = 0.12*uStructureH;
+    return normalize(e.xyy*modelDistance(s + h*e.xyy) + e.yyx*modelDistance(s + h*e.yyx) + e.yxy*modelDistance(s + h*e.yxy) + e.xxx*modelDistance(s + h*e.xxx) + 1.0e-9);
+}
+
+// Blocks are drawn with the shape of the part of the object which they came from, rather than as cubes. So given that a ray enters a solid voxel V
+// at a distance t, look for the surface nearby. Returns false if the ray just misses it. Otherwise the distance and normal are updated, unless
+// this is where something broke off, in which case the side of the voxel is as good as any other surface
+bool refineSurface(in vec3 s, in vec3 dir, in ivec3 V, inout float t, inout vec3 normal)
+{
+    float h = uStructureH;
+    vec3 moved = displacement(V);
+    s -= moved;
+    float a = max(0.0, t - 1.2*h);
+    if (modelDistance(s + a*dir) < ((a > 0.0) ? 0.0 : -0.1*h)) return true;
+    const int STEPS = 9;
+    float dt = (t + 1.8*h - a)/float(STEPS);
+    for (int n=0; n<STEPS; ++n)
+    {
+        float b = a + dt;
+        if (modelDistance(s + b*dir) < 0.0)
+        {
+            for (int i=0; i<5; ++i)
+            {
+                float middle = 0.5*(a + b);
+                if (modelDistance(s + middle*dir) < 0.0) b = middle; else a = middle;
+            }
+            // Is this part of the surface still there, next to V?
+            vec3 p = s + b*dir;
+            ivec3 C = cellAt(p + moved);
+            bool stored;
+            if (C != V && (structureState(C, stored).r <= 0.0 || distance(displacement(C), moved) > 0.5*h) && modelDistance(cellCenter(C) - moved) < OUTSIDE*h) return true;
+            t = b;
+            normal = modelNormal(p);
+            return true;
+        }
+        a = b;
+    }
+    return false;
+}
+#endif
+
 // Find the first solid voxel along a ray, whose origin is relative to the center of the floor
 bool traceStructure(in vec3 s, in vec3 dir, in float tmax, out float t, out ivec3 cell, out vec3 normal)
 {
@@ -2001,8 +2087,13 @@ bool traceStructure(in vec3 s, in vec3 dir, in float tmax, out float t, out ivec
             if (texelFetch(structure_sampler, corner + (V & 7), 0).r > 0.0)
             {
                 cell = V;
+            #ifdef HAS_MODEL
+                float hit = t*uStructureH;
+                if (refineSurface(s, dir, V, hit, normal)) { t = hit; return true; }
+            #else
                 t *= uStructureH;
                 return true;
+            #endif
             }
             edge = vec3(V) + ahead;
         }
@@ -2166,10 +2257,14 @@ vec3 cityIrradiance(in vec3 pos, in vec3 normal, out vec3 facing)
     vec3 E = vec3(0.0);
     if (cosine > 0.0 && uSunDir.y > 0.0 && !inShadow(s, uSunDir, 1.0e5) && !behindHill(s))
     {
+    #ifdef HAS_MODEL
+        E += cosine*sun*sunTransmittance(origin);
+    #else
         float t;
         ivec2 lot;
         vec3 n;
         if (onMap(s.xz) || !traceOutskirts(s, uSunDir, 400.0, 10, t, lot, n)) E += cosine*sun*sunTransmittance(origin);
+    #endif
     }
 
     // Light from the sky, and that reflected by sunlit buildings nearby
@@ -2273,6 +2368,45 @@ vec3 windowRadiance(in vec3 pos, in vec3 dir, in vec3 E, in vec3 facing, in Surf
                         + facing*6.0*pow(max(0.0, dot(r, ray)), 40.0));
 }
 
+#ifdef HAS_MODEL
+Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 normal)
+{
+    bool stored;
+    vec4 state = structureState(cell, stored);
+    float shade;
+    int material = describe(state.r, shade);
+    vec3 moved = displacement(cell);
+    vec3 s = fromCenter(pos) - moved;
+    ivec3 from = cellAt(s);
+    float variation = hash2(vec2(from.xz)*0.71 + float(from.y)*3.17);
+
+    // Is this the original surface, or where something broke?
+    int actual;
+    float tone, fuel;
+    bool raw = evaluateModel(s - 0.02*uStructureH*normal, actual, tone, fuel) < -0.15*uStructureH;
+    if (!raw && actual > 0) { material = actual; shade = tone; }
+
+    vec3 albedo = (material == GLASS)    ? vec3(0.03, 0.035, 0.04) :
+                  (material == CONCRETE) ? mix(vec3(0.30, 0.29, 0.28), vec3(0.62, 0.60, 0.56), shade) :
+                  (material == MASONRY)  ? mix(vec3(0.33, 0.17, 0.12), vec3(0.58, 0.52, 0.43), shade) :
+                  (material == WOOD)     ? mix(vec3(0.22, 0.14, 0.08), vec3(0.62, 0.58, 0.50), shade) :
+                  (material == TREE)     ? mix(vec3(0.035, 0.06, 0.018), vec3(0.085, 0.11, 0.035), shade) : mix(vec3(0.16, 0.17, 0.18), vec3(0.55, 0.56, 0.58), shade);
+#ifdef HAS_STRUCTURE_COLOR
+    if (!raw) albedo = structureColor(s, normal, material, shade);
+#endif
+    if (raw) albedo = mix(0.9*albedo, vec3(0.34, 0.31, 0.27), 0.3)*(0.65 + 0.6*variation);
+    else if (state.g > 0.05) albedo *= mix(1.0, 0.7 + 0.5*variation, 0.6*smoothstep(0.05, 0.6, state.g));
+    if (dot(moved, moved) > 0.0) albedo = mix(albedo, vec3(0.36, 0.33, 0.29), 0.25); // (dusty)
+
+    // Whatever has burned is charred
+    float other, full;
+    evaluateModel(cellCenter(cell) - moved, actual, other, full);
+    albedo = mix(albedo, vec3(0.025), clamp((state.b > 0.0 ? 0.5 : 0.0) + 1.6*(full - state.a), 0.0, 0.95));
+    vec3 embers = vec3(0.0);
+    if (state.b > 0.0) embers = vec3(3.2, 0.9, 0.16)*state.b*(0.25 + 1.3*noise2(vec2(s.x + s.z, s.y - 0.6*uTime)*2.3 + variation));
+    return Surface(normal, albedo, embers, 0.0, (material == GLASS && !raw) ? 1.0 : 0.0, 0.4, 0.08, state.g > 0.3);
+}
+#else
 Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 normal)
 {
     bool stored;
@@ -2336,6 +2470,7 @@ Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 norm
     }
     return Surface(normal, albedo, flames, 0.0, window, pane, (material == GLASS) ? 0.14 : 0.06, broken);
 }
+#endif
 
 // The same for one of the made up buildings outside the map
 Surface outskirtsSurface(in vec3 pos, in float dist, in ivec2 cell, in vec3 normal)
@@ -2431,6 +2566,7 @@ bool traceCity(in vec3 pos, in vec3 dir, in float tmax, inout float t, out Surfa
         surface = structureSurface(pos + hit*dir, hit, cell, normal);
         return true;
     }
+#ifndef HAS_MODEL
     ivec2 lot;
     if (uAroundWidth > 0.0 && traceOutskirts(s, dir, min(tmax, min(0.5*uAroundWidth, 0.45*LOT*uResolution.y/uTanHalfFov)), 120, hit, lot, normal))
     {
@@ -2438,6 +2574,7 @@ bool traceCity(in vec3 pos, in vec3 dir, in float tmax, inout float t, out Surfa
         surface = outskirtsSurface(pos + hit*dir, hit, lot, normal);
         return true;
     }
+#endif
     return false;
 }
 `,
@@ -3244,7 +3381,7 @@ uniform sampler3D V1_sampler;       // result of the first stage
 uniform sampler3D back_sampler;     // backward displacements
 uniform sampler3D forward_sampler;  // forward displacements
 uniform sampler3D W_sampler;        // vorticity
-uniform sampler3D P_sampler;        // pressure (of the previous step)
+uniform floatSampler3D P_sampler;        // pressure (of the previous step)
 uniform sampler3D T_sampler;        // temperature
 #ifdef HAS_MEDIUM
 uniform sampler3D absorption_sampler;
@@ -3284,7 +3421,7 @@ vec3 acceleration(in vec3 x)
     vec3 invN = 1.0/vec3(uN);
     vec3 uvw = x*invN;
     vec3 v = sampleVelocity(V1_sampler, x);
-    float P = uDL*texelFetch(P_sampler, clamp(ivec3(x), ivec3(0), uN - 1), 0).x;
+    float P = uDL*fetchFloat(P_sampler, clamp(ivec3(x), ivec3(0), uN - 1)).x;
     vec4 T = unpackFields(textureLod(T_sampler, uvw, 0.0), x.y*uDL);
 #ifdef HAS_MEDIUM
     vec3 medium = textureLod(absorption_sampler, uvw, 0.0).rgb + textureLod(scattering_sampler, uvw, 0.0).rgb;
@@ -3603,7 +3740,7 @@ void kernel(in ivec3 X, out vec4 openness_out)
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D V_sampler;
-uniform sampler3D P_sampler;
+uniform floatSampler3D P_sampler;
 uniform sampler3D coefficient_sampler;
 uniform sampler3D aperture_sampler;
 uniform sampler3D impulse_sampler;  // force applied at the end of the last step
@@ -3623,9 +3760,9 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 advected_out)
     vec3 b = vec3(texelFetch(coefficient_sampler, Fx, 0).x, texelFetch(coefficient_sampler, Fy, 0).y, texelFetch(coefficient_sampler, Fz, 0).z);
 
     const ivec2 e = ivec2(1, 0);
-    vec3 dp = vec3(texelFetch(P_sampler, Fx, 0).x - texelFetch(P_sampler, max(Fx - e.xyy, 0), 0).x,
-                   texelFetch(P_sampler, Fy, 0).x - texelFetch(P_sampler, max(Fy - e.yxy, 0), 0).x,
-                   texelFetch(P_sampler, Fz, 0).x - texelFetch(P_sampler, max(Fz - e.yyx, 0), 0).x);
+    vec3 dp = vec3(fetchFloat(P_sampler, Fx).x - fetchFloat(P_sampler, max(Fx - e.xyy, 0)).x,
+                   fetchFloat(P_sampler, Fy).x - fetchFloat(P_sampler, max(Fy - e.yxy, 0)).x,
+                   fetchFloat(P_sampler, Fz).x - fetchFloat(P_sampler, max(Fz - e.yyx, 0)).x);
 
     // There is no flow through walls or colliders
     vec3 flows = vec3(greaterThan(a, vec3(0.0))) * vec3(notEqual(ivec3(Fx.x, Fy.y, Fz.z), ivec3(0)));
@@ -3808,6 +3945,23 @@ void kernel(in ivec3 X, out vec4 W_out)
 }
 `,
 
+'structure-activity': `
+// Copy whether there is anything in each brick to an image, with the horizontal slices laid out side by side, for the CPU to read
+
+uniform sampler3D blocks_sampler;
+uniform ivec3 uBricks;
+uniform int uColumns;
+layout(location = 0) out vec4 activity_out;
+
+void main()
+{
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    ivec2 slice = p/uBricks.xy;
+    ivec3 brick = ivec3(p - slice*uBricks.xy, slice.x + slice.y*uColumns);
+    activity_out = (brick.z < uBricks.z) ? texelFetch(blocks_sampler, brick, 0) : vec4(0.0);
+}
+`,
+
 'structure-blocks': `
 // Is there anything solid in each brick? This lets rays skip over empty ones
 
@@ -3827,7 +3981,7 @@ void kernel(in ivec3 X, out vec4 block_out)
 // around it. Positions named s below are relative to the center of the floor, which both boxes share.
 //
 // Only the bricks of 8^3 voxels near buildings are stored, one after another in a "pool" texture. The state of each voxel is:
-//      r:  what it is, see describe() below (zero if it is empty)
+//      r:  what it is, see describe() below (zero if it is empty). The names of the materials are defined by js/structure.js
 //      g:  damage: 0 if it is intact, 0.5 if only the frame of the building is left, and 1 once it has broken loose.
 //          (For empty voxels, this is the mass of anything there which just turned to dust)
 //      b:  how fiercely it is burning
@@ -3843,15 +3997,9 @@ void kernel(in ivec3 X, out vec4 block_out)
 uniform sampler3D  structure_sampler;   // the pool
 uniform usampler3D structure_table;     // position of each brick within it (the last channel is zero if it is not stored)
 uniform sampler3D  summary_sampler;
+uniform sampler3D  movement_sampler;    // mean velocity of the loose blocks in each voxel of the summary, and what fraction of it they fill (only in models)
 uniform ivec3 uStructureN;              // resolution
 uniform float uStructureH;              // size of the voxels
-
-const int GLASS    = 1;   // towers
-const int CONCRETE = 2;
-const int MASONRY  = 3;
-const int WOOD     = 4;
-const int TREE     = 5;
-const int BRIDGE   = 6;
 
 // State of a voxel, which also sets whether it is stored
 vec4 structureState(in ivec3 X, out bool stored)
@@ -3883,9 +4031,34 @@ vec4 sampleStructure(in vec3 s)
     if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return vec4(0.0);
     return textureLod(summary_sampler, uvw, 0.0);
 }
+
+// The velocity of any debris at a point, and how much of it there is. (Only for an object defined by the scene)
+vec4 sampleDebris(in vec3 s)
+{
+    vec3 uvw = structureCoordinates(s);
+    if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return vec4(0.0);
+    vec4 movement = textureLod(movement_sampler, uvw, 0.0);
+    return vec4(movement.xyz/max(1.0e-3, movement.w), movement.w);
+}
 `,
 
 'structure-initial': `
+#ifdef HAS_MODEL
+// Fill in the object defined by the scene's "collide" program
+
+void kernel(in ivec3 X, out vec4 state_out, out vec4 origin_out, out vec4 motion_out)
+{
+    vec3 s = (vec3(X) + 0.5 - vec3(0.5, 0.0, 0.5)*vec3(uStructureN))*uStructureH;
+    int material;
+    float shade, fuel;
+    float distance = evaluateModel(s, material, shade, fuel);
+    state_out = vec4(0.0);
+    if (distance < OUTSIDE*uStructureH && material > 0)
+        state_out = vec4((float(material*32) + clamp(floor(shade*31.0 + 0.5), 0.0, 31.0))/255.0, 0.0, 0.0, fuel);
+    origin_out = (state_out.r > 0.0) ? packMoved(ivec3(0)) : vec4(0.0);
+    motion_out = vec4(0.0);
+}
+#else
 // Extrude the map of a city into voxels
 
 uniform sampler3D map_sampler;   // (height, material, kind of ground plus 0.9 times shade, level of the ground), as a texture one layer deep
@@ -3909,14 +4082,510 @@ void kernel(in ivec3 X, out vec4 state_out)
     float fuel = (material == 4) ? 1.0 : (material == 5) ? 0.5 : (material == 3) ? 0.6 : (material == 6) ? 0.0 : 0.4;
     state_out = vec4(code/255.0, 0.0, 0.0, fuel);
 }
+#endif
+`,
+
+'structure-model': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// An object defined by the scene, rather than a city: whatever is inside the distance function structureSDF, in its "collide" program.
+// Positions are relative to the center of the floor, in meters. This comes after that program.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D origin_sampler;   // how far each block has moved from where it started (see structure-pieces.glsl)
+
+// Voxels are solid if their center is no further outside the object than this fraction of their size. So nearly all those which contain any
+// of its surface are
+const float OUTSIDE = 0.45;
+
+// This is in voxels, as three numbers of 10 bits each whose highest bits are in the last channel
+ivec3 unpackMoved(in vec4 origin)
+{
+    ivec4 c = ivec4(origin*255.0 + 0.5);
+    return c.rgb + 256*(ivec3(c.a, c.a >> 2, c.a >> 4) & 3) - 512;
+}
+
+vec4 packMoved(in ivec3 moved)
+{
+    ivec3 c = clamp(moved + 512, ivec3(0), ivec3(1023));
+    ivec3 high = c >> 8;
+    return vec4(vec3(c & 255), float(high.x + 4*high.y + 16*high.z))/255.0;
+}
+
+// Returns the distance from the surface, and finds the material (see structure-common.glsl), its shade, and how much of it can burn
+float evaluateModel(in vec3 s, out int material, out float shade, out float fuel)
+{
+    material = CONCRETE;
+    shade = 0.5;
+    fuel = -1.0;
+    float distance = structureSDF(s, material, shade, fuel);
+    if (fuel < 0.0) fuel = (material == WOOD) ? 1.0 : (material == TREE) ? 0.5 : 0.0;
+    return distance;
+}
+`,
+
+'structure-pieces': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// What happens to an object defined by a scene (see structure-model.glsl). This is a more detailed version of structure-update.glsl, in which
+// whatever breaks comes apart in irregular pieces, which have momentum.
+//
+// Blocks which are still part of the structure carry the weight of those above, shared between whatever is below each of them. They break when
+//   - this is more than the material can bear
+//   - whatever is still holding them up is too far to the side
+//   - the wind, or any other load which the scene puts on them, is too strong
+//   - something hits them hard enough.
+// So cutting away one side of a tower brings all of it down, since the rest is crushed by the extra weight.
+//
+// Once they have broken off, blocks fall, are blown about, and bounce off each other. When they hit something hard they may turn to dust. Those
+// which started out next to each other, as part of the same piece, stay together.
+//
+// Each step starts with a pass in which every block reacts to what is going on around it. It is followed by several in which the loose ones can
+// move by one place, while any change in the weight on the others is passed on to their neighbors. (As with any other kernel, each voxel can only
+// write to itself. So to move a block, the place where it was and the place where it goes both have to come to the same conclusion about it.)
+//
+// As well as the state described in structure-common.glsl, there are two more textures:
+//   origin:  how far the block has moved from where it started, in voxels
+//   motion:  for loose blocks, their velocity in meters per second, and one if they are no longer part of a piece. For others:
+//               x:  the stress due to the weight which they carry, in MPa
+//               y:  how far to the side is whatever holds them up, in voxels
+//               z:  how many blocks share their weight (negative if these are to the side, since there are none below)
+//               w:  how much stronger they are than usual. Since whatever a scene defines must have been able to stand up in the first place, this is
+//                   worked out before the start, by letting everything settle
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D motion_sampler;
+uniform sampler3D V_sampler;      // velocity of the gas
+uniform sampler3D T_sampler;      // and its temperature
+uniform bool  uReact;
+uniform bool  uSettle;            // before the start: find the weight on each block, and make them strong enough to bear it
+uniform ivec3 uMove;              // axis along which blocks can move in this pass
+uniform float uMoveDt;            // the time which this stands for
+uniform float uRoll;              // a number from 0 to 1, which is the same for all blocks so that those with the same velocity move together
+uniform int   uSeed;
+uniform float uFireSpeed;         // speeds up the spread of fire
+uniform float uWindLoad;          // pressure of the wind, relative to rho v^2/2
+uniform float uPieceSize;         // in voxels
+uniform float uReach;             // how far things can stick out, relative to the usual limit for each material
+
+const ivec3 UP = ivec3(0, 1, 0);
+
+uvec3 scramble(in ivec3 x)
+{
+    uvec3 q = uvec3(x + 32768)*1664525u + 1013904223u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    q ^= q >> 16u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    return q >> 8u;
+}
+
+vec3 randomAt(in ivec3 X, in int seed) { return vec3(scramble(X + ivec3(seed*79, seed*104, seed*129)))/16777216.0; }
+
+struct Block
+{
+    vec4 state;
+    ivec3 moved;
+    vec4 motion;
+    bool stored;
+};
+
+Block fetchBlock(in ivec3 X)
+{
+    Block b;
+    b.state = vec4(0.0);
+    b.moved = ivec3(0);
+    b.motion = vec4(0.0);
+    b.stored = false;
+    if (any(lessThan(X, ivec3(0))) || any(greaterThanEqual(X, uStructureN))) return b;
+    uvec4 tile = texelFetch(structure_table, X >> 3, 0);
+    if (tile.a == 0u) return b;
+    ivec3 p = ivec3(tile.xyz)*8 + (X & 7);
+    b.stored = true;
+    b.state = texelFetch(structure_sampler, p, 0);
+    if (b.state.r > 0.0)
+    {
+        b.moved = unpackMoved(texelFetch(origin_sampler, p, 0));
+        b.motion = texelFetch(motion_sampler, p, 0);
+    }
+    return b;
+}
+
+bool present(in Block b) { return b.state.r > 0.0; }
+bool loose(in Block b)   { return b.state.r > 0.0 && b.state.g >= 1.0; }
+bool intact(in Block b)  { return b.state.r > 0.0 && b.state.g < 1.0; }
+
+ivec3 beside(in int n) { return (n == 0) ? ivec3(1, 0, 0) : (n == 1) ? ivec3(-1, 0, 0) : (n == 2) ? ivec3(0, 0, 1) : ivec3(0, 0, -1); }
+
+// Which piece does a block belong to, given where it started? These are irregular, so that they look broken rather than cut
+ivec3 pieceOf(in ivec3 origin)
+{
+    vec3 x = vec3(origin)/uPieceSize;
+    return ivec3(floor(x + 0.33*sin(2.3*x.yzx + 1.0) + 0.17*sin(5.1*x.zxy + 2.0)));
+}
+
+// Position relative to the center of the floor, in meters
+vec3 groundPosition(in ivec3 X) { return (vec3(X) + 0.5 - vec3(0.5, 0.0, 0.5)*vec3(uStructureN))*uStructureH; }
+
+// The lowest voxel above the ground
+int lowest(in ivec3 X) { return int(floor(groundLevel(groundPosition(X).xz)/uStructureH + 0.5)); }
+
+// The velocity of the gas at a point relative to the center of the floor
+vec3 windAt(in vec3 s)
+{
+    vec3 x = s/uDL + vec3(0.5, 0.0, 0.5)*vec3(uN);
+    if (any(lessThan(x, vec3(0.0))) || any(greaterThan(x, vec3(uN)))) return vec3(0.0);
+    return sampleVelocity(V_sampler, x);
+}
+
+/////////////////////////////// materials ///////////////////////////////
+
+float choose(in int material, in float glass, in float concrete, in float masonry, in float wood, in float leaves, in float steel)
+{
+    return (material == GLASS) ? glass : (material == CONCRETE) ? concrete : (material == MASONRY) ? masonry : (material == WOOD) ? wood : (material == TREE) ? leaves : steel;
+}
+
+float weight(in int material)    { return choose(material, 0.012,  0.024, 0.019,  0.005, 0.003, 0.030); } // MPa per meter of height, allowing for hollow spaces
+float crushing(in int material)  { return choose(material, 15.0,   35.0,  8.0,    12.0,  8.0,   120.0); } // the stress which they can bear, in MPa
+float reach(in int material)     { return choose(material, 2.0,    6.0,   2.5,    5.0,   6.0,   15.0);  } // how far they can stick out without support, in meters
+float strength(in int material)  { return choose(material, 5.0e3,  1.1e5, 4.5e4,  2.0e4, 2.4e4, 2.4e5); } // pressure of a gust which breaks a wall, in Pascals
+float toughness(in int material) { return choose(material, 2.0,    11.0,  10.0,   16.0,  20.0,  35.0);  } // how fast they can hit something without falling to bits, in m/s
+float drag(in int material)      { return choose(material, 0.045,  0.001, 0.0025, 0.05,  0.08,  0.01);  } // rho C A/(2 m), for a piece of a wall of typical thickness
+float dusty(in int material)     { return choose(material, 0.1,    1.0,   1.0,    0.3,   0.06,  0.05);  } // how much dust they make, relative to concrete
+
+// An empty voxel, with the mass of whatever just turned to dust there
+Block dust(in int material)
+{
+    Block b;
+    b.state = vec4(0.0, dusty(material), 0.0, 0.0);
+    b.moved = ivec3(0);
+    b.motion = vec4(0.0);
+    b.stored = true;
+    return b;
+}
+
+// Each piece sets off in a slightly different direction, which opens up cracks between them
+vec4 kick(in ivec3 piece) { return vec4(1.2*(randomAt(piece, 11) - 0.5), 0.0); }
+
+/////////////////////////////// bearing weight ///////////////////////////////
+
+Block bear(in ivec3 X, in Block b)
+{
+    float shade;
+    int material = describe(b.state.r, shade);
+    bool ground = (X.y <= lowest(X));
+    const float SLOPE = 0.5; // (walls can lean by this much)
+
+    // What holds it up? Each block below takes a share of the weight, which is less for those diagonally below
+    float far = ground ? 0.0 : 1.0e3;
+    float shares = ground ? 1.0 : 0.0;
+    vec4 falling = vec4(0.0), torn = vec4(0.0); // (mean velocity of those nearby which have come loose, and of the ones from the same piece)
+    ivec3 piece = pieceOf(X);
+    if (!ground) for (int n=0; n<5; ++n)
+    {
+        ivec3 Y = (n < 4) ? X + beside(n) - UP : X - UP;
+        Block c = fetchBlock(Y);
+        if (loose(c))
+        {
+            falling += vec4(c.motion.xyz, 1.0);
+            if (pieceOf(Y - c.moved) == piece) torn += vec4(c.motion.xyz, 1.0);
+        }
+        if (!intact(c)) continue;
+        far = min(far, max(0.0, c.motion.y + ((n < 4) ? 1.0 - SLOPE : -SLOPE)));
+        shares += (n < 4) ? 0.25 : 1.0;
+    }
+
+    // The neighbors at the same level can help too. Those with nothing below them lean on whichever are closer to some support
+    float load = weight(material)*uStructureH;
+    vec4 sides = vec4(1.0e3);
+    for (int n=0; n<4; ++n)
+    {
+        ivec3 Y = X + beside(n);
+        Block c = fetchBlock(Y);
+        if (loose(c))
+        {
+            falling += vec4(c.motion.xyz, 1.0);
+            if (pieceOf(Y - c.moved) == piece) torn += vec4(c.motion.xyz, 1.0);
+        }
+        if (!intact(c)) continue;
+        sides[n] = c.motion.y;
+        far = min(far, c.motion.y + 1.0);
+        if (c.motion.z < 0.0 && c.motion.y > b.motion.y) load -= c.motion.x/c.motion.z;
+    }
+    if (shares == 0.0) shares = -dot(vec4(lessThan(sides, vec4(far))), vec4(1.0));
+
+    // The weight from above. (Blocks can also hang from those above them, if all else fails)
+    for (int n=0; n<5; ++n)
+    {
+        ivec3 Y = (n < 4) ? X + beside(n) + UP : X + UP;
+        Block c = fetchBlock(Y);
+        if (loose(c) && pieceOf(Y - c.moved) == piece) torn += vec4(c.motion.xyz, 1.0);
+        if (!intact(c)) continue;
+        far = min(far, c.motion.y + 2.0);
+        if (c.motion.z > 0.0) load += c.motion.x*((n < 4) ? 0.25 : 1.0)/c.motion.z;
+    }
+
+    float stress = load/crushing(material);
+    float stretch = far*uStructureH/max(uReach*reach(material), uStructureH);
+    if (uSettle)
+    {
+        b.motion = vec4(load, far, shares, max(1.0, max(2.5*stress, 1.5*min(stretch, 3.0))));
+        return b;
+    }
+    float strong = b.motion.w;
+    vec3 random = randomAt(X, uSeed + 13);
+    bool crushed = stress > strong*(0.7 + 0.6*randomAt(piece, 5).z) && random.x < 1.0 - exp(-uMoveDt/0.01);
+    if (crushed || stretch > strong)
+    {
+        if (random.y < (crushed ? 0.4 : 0.004)) return dust(material);
+        b.state.g = 1.0;
+        b.motion = (falling.w > 0.0) ? vec4(falling.xyz/falling.w, 0.0) : kick(piece);
+        return b;
+    }
+    if (torn.w > 0.0)
+    {
+        // Each piece breaks off as a whole
+        b.state.g = 1.0;
+        b.motion = vec4(torn.xyz/torn.w, 0.0);
+        return b;
+    }
+    b.motion = vec4(load, far, shares, strong);
+    return b;
+}
+
+/////////////////////////////// moving ///////////////////////////////
+
+// Does a block move during this pass, and if so where to? A whole row of them can move at once, if there is space beyond it
+bool moves(in ivec3 X, out ivec3 to)
+{
+    to = X;
+    Block b = fetchBlock(X);
+    if (!loose(b)) return false;
+    float chance = uMoveDt/uStructureH;
+    float v = dot(b.motion.xyz, vec3(uMove));
+    if (uRoll >= abs(v)*chance) return false;
+    ivec3 direction = (v > 0.0) ? uMove : -uMove;
+    to = X + direction;
+    ivec3 Y = X;
+    for (int n=0; n<12; ++n)
+    {
+        Y += direction;
+        if (Y.y < lowest(Y)) return false;
+        b = fetchBlock(Y);
+        if (!present(b)) return true; // (anything can leave the box)
+        if (!loose(b) || uRoll >= dot(b.motion.xyz, vec3(direction))*chance) return false;
+    }
+    return true; // (if there isn't any space after all, whatever is at the far end gets crushed)
+}
+
+// Same, but if two blocks try to move to the same place from opposite sides then only one of them can
+bool leaves(in ivec3 X, out ivec3 to)
+{
+    if (!moves(X, to)) return false;
+    ivec3 direction = to - X;
+    if (direction == uMove) return true;
+    ivec3 other;
+    return !(moves(to + direction, other) && other == to);
+}
+
+Block move(in ivec3 X, in Block b)
+{
+    ivec3 to;
+    for (int side=0; side<2; ++side)
+    {
+        ivec3 from = (side == 0) ? X - uMove : X + uMove;
+        if (leaves(from, to) && to == X)
+        {
+            b = fetchBlock(from);
+            b.moved += X - from;
+            return b;
+        }
+    }
+    if (present(b) && leaves(X, to))
+    {
+        b.state = vec4(0.0);
+        b.moved = ivec3(0);
+        b.motion = vec4(0.0);
+    }
+    return b;
+}
+
+/////////////////////////////// reacting ///////////////////////////////
+
+// (Changes can be smaller than an 8 bit texture can represent, so round up or down at random)
+float dither(in float x, in float random) { return floor(clamp(x, 0.0, 1.0)*255.0 + random)/255.0; }
+
+// Damage done to a block by one of its neighbors, which is moving towards it at the given speed
+float impact(in Block other, in float speed, in int material)
+{
+    if (!loose(other) || speed < 0.25*toughness(material)) return 0.0;
+    float shade;
+    return 0.6*pow(speed/toughness(material), 2.0)*min(2.0, weight(describe(other.state.r, shade))/weight(material));
+}
+
+// A loose block may be stopped by one of its neighbors, in the given direction along an axis. This updates its velocity along that axis, and returns
+// how hard it hit
+float collide(in Block other, in float direction, inout float v, in float w)
+{
+    if (!present(other)) return 0.0;
+    bool solid_ = intact(other);
+    float hit = direction*(v - (solid_ ? 0.0 : w));
+    if (direction*v <= 0.0 || hit < 0.4) return 0.0;
+    v = solid_ ? -0.12*v : 0.5*(v + w);
+    return solid_ ? hit : 0.5*hit;
+}
+
+// The blocks of a piece share their momentum, and any which have been left behind are pulled back into line. This adds up the velocity of those next to
+// one of them, and how far they have moved
+void join(in Block other, in ivec3 X, in ivec3 piece, inout vec4 velocity, inout vec3 moved)
+{
+    if (!loose(other) || other.motion.w > 0.5 || pieceOf(X - other.moved) != piece) return;
+    velocity += vec4(other.motion.xyz, 1.0);
+    moved += vec3(other.moved);
+}
+
+Block react(in ivec3 X)
+{
+    Block b = fetchBlock(X);
+    if (!present(b)) { b.state = vec4(0.0); return b; } // (this forgets any dust)
+    vec3 random = randomAt(X, uSeed + 31);
+    ivec3 piece = pieceOf(X - b.moved);
+    float shade;
+    int material = describe(b.state.r, shade);
+    vec4 state = b.state;
+    vec3 x = groundPosition(X);
+    Block above = fetchBlock(X + UP), below = fetchBlock(X - UP);
+    Block east = fetchBlock(X + ivec3(1, 0, 0)), west = fetchBlock(X - ivec3(1, 0, 0)), south = fetchBlock(X + ivec3(0, 0, 1)), north = fetchBlock(X - ivec3(0, 0, 1));
+
+    if (state.g < 1.0)
+    {
+        vec3 u = windAt(x);
+        float withstands = strength(material)*(0.6 + 0.6*randomAt(piece, 5).y + 0.2*randomAt(X, 6).y);
+        if (material == WOOD || material == TREE) withstands *= mix(0.3, 1.0, smoothstep(0.0, 0.5, state.a)); // (whatever has burned is weaker)
+
+        // The wind, on any sides which face it
+        float wind = uWindLoad*0.6*dot(u, u);
+        if (wind > 200.0)
+        {
+            vec3 facing = abs(u)*vec3((u.x > 0.0) ? !present(west) : !present(east), (u.y > 0.0) ? !present(below) : !present(above), (u.z > 0.0) ? !present(north) : !present(south));
+            float load = wind*max(facing.x, max(facing.y, facing.z))/max(1.0e-3, length(u));
+            if (load > 0.25*withstands) state.g = max(state.g, min(0.3, 0.3*load/withstands));
+            if (load > withstands) state.g += uDt/0.12*(load/withstands - 0.6);
+        }
+    #ifdef HAS_STRUCTURE_LOAD
+        float extra = structureLoad(x, uTime);
+        if (extra > withstands) state.g += uDt/0.04*(extra/withstands - 0.6);
+    #endif
+
+        // Whatever hits it
+        state.g += impact(above, -above.motion.y, material) + impact(below, below.motion.y, material) + impact(east, -east.motion.x, material)
+                 + impact(west, west.motion.x, material) + impact(south, -south.motion.z, material) + impact(north, north.motion.z, material);
+
+        if (state.g >= 1.0)
+        {
+            if (random.z < 0.1) return dust(material);
+            state.g = 1.0;
+            b.motion = kick(piece);
+        }
+        else state.g = min(254.0/255.0, dither(state.g, random.z));
+    }
+    else
+    {
+        bool ground = (X.y <= lowest(X));
+        float floor_ = (ground || intact(below)) ? 0.0 : loose(below) ? below.motion.y : -1.0e3; // (how fast whatever is below is going down)
+        vec3 v = b.motion.xyz;
+        float rubble = b.motion.w;
+        vec3 middle = vec3(X) + 0.5;
+        if (rubble < 0.5)
+        {
+            // The blocks of each piece stay together, until they hit something
+            vec4 velocity = vec4(v, 1.0);
+            vec3 moved = vec3(b.moved);
+            join(above, X + UP, piece, velocity, moved);
+            join(below, X - UP, piece, velocity, moved);
+            join(east,  X + ivec3(1, 0, 0), piece, velocity, moved);
+            join(west,  X - ivec3(1, 0, 0), piece, velocity, moved);
+            join(south, X + ivec3(0, 0, 1), piece, velocity, moved);
+            join(north, X - ivec3(0, 0, 1), piece, velocity, moved);
+            v = velocity.xyz/velocity.w + clamp(8.0*uStructureH*(moved/velocity.w - vec3(b.moved)), vec3(-3.0), vec3(3.0));
+            middle = (vec3(piece) + 0.5)*uPieceSize + vec3(b.moved);
+        }
+
+        // The wind drags them along. (It is that at the middle of the piece, so that it doesn't tear it apart)
+        middle -= vec3(0.5, 0.0, 0.5)*vec3(uStructureN);
+        vec3 slip = windAt(vec3(middle.x, max(0.5, middle.y), middle.z)*uStructureH) - v;
+        v += slip*(1.0 - exp(-uWindLoad*drag(material)*length(slip)*uDt));
+
+        // They fall unless there is something below
+        float hit = 0.0;
+        if (v.y < floor_ - 0.3 || (v.y <= 0.0 && floor_ == 0.0))
+        {
+            hit = floor_ - v.y;
+            vec2 scatter = random.yz - 0.5;
+            v.xz = (v.xz + ((hit > 2.0) ? 0.6*hit*scatter : vec2(0.0)))*exp(-4.0*uDt);
+            v.y = floor_ + ((hit > 4.0) ? 0.1*hit : 0.0);
+
+            // The sides of a heap are only stable if they are not too steep
+            ivec3 direction = beside(int(random.y*3.999));
+            if (rubble > 0.5 && hit < 1.0 && !ground && !present(fetchBlock(X + direction)) && !present(fetchBlock(X + direction - UP))) v.xz = 5.0*vec2(direction.xz);
+        }
+        else v.y -= 9.81*uDt;
+
+        if (v.x > 0.0) hit = max(hit, collide(east, 1.0, v.x, east.motion.x)); else hit = max(hit, collide(west, -1.0, v.x, west.motion.x));
+        if (v.z > 0.0) hit = max(hit, collide(south, 1.0, v.z, south.motion.z)); else hit = max(hit, collide(north, -1.0, v.z, north.motion.z));
+        if (v.y > 0.0) hit = max(hit, collide(above, 1.0, v.y, above.motion.y));
+        if (hit > 3.0) rubble = 1.0;
+        hit = max(0.0, hit/toughness(material) - 0.25);
+        if (random.x < 0.85*(1.0 - exp(-0.7*hit*hit))) return dust(material);
+        b.motion = vec4(clamp(v, vec3(-120.0), vec3(120.0)), rubble);
+    }
+
+    // Fire spreads to its neighbors, and upwards fastest. Hot gas also sets fire to whatever it touches
+    if (state.a > 0.02)
+    {
+        float near = max(max(max(east.state.b, west.state.b), max(south.state.b, north.state.b)), max(above.state.b, 3.0*below.state.b));
+        vec3 uvw = x/uL + vec3(0.5, 0.0, 0.5);
+        float hot = unpackFields(textureLod(T_sampler, clamp(uvw, vec3(0.0), vec3(1.0)), 0.0), x.y).r;
+        if (hot > 250.0) near += 0.4*pow(hot/250.0, 2.0);
+        if (state.b <= 0.0 && random.x < 1.0 - exp(-uDt*uFireSpeed*0.02*near)) state.b = 0.1;
+    }
+    if (state.b > 0.0)
+    {
+        state.b = (state.a > 0.02) ? dither(min(1.0, state.b + uDt*uFireSpeed*0.03), random.y) : dither(state.b - 0.1*uDt*uFireSpeed, random.y);
+        state.a = dither(state.a - uDt*uFireSpeed*0.004*state.b, random.z);
+        if (state.a <= 0.02 && random.x < uDt*uFireSpeed*0.03) return dust(material); // (burnt to ash)
+    }
+    b.state = state;
+    return b;
+}
+
+void kernel(in ivec3 X, out vec4 state_out, out vec4 origin_out, out vec4 motion_out)
+{
+    Block b;
+    if (uReact) b = react(X);
+    else
+    {
+        b = fetchBlock(X);
+        if (intact(b)) b = bear(X, b);
+        else b = move(X, b);
+    }
+    state_out = b.state;
+    origin_out = present(b) ? packMoved(b.moved) : vec4(0.0);
+    motion_out = b.motion;
+}
 `,
 
 'structure-summary': `
 // Summarize the state of the buildings at a quarter of the resolution (see structure-common.glsl)
 
+#ifdef HAS_MODEL
+uniform sampler3D motion_sampler;
+void kernel(in ivec3 X, out vec4 summary_out, out vec4 movement_out)
+#else
 void kernel(in ivec3 X, out vec4 summary_out)
+#endif
 {
     summary_out = vec4(0.0);
+#ifdef HAS_MODEL
+    movement_out = vec4(0.0);
+#endif
     uvec4 tile = texelFetch(structure_table, X >> 1, 0);
     if (tile.a == 0u) return;
     ivec3 corner = ivec3(tile.xyz)*8 + (X & 1)*4;
@@ -3925,10 +4594,14 @@ void kernel(in ivec3 X, out vec4 summary_out)
     float fire = 0.0;
     for (int n=0; n<64; ++n)
     {
-        vec4 state = texelFetch(structure_sampler, corner + ivec3(n & 3, (n >> 2) & 3, n >> 4), 0);
+        ivec3 p = corner + ivec3(n & 3, (n >> 2) & 3, n >> 4);
+        vec4 state = texelFetch(structure_sampler, p, 0);
         if (state.r > 0.0) solid_ += 1.0;
         else dust += state.g;
         fire += state.b;
+    #ifdef HAS_MODEL
+        if (state.r > 0.0 && state.g >= 1.0) movement_out += vec4(texelFetch(motion_sampler, p, 0).xyz, 1.0)/64.0;
+    #endif
     }
     summary_out = vec4(vec3(solid_, 1.5*dust, fire)/64.0, solid_ > 0.0 ? 1.0 : 0.0);
 }
@@ -3953,8 +4626,8 @@ void kernel(in ivec3 X, out vec4 summary_out)
 
 uniform sampler3D map_sampler;    // (height, material, kind of ground, level of the ground) for each column
 uniform sampler3D V_sampler;      // velocity of the gas
-uniform sampler3D U0_sampler;     // state of the gas during the blast
-uniform sampler3D U1_sampler;
+uniform floatSampler3D U0_sampler;     // state of the gas during the blast
+uniform floatSampler3D U1_sampler;
 uniform bool  uBlasting;
 uniform ivec3 uMove;
 uniform bool  uReact;             // apply damage and fire this time?
@@ -4085,7 +4758,7 @@ float pressureAt(in ivec3 X, in vec3 x, out float acting)
     if (!uBlasting) return 0.6*dot(v, v);
     vec4 a, b;
     ivec3 G = clamp(ivec3(x), ivec3(0), uN - 1);
-    toPrimitive(texelFetch(U0_sampler, G, 0), texelFetch(U1_sampler, G, 0), a, b);
+    toPrimitive(fetchFloat(U0_sampler, G), fetchFloat(U1_sampler, G), a, b);
     return uPeak*(abs(b.x - airPressure(x.y*uDL)) + 0.5*a.x*dot(v, v));
 }
 

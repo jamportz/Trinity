@@ -1,5 +1,6 @@
 // Optical depth between each voxel of the light grid and the sun.
 // The steps grow with distance, while sampling coarser mips to match, so that only a few dozen are needed.
+// The last channel leaves out the nearest voxel, so that it shows which parts of the surface of a dense cloud are in the sun.
 
 uniform ivec3 uLightN;
 uniform sampler3D extinction_sampler;
@@ -12,6 +13,7 @@ void kernel(in ivec3 X, out vec4 depth_out)
     float t0, t1;
     intersectBox(pos, uSunDir, uVolMin, uVolMax, t0, t1);
     vec3 depth = vec3(0.0);
+    float beyond = 0.0;
     float t = 0.0;
     for (int n=0; n<64; ++n)
     {
@@ -20,8 +22,10 @@ void kernel(in ivec3 X, out vec4 depth_out)
         dt = min(dt, t1 - t);
         if (dt <= 0.0) break;
         vec3 q = uvw + (t + 0.5*dt)*uSunDir/uL;
-        depth += dt*textureLod(extinction_sampler, q, lod).rgb;
+        vec3 step_ = dt*textureLod(extinction_sampler, q, lod).rgb;
+        depth += step_;
+        if (n > 0) beyond += dot(step_, vec3(1.0/3.0));
         t += dt;
     }
-    depth_out = vec4(depth, 0.0);
+    depth_out = vec4(depth, beyond);
 }

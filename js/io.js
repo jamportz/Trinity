@@ -150,6 +150,14 @@ VolumeIO.describeGrids = function(solver, options)
         let placement = { transform: [0, 1, 2].map(row => [0, 1, 2].map(column => (row == column) ? h : 0.0).concat([center[row] + (0.5 - domain.anchor[row]*structure.N[row])*h])) };
         add('structure', 0, Object.assign({ name: 'structure', type: 'vec3s' }, placement));
         if (options.resume) add('structure', 3, Object.assign({ name: 'structure_fuel' }, placement));
+        if (options.resume && structure.model)
+        {
+            // (see shaders/structure-pieces.glsl)
+            add('origin', 0, Object.assign({ name: 'structure_moved', type: 'vec3s' }, placement));
+            add('origin', 3, Object.assign({ name: 'structure_moved_further' }, placement));
+            add('motion', 0, Object.assign({ name: 'structure_motion', type: 'vec3s' }, placement));
+            add('motion', 3, Object.assign({ name: 'structure_strength' }, placement));
+        }
     }
     if (options.velocity || options.resume)
         add('velocity', 0, { name: 'v', type: 'vec3s', threshold: 1.0e-4*domain.dL/Math.max(1.0e-9, S.timestep), vectorType: 'contravariant relative' });
@@ -193,8 +201,10 @@ VolumeIO.prototype.evaluateVelocity = function*(solver)
 /** The textures which already contain the fields of the current state, by the names used by describeGrids */
 VolumeIO.stateTextures = function(solver)
 {
+    let structure = solver.getStructure();
     return { T: solver.getBricks() ? solver.getBricks().pools[0] : solver.T[0], coarse: solver.T[0], faces: solver.V[0],
-             pattern0: solver.offsets[0][0], pattern1: solver.offsets[0][1], absorption: solver.absorption[0], scattering: solver.scattering[0], structure: solver.getStructure() ? solver.getStructure().state[0] : null };
+             pattern0: solver.offsets[0][0], pattern1: solver.offsets[0][1], absorption: solver.absorption[0], scattering: solver.scattering[0],
+             structure: structure && structure.state[0], origin: structure && structure.model && structure.origin[0], motion: structure && structure.model && structure.motion[0] };
 }
 
 /** The blocks of 8^3 texels which make up a texture, each of which becomes a leaf of a VDB grid. These are
@@ -204,7 +214,7 @@ VolumeIO.listBlocks = function(solver, source, size, tiles)
 {
     let bricks = solver.getBricks();
     let layers = [];
-    if (source == 'structure')
+    if (['structure', 'origin', 'motion'].includes(source))
         return solver.getStructure().rows.map(row => row.map(({tile, brick}) => ({ texel: tile.map(x => x*Structure.BRICK), origin: brick.map(x => x*Structure.BRICK) })));
     if (bricks && (source == 'T' || source == 'medium'))
     {
@@ -387,7 +397,8 @@ VolumeIO.prototype.resume = async function(data)
         pattern_phase: state.PATTERN || 0.0,
         absorption: samplers.absorption,
         scattering: samplers.scattering,
-        structure: samplers.structure ? [samplers.structure, samplers.structure_fuel] : null
+        structure: samplers.structure ? [samplers.structure, samplers.structure_fuel,
+                                         samplers.structure_moved ? [[samplers.structure_moved, samplers.structure_moved_further], [samplers.structure_motion, samplers.structure_strength]] : []] : null
     });
 }
 

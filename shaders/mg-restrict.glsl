@@ -1,9 +1,9 @@
 // Average the residual error of the finer level, to form the right hand side of the next coarser level.
 // (Here the mg-common.glsl uniforms describe the finer level).
 
-uniform sampler3D P_sampler;
+uniform floatSampler3D P_sampler;
 uniform sampler3D C_sampler;
-uniform sampler3D R_sampler;
+uniform floatSampler3D R_sampler;
 uniform ivec3 uRatio;
 
 float residual(in ivec3 X)
@@ -14,7 +14,7 @@ float residual(in ivec3 X)
     float diagonal = dot(lo + hi, vec3(1.0));
     if (diagonal < 1.0e-6) return 0.0;
     diagonal += uLeak;
-    return texelFetch(R_sampler, X, 0).x - (neighborSum(P_sampler, X, lo, hi) - diagonal*texelFetch(P_sampler, X, 0).x);
+    return fetchFloat(R_sampler, X).x - (neighborSum(P_sampler, X, lo, hi) - diagonal*fetchFloat(P_sampler, X).x);
 }
 
 void kernel(in ivec3 X, out vec4 R_out)

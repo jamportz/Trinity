@@ -239,15 +239,24 @@ GUI.prototype.section = function(title, open=false)
     return { element: element, body: body };
 }
 
-// How finely to simulate: [name, resolution relative to that of the scene, resolution of the smoke relative to the flow, memory budget in GB]
+// How finely to simulate:
+//   quality:  resolution of the flow, relative to that of the scene
+//   detail:   resolution of the smoke, relative to that of the flow (for the scenes which use the sparse grid at 4 times)
+//   memory:   budget for textures, in GB
+//   pixels:   the most to draw while it is running, in millions (once paused, it draws all of them)
+//   shadows:  the most samples to take towards the sun while it is running (see shadow_steps in js/renderer.js)
+//   fastest:  only choose this automatically if the benchmark (see GLU.benchmark) takes less than this, in milliseconds
 GUI.resolutions = [
-    ['Quick look', 0.4,  4, 0.7],
-    ['Low',        0.6,  4, 1.2],
-    ['Medium',     0.8,  4, 2.0],
-    ['High',       1.2,  4, 3.5],
-    ['Very high',  1.6,  4, 6.0],
-    ['Extreme',    1.6,  8, 9.0]
+    { name: 'Fastest',   quality: 0.4, detail: 2, memory: 0.3, pixels: 0.35, shadows: 2 },
+    { name: 'Fast',      quality: 0.4, detail: 4, memory: 0.5, pixels: 0.5,  shadows: 2, fastest: 1.0 },
+    { name: 'Medium',    quality: 0.6, detail: 4, memory: 1.2, pixels: 0.9,  shadows: 2, fastest: 0.25 },
+    { name: 'High',      quality: 0.8, detail: 4, memory: 2.0, pixels: 1.5,  shadows: 5, fastest: 0.06 },
+    { name: 'Very high', quality: 1.2, detail: 4, memory: 3.5, pixels: 2.5,  shadows: 5 },
+    { name: 'Extreme',   quality: 1.6, detail: 4, memory: 6.0, pixels: 4.0,  shadows: 5 },
+    { name: 'Insane',    quality: 1.6, detail: 8, memory: 9.0, pixels: 8.0,  shadows: 5 }
 ];
+
+GUI.SLOWEST = 0.09; // the longest time that each image should take, in seconds, before the resolution is lowered
 
 GUI.prototype.buildSettings = function()
 {
@@ -260,7 +269,7 @@ GUI.prototype.buildSettings = function()
 
     // Resolution
     let detail = this.section('Detail', true);
-    this.resolutionMenu = this.menu('Resolution', GUI.resolutions.map((r, n) => [r[0], n]).concat([['Custom', -1]]),
+    this.resolutionMenu = this.menu('Resolution', GUI.resolutions.map((r, n) => [r.name, n]).concat([['Custom', -1]]),
                                     () => trinity.quality_level, n => trinity.set_quality_level(n));
     this.facts = GUI.element('dl', { className: 'facts' });
     detail.body.append(this.resolutionMenu.row, this.facts);
@@ -345,7 +354,7 @@ GUI.prototype.refresh = function()
     if (preset.description) elements.push(GUI.element('p', { className: 'note', textContent: preset.description }));
     if (preset.explosions && preset.explosions[solver.settings.explosion]) elements.push(...this.explosionPicker(preset));
     let city = solver.settings.structure;
-    if (city) elements.push(...this.cityPicker(city));
+    if (city && !city.model) elements.push(...this.cityPicker(city));
     GUI.find('attribution').hidden = !(city && City.isReal(city));
     for (const b of this.parse())
     {
@@ -599,6 +608,6 @@ GUI.prototype.update = function()
         facts['Voxels stored'] = `${(bricks.stored*4096/1.0e6).toFixed(1)} million` + (bricks.stored < bricks.wanted ? ` of ${(bricks.wanted*4096/1.0e6).toFixed(1)}` : '');
     }
     facts['Graphics memory'] = `${((solver.bytes() + trinity.getRenderer().bytes())/1.0e9).toFixed(1)} GB`;
-    facts['Time per step'] = trinity.step_time ? `${(trinity.step_time < 0.1) ? (1000*trinity.step_time).toFixed(0) + ' ms' : trinity.step_time.toFixed(1) + ' s'}` : '';
+    if (trinity.step_time) facts['Speed'] = (trinity.step_time < 0.5) ? `${(1.0/trinity.step_time).toFixed(0)} steps per second` : `${trinity.step_time.toFixed(1)} s per step`;
     this.facts.replaceChildren(...Object.entries(facts).flatMap(([name, value]) => [GUI.element('dt', { textContent: name }), GUI.element('dd', { textContent: value })]));
 }

@@ -31,7 +31,11 @@ void evaluateFields(in vec3 uvw, in vec4 stored, out vec3 extinction, out vec3 s
     mediumRemap(medium, mediumAlbedo);
     extinction = uExtinctionScale*max(medium, vec3(0.0));
     scattering = extinction*clamp(mediumAlbedo, 0.0, 1.0);
-    emission = uEmissionScale*max(temperatureToEmission(T), vec3(0.0));
+    emission = max(temperatureToEmission(T), vec3(0.0));
+#ifdef HAS_EMISSION_AT
+    emission += max(emissionAt(uvw*uL, uTime, uL, uDL, T), vec3(0.0));
+#endif
+    emission *= uEmissionScale;
 }
 
 // The same at the resolution of the flow
