@@ -31,6 +31,7 @@ var Renderer = function()
     this.sample_scale = 1.0;            // while running, the resolution at which to take samples, relative to the canvas,
     this.output_scale = 1.0;            // and that of the image which is built up from them
     this.workload = 1.0;                // fraction of those samples to take (see Trinity.adapt_workload)
+    this.pace = 1.0;                    // time since the previous image, relative to 1/30 s
     this.history_valid = false;         // has such an image been started?
     this.domain_key = '';
     this.transparent = false;           // leave out the background?
@@ -213,7 +214,7 @@ Renderer.prototype.allocateImages = function()
     let key = [size, output].join();
     if (key == this.images_key) return;
     this.images_key = key;
-    if (!trinity.solving) trinity.cancel_job(); // (it could be in the middle of drawing to these)
+    trinity.picture = null; // (which could be in the middle of drawing to these)
     this.full_image_size = size;
     this.image_size = size;
     this.output_size = output;
@@ -330,7 +331,7 @@ Renderer.prototype.sunTransmittance = function(sunDir)
 Renderer.prototype.setSceneUniforms = function(solver)
 {
     let S = this.settings;
-    let domain = solver.getDomain();
+    let domain = solver.getShownDomain();
     let sunDir = this.getSunDirection();
     let power = Math.pow(10.0, S.sunPower);
     let sunLight = S.sunColor.map(c => c*power);
@@ -353,7 +354,7 @@ Renderer.prototype.setSceneUniforms = function(solver)
         }
         sunLight = sunLight.map((c, i) => c*this.transmittance[i]);
     }
-    if (S.sunCurve) sunLight = sunLight.map(c => c*Renderer.interpolate(S.sunCurve, solver.time));
+    if (S.sunCurve) sunLight = sunLight.map(c => c*Renderer.interpolate(S.sunCurve, solver.shown_time));
 
     this.uniforms = Object.assign({}, solver.getUserUniforms(), this.mediumUniforms(), solver.atmosphereUniforms(), {
         uVolMin: domain.boundsMin,
@@ -361,7 +362,7 @@ Renderer.prototype.setSceneUniforms = function(solver)
         uL: domain.L,
         uDL: domain.dL,
         uN: domain.N,
-        uTime: solver.time,
+        uTime: solver.shown_time,
         uSunDir: sunDir,
         uSunLight: sunLight,
         uSkyColor: skyColor,
@@ -381,7 +382,7 @@ Renderer.prototype.setSceneUniforms = function(solver)
         shadow_sampler: this.shadow
     });
     if (solver.getBricks()) Object.assign(this.uniforms, solver.getBricks().getUniforms(), solver.billowUniforms());
-    Object.assign(this.uniforms, solver.groundUniforms(solver.time));
+    Object.assign(this.uniforms, solver.groundUniforms(solver.shown_time));
     if (solver.settings.use_medium)
     {
         this.uniforms.absorption_sampler = solver.getAbsorption();
@@ -430,7 +431,7 @@ Renderer.prototype.updateLighting = function*(running)
         emission.generateMips();
         yield* this.kernels['shadow'].jobs([this.shadow], this.uniforms);
         if (this.uniforms.summary_sampler) this.uniforms.summary_sampler.generateMips();
-        let domain = trinity.getSolver().getDomain();
+        let domain = trinity.getSolver().getShownDomain();
         this.fireball.bind();
         this.programs['fireball'].bind().set({
             emission_sampler: this.proxy[2], uLevel: Math.max(0, Math.ceil(Math.log2(Math.max(...this.lightN)/16))), uVolMin: domain.boundsMin, uL: domain.L,
@@ -478,7 +479,7 @@ Renderer.prototype.updateLighting = function*(running)
 /** Size of the smallest voxels of the gas */
 Renderer.finestVoxel = function(solver)
 {
-    return solver.getDomain().dL/(solver.getBricks() ? solver.getBricks().scale : 1.0);
+    return solver.getShownDomain().dL/(solver.getBricks() ? solver.getBricks().scale : 1.0);
 }
 
 /** Terms of a sequence of numbers between 0 and 1 which are spread as evenly as possible, given a prime number */
@@ -513,7 +514,7 @@ Renderer.prototype.renderJobs = function*(solver)
         return;
     let building = running && !trinity.getRecorder().active && !trinity.fixed_size; // (see buildUp)
 
-    let domain = solver.getDomain();
+    let domain = solver.getShownDomain();
     this.allocateLighting(domain);
 
     gl.disable(gl.DEPTH_TEST);
@@ -550,6 +551,8 @@ Renderer.prototype.renderJobs = function*(solver)
         uTanHalfFov: Math.tan(0.5*camera.fov*Math.PI/180.0),
         uJitter: jitter,
         uStoreDistance: building,
+        motion_sampler: solver.motion,
+        uBehind: solver.behind,
         uVoxel: Renderer.finestVoxel(solver),
         uStepSize: S.step_size,
         uShadowSteps: running ? Math.min(S.shadow_steps, trinity.fast_shadows || 5) : S.shadow_steps,
@@ -603,10 +606,10 @@ Renderer.prototype.buildUp = function(solver, view)
         image_sampler: this.images[0].textures[0], history_sampler: this.history[0].textures[0], exposure_sampler: this.exposure[0].textures[0],
         uAutoExposure: S.auto_exposure && this.exposure_age > 0, uExposure: S.exposure, uImageSize: this.image_size, uOutputSize: this.output_size, uKeep: this.history_valid,
         uOldPos: old.uCamPos, uOldDir: old.uCamDir, uOldX: old.uCamX, uOldY: old.uCamY, uOldTanHalfFov: old.uTanHalfFov,
-        uMoved: this.history_valid && solver.traced && solver.frame == this.history_frame + 1, back_sampler: solver.displacement[0], uOldVolMin: old.uVolMin, uOldDL: old.uDL });
+        uMoved: (this.history_valid && solver.traced_last) ? Math.min(3.0, Math.max(0.0, (solver.shown_time - old.uTime)/(solver.time - solver.previous_time))) : 0.0,
+        uOldVolMin: old.uVolMin, uOldDL: old.uDL });
     GLU.drawFullscreen();
     this.history.reverse();
-    this.history_frame = solver.frame;
     this.previous_view = view;
     this.history_valid = true;
 }
@@ -643,7 +646,7 @@ Renderer.prototype.display = function(running, target=null)
             this.exposure[1].bind();
             this.programs['exposure'].bind().set({
                 image_sampler: this.bloomDown[levels-1].textures[0], exposure_sampler: this.exposure[0].textures[0],
-                uAdaptation: this.exposure_age ? S.adaptation*trinity.getSolver().haste : 1.0, uHighlights: S.highlights });
+                uAdaptation: this.exposure_age ? Math.min(1.0, S.adaptation*this.pace) : 1.0, uHighlights: S.highlights });
             GLU.drawFullscreen();
             this.exposure.reverse();
             this.exposure_age = (this.exposure_age || 0) + 1;

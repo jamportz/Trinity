@@ -293,7 +293,7 @@ function place(size, N, camera)
         group: 'Demolition',
         description: 'Explosives cut the legs on one side of each tower in turn. The rest of it has nothing left to stand on.',
         solver: Object.assign({}, solver, grid, {
-            timestep: 1.0/24.0, max_time: 26.0, piece_size: 12.0, start_label: 'Detonate',
+            timestep: 1.0/24.0, pace: 18.0, max_time: 26.0, piece_size: 12.0, start_label: 'Detonate',
             structure: { model: 'Cooling towers', size: [352, 128, 192], voxel: 1.0 }
         }),
         renderer: Object.assign({}, renderer, { sunLatitude: 30.0, sunLongitude: 118.0 }),
@@ -398,7 +398,7 @@ vec3 structureColor(in vec3 X, in vec3 normal, in int material, in float shade)
         group: 'Demolition',
         description: 'A house like those in the films of 1953, about a kilometer from a 16 kiloton bomb, at a quarter of its real speed. First the flash scorches the paint, then the shock wave arrives.',
         solver: Object.assign({}, solver, grid, {
-            timestep: 1.0/96.0, max_time: 5.0, piece_size: 1.5, wind_load: 2.5, start_label: 'Detonate',
+            timestep: 1.0/96.0, pace: 24.0, max_time: 5.0, piece_size: 1.5, wind_load: 2.5, start_label: 'Detonate',
             structure: { model: 'Nevada test house', size: [51.2, 16.64, 20.48], voxel: 0.16 }
         }),
         renderer: Object.assign({}, renderer, { sunLatitude: 17.0, sunLongitude: 205.0, mountains: true, groundColor: [0.40, 0.31, 0.22], clouds: 0.25, turbidity: 6.0,
@@ -586,7 +586,7 @@ void groundRemap(in vec3 X, in float time, inout vec3 albedo)
         group: 'Demolition',
         description: 'Stone walls are not much use against something which can fly. The roofs, floors and houses are made of wood, so the fire spreads.',
         solver: Object.assign({}, solver, grid, {
-            timestep: 1.0/30.0, max_time: 30.0, piece_size: 2.4, fire_speed: 9.0,
+            timestep: 1.0/30.0, pace: 20.0, max_time: 30.0, piece_size: 2.4, fire_speed: 9.0,
             structure: { model: 'Castle', size: [62.4, 31.2, 62.4], voxel: 0.3 }
         }),
         renderer: Object.assign({}, renderer, { sunLatitude: 3.5, sunLongitude: 168.0, turbidity: 5.0, clouds: 0.7, exposure: 0.2, highlights: 0.6, groundColor: [0.13, 0.17, 0.07],
@@ -831,7 +831,7 @@ void car(in vec3 c, in float paint, inout float d, inout int material, inout flo
         group: 'Demolition',
         description: 'A tanker catches fire next to the pumps. When it bursts, the fuel inside turns into a fireball and takes the building with it.',
         solver: Object.assign({}, solver, grid, {
-            timestep: 1.0/48.0, max_time: 16.0, piece_size: 1.8, fire_speed: 6.0, wind_load: 1.5,
+            timestep: 1.0/48.0, pace: 24.0, max_time: 16.0, piece_size: 1.8, fire_speed: 6.0, wind_load: 1.5,
             structure: { model: 'Petrol station', size: [57.6, 24, 48], voxel: 0.2 }
         }),
         renderer: Object.assign({}, renderer, { sunLatitude: 6.0, sunLongitude: 150.0, turbidity: 6.0, clouds: 0.6, exposure: 0.3, highlights: 0.6, groundColor: [0.20, 0.20, 0.13] }),
@@ -1013,7 +1013,7 @@ void groundRemap(in vec3 X, in float time, inout vec3 albedo)
         group: 'Nature',
         description: 'It goes straight through a row of wooden houses, and throws what is left of them into the air.',
         solver: Object.assign({}, solver, grid, {
-            timestep: 1.0/36.0, max_time: 16.0, piece_size: 1.5, wind_load: 4.0, vorticity_scale: 0.15, turbulence: 0.3, billow_contrast: 0.0,
+            timestep: 1.0/36.0, pace: 24.0, max_time: 16.0, piece_size: 1.5, wind_load: 4.0, vorticity_scale: 0.15, turbulence: 0.3, billow_contrast: 0.0,
             structure: { model: 'Houses', size: [105.6, 38.4, 67.2], voxel: 0.3 }
         }),
         renderer: Object.assign({}, renderer, { sunLatitude: 14.0, sunLongitude: 125.0, turbidity: 14.0, clouds: 1.0, exposure: 0.7, highlights: 0.5, saturation: 1.15, contrast: 1.3, groundColor: [0.13, 0.17, 0.06] }),

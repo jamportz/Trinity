@@ -243,20 +243,20 @@ GUI.prototype.section = function(title, open=false)
 //   quality:  resolution of the flow, relative to that of the scene
 //   detail:   resolution of the smoke, relative to that of the flow (for the scenes which use the sparse grid at 4 times)
 //   memory:   budget for textures, in GB
-//   pixels:   the most to draw while it is running, in millions (once paused, it draws all of them)
+//   pixels:   the most samples to take for each image while it is running, in millions (see Renderer.buildUp)
 //   shadows:  the most samples to take towards the sun while it is running (see shadow_steps in js/renderer.js)
 //   fastest:  only choose this automatically if the benchmark (see GLU.benchmark) takes less than this, in milliseconds
 GUI.resolutions = [
-    { name: 'Fastest',   quality: 0.4, detail: 2, memory: 0.3, pixels: 0.35, shadows: 2 },
-    { name: 'Fast',      quality: 0.4, detail: 4, memory: 0.5, pixels: 0.5,  shadows: 2, fastest: 1.0 },
-    { name: 'Medium',    quality: 0.6, detail: 4, memory: 1.2, pixels: 0.9,  shadows: 2, fastest: 0.25 },
-    { name: 'High',      quality: 0.8, detail: 4, memory: 2.0, pixels: 1.5,  shadows: 5, fastest: 0.06 },
-    { name: 'Very high', quality: 1.2, detail: 4, memory: 3.5, pixels: 2.5,  shadows: 5 },
-    { name: 'Extreme',   quality: 1.6, detail: 4, memory: 6.0, pixels: 4.0,  shadows: 5 },
-    { name: 'Insane',    quality: 1.6, detail: 8, memory: 9.0, pixels: 8.0,  shadows: 5 }
+    { name: 'Fastest',   quality: 0.4,  detail: 2, memory: 0.3, pixels: 0.3, shadows: 2 },
+    { name: 'Fast',      quality: 0.6,  detail: 4, memory: 0.7, pixels: 0.4, shadows: 3, fastest: 4.0 },
+    { name: 'Medium',    quality: 0.8,  detail: 4, memory: 1.4, pixels: 0.5, shadows: 4, fastest: 2.0 },
+    { name: 'High',      quality: 1.0,  detail: 4, memory: 2.4, pixels: 0.7, shadows: 5, fastest: 1.2 },
+    { name: 'Very high', quality: 1.25, detail: 4, memory: 4.0, pixels: 1.0, shadows: 5 },
+    { name: 'Extreme',   quality: 1.6,  detail: 4, memory: 6.5, pixels: 1.5, shadows: 5 },
+    { name: 'Insane',    quality: 1.6,  detail: 8, memory: 9.0, pixels: 2.0, shadows: 5 }
 ];
 
-GUI.SLOWEST = 0.09; // the longest time that each image should take, in seconds, before the resolution is lowered
+GUI.SLOWEST = 0.35; // the longest time that each step should take, in seconds, before the resolution is lowered
 
 GUI.prototype.buildSettings = function()
 {
@@ -559,7 +559,7 @@ GUI.caption = function()
 {
     let solver = trinity.getSolver();
     let S = solver.settings;
-    if (!S.si_units || S.scale_bar === false) return { time: S.si_units ? GUI.captionTime(solver.time) : `Step ${solver.frame}`, pixels: 0, scale: '' };
+    if (!S.si_units || S.scale_bar === false) return { time: S.si_units ? GUI.captionTime(solver.shown_time) : `Step ${solver.frame}`, pixels: 0, scale: '' };
 
     // At the distance of the point which the camera looks at
     let camera = trinity.getCamera();
@@ -571,7 +571,7 @@ GUI.caption = function()
     let meters = [5, 2, 1].map(x => x*power).find(x => x <= most);
     let scale = (meters >= 1000.0) ? `${meters/1000} ${(meters == 1000.0) ? 'kilometer' : 'kilometers'}` :
                 (meters < 1.0)     ? `${Math.round(100*meters)} centimeters` : `${meters} ${(meters == 1.0) ? 'meter' : 'meters'}`;
-    return { time: GUI.captionTime(solver.time), pixels: meters/metersPerPixel, scale: scale.toUpperCase() };
+    return { time: GUI.captionTime(solver.shown_time), pixels: meters/metersPerPixel, scale: scale.toUpperCase() };
 }
 
 GUI.captionTime = function(t) { return `${t.toFixed(t < 0.9995 ? 3 : t < 9.995 ? 2 : 1)} SEC.`; }
@@ -608,6 +608,7 @@ GUI.prototype.update = function()
         facts['Voxels stored'] = `${(bricks.stored*4096/1.0e6).toFixed(1)} million` + (bricks.stored < bricks.wanted ? ` of ${(bricks.wanted*4096/1.0e6).toFixed(1)}` : '');
     }
     facts['Graphics memory'] = `${((solver.bytes() + trinity.getRenderer().bytes())/1.0e9).toFixed(1)} GB`;
-    if (trinity.step_time) facts['Speed'] = (trinity.step_time < 0.5) ? `${(1.0/trinity.step_time).toFixed(0)} steps per second` : `${trinity.step_time.toFixed(1)} s per step`;
+    if (trinity.step_time) facts['Time for each step'] = `${trinity.step_time.toFixed(2)} s`;
+    if (solver.settings.si_units && trinity.film_speed) facts['Playing at'] = `${GUI.format(Number(trinity.film_speed.toPrecision(2)))} × real speed`;
     this.facts.replaceChildren(...Object.entries(facts).flatMap(([name, value]) => [GUI.element('dt', { textContent: name }), GUI.element('dd', { textContent: value })]));
 }

@@ -29,8 +29,9 @@ uniform vec3  uOldX;
 uniform vec3  uOldY;
 uniform float uOldTanHalfFov;
 
-uniform bool  uMoved;                // has the gas moved since then?
-uniform sampler3D back_sampler;      // how far, in voxels (see sim-trace.glsl)
+uniform float uMoved;                // time simulated since then, in timesteps
+uniform sampler3D motion_sampler;    // how the gas moves (see render-volume.glsl)
+uniform float uBehind;
 uniform vec3  uVolMin;
 uniform vec3  uL;
 uniform ivec3 uN;
@@ -107,10 +108,11 @@ void main()
     float aspect = uOutputSize.x/uOutputSize.y;
     vec2 ndc = 2.0*gl_FragCoord.xy/uOutputSize - 1.0;
     vec3 x = uCamPos + abs(depth)*normalize(uCamDir + uTanHalfFov*(ndc.x*aspect*uCamX + ndc.y*uCamY));
-    if (gas && uMoved)
+    if (gas && uMoved > 0.0)
     {
         vec3 uvw = (x - uVolMin)/uL;
-        x = uOldVolMin + (uvw*vec3(uN) + textureLod(back_sampler, uvw, 0.0).xyz)*uOldDL;
+        vec3 motion = textureLod(motion_sampler, uvw - uBehind*textureLod(motion_sampler, uvw, 0.0).xyz/vec3(uN), 0.0).xyz;
+        x = uOldVolMin + (uvw*vec3(uN) + uMoved*motion)*uOldDL;
     }
     x -= uOldPos;
     float z = dot(x, uOldDir);

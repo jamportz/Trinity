@@ -255,7 +255,7 @@ Presets.add('Fuel explosion', {
     description: 'A cloud of petrol vapor catches fire, of the sort seen in every action film',
     solver: {
         Nx: 160, Ny: 160, Nz: 160, voxel_size: 0.15,
-        timestep: 1.0/60.0, max_timesteps: 100000, max_time: 6.0,
+        timestep: 1.0/60.0, pace: 24.0, max_timesteps: 100000, max_time: 6.0,
         detail: 4, turbulence: 0.2, billows: 1.8, billow_contrast: 0.25, heat_smoothing: 0.05, vorticity_scale: 0.1, pressure_cycles: 2, si_units: true,
         air_pressure: 1.013e5, air_temperature: 290.0,
         solid_floor: true, use_medium: false, ambient_inflow: true,

@@ -358,7 +358,8 @@ function fit(name, { N, size, smallest, growing, blast, spreading, timestep, dur
     return {
         solver: {
             Nx: N[0], Ny: N[1], Nz: N[2], voxel_size: round(size*extent/N[0]), explosion: name,
-            timestep: round(timestep*slower), timestep_start: round(0.0002*scale), timestep_growth: 0.03,
+            // (each step is shown for 1/12 s, see Trinity.advance_film, so this starts off in slow motion)
+            timestep: round(timestep*slower), timestep_start: round(0.0006*scale), timestep_growth: 0.05,
             growth_time: round(spreading*larger*extent/slower), growth_power: 1.0, early_scale: round(first), early_time: round(growing*larger*larger*extent),
             blast_duration: round(blast*extent + Math.max(0.0, height - 200.0)/350.0*scale), max_time: duration ? round(duration*slower) : 0.0
         },
@@ -417,7 +418,7 @@ const physics = {
 };
 
 add('Trinity', 'Trinity',
-    { N: [160, 160, 160], size: 640.0, smallest: 0.4, growing: 0.06, blast: 1.0, spreading: 10.0, timestep: 1.0, duration: 180.0, camera: { pos: [0.0, 45.0, 660.0], tar: [0.0, 165.0, 0.0] } },
+    { N: [160, 128, 160], size: 640.0, smallest: 0.4, growing: 0.06, blast: 1.0, spreading: 10.0, timestep: 0.125, duration: 45.0, camera: { pos: [0.0, 45.0, 660.0], tar: [0.0, 165.0, 0.0] } },
     {
         group: 'Nuclear',
         description: 'The first nuclear test: 21 kilotons, on a 30 m tower in the New Mexico desert, 16 July 1945. Or try one of the others in the same place.',
@@ -428,7 +429,7 @@ add('Trinity', 'Trinity',
     });
 
 add('Bikini Atoll', 'Castle Bravo',
-    { N: [176, 144, 176], size: 704.0, smallest: 0.36, growing: 0.06, blast: 1.0, spreading: 7.0, timestep: 1.0, duration: 110.0, camera: { pos: [0.0, 24.0, 1250.0], tar: [0.0, 250.0, 0.0] } },
+    { N: [176, 128, 176], size: 704.0, smallest: 0.36, growing: 0.06, blast: 1.0, spreading: 7.0, timestep: 0.125, duration: 60.0, camera: { pos: [0.0, 24.0, 1250.0], tar: [0.0, 250.0, 0.0] } },
     {
         group: 'Nuclear',
         description: 'A hydrogen bomb in the Pacific: 15 megatons, on a reef, at dawn on 1 March 1954. The air is warm and damp, so the shock wave and the rising cloud leave fog behind.',
@@ -472,7 +473,7 @@ const cityInject = insert(inject, '    vec3 X = fromGroundZero(wsP, L);\n', `
 `).replace('dust_lift*0.02*', 'dust_lift*0.006*');
 
 add('City', 'Hiroshima',
-    { N: [192, 112, 192], size: 3168.0, smallest: 0.25, growing: 1.2, blast: 3.6, spreading: 40.0, timestep: 0.5, duration: 90.0, camera: { pos: [-1254.0, 420.0, 1696.0], tar: [0.0, 330.0, 0.0] }, closeness: 0.4 },
+    { N: [192, 112, 192], size: 3168.0, smallest: 0.25, growing: 1.2, blast: 3.6, spreading: 40.0, timestep: 0.125, duration: 60.0, camera: { pos: [-1254.0, 420.0, 1696.0], tar: [0.0, 330.0, 0.0] }, closeness: 0.4 },
     {
         group: 'Nuclear',
         description: 'What one of these bombs would do to a city. The shock wave, falling buildings, dust and fires are all simulated.',

@@ -6,6 +6,8 @@ layout(location = 0) out vec4 radiance_out;
 
 uniform float uBlend;              // weight of this sample relative to those accumulated so far
 uniform bool  uStoreDistance;      // in the last channel (see render-upsample.glsl)
+uniform sampler3D motion_sampler;  // where the gas was one timestep ago, in voxels, relative to where it is in the current state,
+uniform float uBehind;             // and how long before that to draw it, as a fraction of the timestep
 uniform sampler2D radiance_sampler;
 uniform sampler2D scene_sampler;   // the radiance of whatever is behind the gas, and its distance
 
@@ -14,6 +16,14 @@ uniform float uStepSize;           // in units of that
 uniform int   uShadowSteps;        // number of extra samples towards the sun at full resolution
 uniform float uAnisotropy;
 uniform ivec3 uFluenceN;           // resolution of the table of indirect light
+
+// Where the gas which is now at some point will have got to in the current state, as an offset in texture coordinates
+vec3 drift(in vec3 uvw)
+{
+    if (uBehind <= 0.0) return vec3(0.0);
+    vec3 offset = -uBehind*textureLod(motion_sampler, uvw, 0.0).xyz/vec3(uN);
+    return -uBehind*textureLod(motion_sampler, uvw + offset, 0.0).xyz/vec3(uN);
+}
 
 // Fraction of sunlight reaching a point in the volume. Very close to it, sample the medium at full
 // resolution to resolve the self-shadowing of small features, beyond that use the table.
@@ -102,6 +112,9 @@ void main()
             float xi = building ? offset : rand();
             vec3 p = pos + (t + xi*dt)*dir;
             uvw = (p - uVolMin)/uL;
+            vec3 moved = drift(uvw);
+            uvw += moved;
+            p += moved*uL;
             vec3 extinction, scattering, emission;
             evaluateMedium(uvw, extinction, scattering, emission);
             float hidden = crevice;

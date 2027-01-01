@@ -951,6 +951,9 @@ ${store}    }
     /** Yielded by a job which can not continue until something it asked for has arrived (see GLU.RenderTarget.receive) */
     this.WAIT = 'wait';
 
+    /** Yielded by a job which is ready to continue, but should not yet */
+    this.HOLD = 'hold';
+
     /**
     * Feeds work to the GPU in small batches, just fast enough to keep it busy.
     *
@@ -973,6 +976,7 @@ ${store}    }
         this.batches = [];
         this.limited = false;     // could it have been given more?
         this.waiting = false;     // is the job waiting for something?
+        this.holding = false;     // has it been told to wait?
         this.settling = false;    // are we waiting for the first use of a program to finish?
         this.busySince = 0.0;     // the GPU has been busy since this time,
         this.completed = 0.0;     // and has done this much since then
@@ -1029,6 +1033,7 @@ ${store}    }
         let began = performance.now();
         this.limited = false;
         this.waiting = false;
+        this.holding = false;
         while (true)
         {
             if (this.pending >= this.budget) { this.limited = true; return false; }
@@ -1044,6 +1049,7 @@ ${store}    }
                 let next = job.next();
                 if (next.done) { finished = true; break; }
                 if (next.value === GLU.WAIT) { this.waiting = true; break; }
+                if (next.value === GLU.HOLD) { this.holding = true; break; }
                 if (next.value !== GLU.SYNC) { work += next.value; continue; }
 
                 // The next part of the job starts by reading back the results, which waits for the GPU to catch up. This never takes long
@@ -1064,7 +1070,7 @@ ${store}    }
             }
             if (finished) return true;
             if (GLU.fresh) this.settling = true;
-            if (this.settling || this.waiting) return false;
+            if (this.settling || this.waiting || this.holding) return false;
         }
     }
 

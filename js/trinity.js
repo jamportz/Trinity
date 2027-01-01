@@ -65,9 +65,11 @@ Trinity.prototype.create_graphics = function()
     this.render_canvas = GLU.canvas;
     this.render_canvas.addEventListener('webglcontextlost', this, false);
     this.pacer = new GLU.Pacer(24.0);
-    this.job = null;
+    this.step = null;       // the timestep being worked out, and
+    this.picture = null;    // the picture being drawn, if nothing is moving (see advance)
     this.solver = new Solver();
-    this.solver.most_substeps = 4;
+    this.solver.most_substeps = 12;
+    this.solver.hold = () => this.keep_waiting();
     this.renderer = new Renderer();
 }
 
@@ -125,7 +127,7 @@ Trinity.prototype.resetCam = function()
 /** As the domain expands, pull the camera back in proportion, so that the volume stays the same apparent size */
 Trinity.prototype.follow_domain = function()
 {
-    let domain = this.solver.getDomain();
+    let domain = this.solver.getShownDomain();
     let ratio = domain.cameraScale/(this.followed_scale || 1.0);
     this.followed_scale = domain.cameraScale;
     if (ratio == 1.0) return;
@@ -143,7 +145,7 @@ Trinity.prototype.follow_domain = function()
 Trinity.prototype.get_state = function()
 {
     // The camera is saved as it would be at time zero, i.e. before following any expansion of the domain
-    let domain = this.solver.getDomain();
+    let domain = this.solver.getShownDomain();
     let scale = this.followed_scale || 1.0;
     let fixed = domain.boundsMin.map((x, a) => x + domain.anchor[a]*domain.L[a]);
     let initial = p => p.toArray().map((x, a) => fixed[a] + (x - fixed[a])/scale);
@@ -432,50 +434,89 @@ Trinity.prototype.restartSim = function()
     this.show_start();
 }
 
-/** The work to do for each new image: simulate one timestep (unless told not to), then draw it */
-Trinity.prototype.frameJobs = function*(simulate)
+/** Is there anything to simulate and draw yet? This also starts to use newly compiled programs, once they are ready */
+Trinity.prototype.is_ready = function()
+{
+    if (this.terminated || !this.solver.textures) return false; // (the map of a city could still be loading)
+    if (this.compiling)
+    {
+        if (!this.shaders_ready()) return false;
+        this.finish_compiling();
+    }
+    return this.solver.compiled_successfully && this.renderer.compiled_successfully;
+}
+
+/** Is the simulation running, for someone to watch as it goes along? */
+Trinity.prototype.is_live = function() { return !this.solver.paused && !this.recorder.active; }
+
+/**
+* The simulation and the picture go at different speeds.
+*
+* One timestep after another is worked out in the background. Meanwhile, the picture shows the gas on its way from one completed state to the next (see
+* Solver.show). Each timestep is meant to last for a fixed time on screen. If it takes longer than that to work out the next one, the film plays
+* more slowly, rather than in jumps. This moves the film on to the present, and works out how fast it should go.
+*/
+Trinity.prototype.advance_film = function(now)
+{
+    let solver = this.solver;
+    let elapsed = Math.min(250.0, now - (this.film_at || now));
+    this.film_at = now;
+    this.renderer.pace = Math.max(0.1, elapsed/33.3);
+    if (!this.is_live() || this.io.busy || solver.frame == 0) { this.shown_frame = solver.frame; this.film_time = solver.shown_time; return; }
+    if (solver.frame != this.shown_frame)
+    {
+        // Another step was completed
+        if (solver.frame < this.shown_frame || !(this.film_time >= solver.previous_time)) this.film_time = solver.previous_time;
+        this.shown_frame = solver.frame;
+        let seconds = solver.haste/(solver.settings.pace || Trinity.PACE);
+        this.film_speed = (solver.time - solver.previous_time)/Math.max(seconds, 1.05*(this.step_time || 0.0));
+    }
+    this.film_step = this.film_speed*elapsed/1000.0;
+    this.film_time = Math.min(this.film_time, solver.time) + this.film_step;
+    solver.show(this.film_time);
+    this.follow_domain();
+}
+
+Trinity.PACE = 12.0; // number of timesteps per second on screen, unless the scene has a setting for it
+
+/** Work for the GPU: one timestep, then (only when recording) draw it properly and save the picture */
+Trinity.prototype.stepJobs = function*()
 {
     let started = performance.now();
-    if (simulate)
+    this.solver.ready_at = 0;
+    this.unprepared = false;
+    yield* this.solver.stepJobs();
+    this.solving = false;
+    this.render_dirty();
+    if (this.recorder.active)
     {
-        this.unprepared = false;
-        yield* this.solver.stepJobs();
         this.follow_domain();
-        this.render_dirty();
-        this.next_step = started + this.solver.haste*1000.0/(this.solver.settings.pace || (this.solver.settings.si_units ? 30.0 : 60.0));
+        for (let n=this.recorder.samplesWanted(); n>0; --n) yield* this.renderer.renderJobs(this.solver);
+        this.recorder.onFrame();
+        return;
     }
-    else if (this.unprepared)
+    this.measure_speed((this.solver.ready_at || performance.now()) - started);
+}
+
+/** Work for the GPU while nothing is moving: show what the scene looks like before the start, or add to the quality of the picture */
+Trinity.prototype.pictureJobs = function*()
+{
+    if (this.unprepared)
     {
         yield* this.solver.prepareJobs();
         this.unprepared = false;
         this.render_dirty();
     }
-    this.solving = false;
-    for (let n=this.recorder.samplesWanted(); n>0; --n)
-        yield* this.renderer.renderJobs(this.solver);
-    if (!simulate) { this.previous_image = null; return; }
-    this.recorder.onFrame();
-    this.measure_speed(performance.now() - started);
+    yield* this.renderer.renderJobs(this.solver);
 }
 
-/** Keep track of how long each new image takes. If that is too long, take fewer samples for each, then use a lower resolution, unless the user chose this one */
-Trinity.prototype.measure_speed = function(duration)
+/** Keep track of how long it takes to work out each timestep. If that is far too long, use a lower resolution, unless the user chose this one */
+Trinity.prototype.measure_speed = function(milliseconds)
 {
-    let now = performance.now();
-    let elapsed = now - (this.previous_image || now);
-    this.previous_image = now;
-    if (elapsed <= 0.0 || elapsed > 2.0e4) return;
-    this.images_timed = (this.images_timed || 0) + 1;
-    if (this.images_timed <= 8) { this.step_time = 0.0; return; } // (the first few are slow, while the driver finishes compiling the shaders)
-    this.step_time = this.step_time ? 0.9*this.step_time + 0.1*elapsed/1000 : elapsed/1000;
-    if (this.images_timed < 20 || this.recorder.active) return;
-
-    let wanted = this.solver.haste*1000.0/30.0;
-    let late = 1000.0*this.step_time/wanted;
-    if (late > 1.25) this.renderer.workload = Math.max(0.6, 0.97*this.renderer.workload);
-    else if (late < 1.1 && duration < 0.7*wanted) this.renderer.workload = Math.min(1.0, 1.01*this.renderer.workload);
-
-    if (this.step_time > GUI.SLOWEST && this.images_timed > 40 && this.automatic_quality && this.quality_level > 0)
+    this.steps_timed = (this.steps_timed || 0) + 1;
+    if (this.steps_timed <= 4) return; // (the first few are slow, while the driver finishes compiling the shaders)
+    this.step_time = this.step_time ? 0.8*this.step_time + 0.2*milliseconds/1000.0 : milliseconds/1000.0;
+    if (this.steps_timed > 16 && this.step_time > GUI.SLOWEST && this.automatic_quality && this.quality_level > 0)
     {
         this.notify('This is running slowly, so using a lower resolution');
         setTimeout(() => this.set_quality_level(this.quality_level - 1, true), 0);
@@ -485,71 +526,96 @@ Trinity.prototype.measure_speed = function(duration)
 /** Abandon any work in progress, before changing something it depends on */
 Trinity.prototype.cancel_job = function()
 {
-    this.job = null;
+    this.step = null;
+    this.picture = null;
     this.solving = false;
 }
 
-/** Give the GPU some more to do, if it is ready. Returns whether to call this again soon, rather than waiting for the next frame */
-Trinity.prototype.advance = function(next_frame)
+/** Draw the current moment of the film, as long as the GPU is keeping up */
+Trinity.prototype.draw_film = function(now)
 {
-    if (this.terminated || !this.solver.textures) return false; // (the map of a city could still be loading)
-    if (this.compiling)
+    let solver = this.solver;
+    if (solver.frame == 0) return;
+    this.images = (this.images || []).filter(image => {
+        if (gl.clientWaitSync(image.fence, 0, 0) == gl.TIMEOUT_EXPIRED) return true;
+        gl.deleteSync(image.fence);
+        return false;
+    });
+
+    // (leave more time for the simulation, if it needs all it can get)
+    let interval = now - (this.drawn_at || 0.0);
+    if (this.images.length > 1 || interval < (this.pacer.holding ? 12.0 : 28.0)) return;
+    this.drawn_at = now;
+    this.renderer.pace = Math.min(3.0, interval/33.3);
+    this.renderer.resetImage();
+    this.renderer.render(solver);
+    this.images.push({ fence: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) });
+    gl.flush();
+
+    // Take fewer samples if it can't manage 24 images per second
+    this.image_interval = this.image_interval ? 0.95*this.image_interval + 0.05*Math.min(200.0, interval) : interval;
+    if (this.image_interval > 45.0) this.renderer.workload = Math.max(0.6, 0.99*this.renderer.workload);
+    else if (this.image_interval < 38.0) this.renderer.workload = Math.min(1.0, 1.003*this.renderer.workload);
+}
+
+/** Give the GPU more of the work in the background to do, if it is ready. Returns whether to call this again soon, rather than waiting for the next frame */
+Trinity.prototype.advance = function()
+{
+    if (!this.is_ready()) return false;
+
+    // (any step in progress has to be completed before saving the state)
+    let simulate = !this.solver.paused && !this.io.busy;
+    if (simulate && !this.step) { this.step = this.stepJobs(); this.solving = true; }
+    let which = (this.step && (simulate || this.io.busy)) ? 'step' : 'picture';
+    if (which == 'picture' && !this.picture)
     {
-        if (!this.shaders_ready()) return false;
-        this.finish_compiling();
+        if (simulate || (!this.unprepared && this.renderer.isFinished(this.solver))) return false;
+        this.picture = this.pictureJobs();
     }
-    if (!this.job && !this.start_job(next_frame)) return false;
-    if (!next_frame && !this.pacer.ready()) return true;
-    if (!this.pacer.advance(this.job)) return true;
-    this.job = null;
+    if (!this.pacer.ready()) return true;
+    if (!this.pacer.advance(this[which])) return !this.pacer.holding;
+    this[which] = null;
     if (this.preparing)
     {
-        console.log(`[Trinity] first image after ${((performance.now() - this.compile_started)/1000).toFixed(1)} s`);
+        console.log(`[Trinity] started after ${((performance.now() - this.compile_started)/1000).toFixed(1)} s`);
         if (this.preparing == 'slowly') this.notify('');
         this.preparing = false;
     }
     return true;
 }
 
-/** Start on another image, if it is time for one. Returns whether it is */
-Trinity.prototype.start_job = function(next_frame)
-{
-    let simulate = !this.solver.paused && !this.io.busy;
-    if (simulate && !this.recorder.active)
-    {
-        // The simulation should not go faster than this (see frameJobs). It is smoothest if each image starts along with a frame, but if it can't keep up
-        // then there is no point in waiting for the next
-        let early = (this.next_step || 0.0) - performance.now();
-        if (early > (next_frame ? 6.0 : -2.0))
-        {
-            if (!next_frame || !this.camera_moved) return false;
-            simulate = false;
-        }
-    }
-    if (!simulate && !this.unprepared && this.renderer.isFinished(this.solver)) return false;
-    this.job = this.frameJobs(simulate);
-    this.job_age = 0;
-    this.solving = simulate;
-    return true;
-}
-
-/** Called each time the browser is ready to draw. At high resolution it can take many of these to finish each image. */
+/** Called each time the browser is ready to draw */
 Trinity.prototype.runFrame = function()
 {
     if (this.terminated) return false;
-    let again = this.advance(true);
-    if (this.preparing === true && performance.now() - this.compile_started > 800.0)
+    let now = performance.now();
+    if (this.preparing === true && now - this.compile_started > 800.0)
     {
         this.preparing = 'slowly';
         this.notify('Preparing this scene…');
     }
-
-    // Keep responding to the camera during slow timesteps, by drawing the current state again
-    if (this.solving && ++this.job_age > 4 && this.camera_moved && !this.compiling) this.renderer.render(this.solver);
-    this.camera_moved = false;
+    if (this.is_ready())
+    {
+        // If the next step is ready, and it is time to show it, then start to
+        this.advance_film(now);
+        if (this.step && this.pacer.holding && this.is_live() && !this.keep_waiting())
+        {
+            this.advance();
+            this.advance_film(now);
+        }
+        if (this.is_live() && !this.io.busy) this.draw_film(now);
+    }
+    let again = this.advance();
     this.gui.update();
     this.report();
     return again;
+}
+
+/** Should the next state, which is ready, wait until the film gets to the end of the last step? */
+Trinity.prototype.keep_waiting = function()
+{
+    if (!this.is_live() || this.io.busy || this.solver.frame == 0) return false;
+    return this.film_time + 0.5*(this.film_step || 0.0) < this.solver.time;
 }
 
 /** Call once, to start everything going */
@@ -560,7 +626,7 @@ Trinity.prototype.run = function()
     let channel = new MessageChannel();
     let feed = () => {
         this.feeding = false;
-        if (this.advance(false)) feedLater();
+        if (this.advance()) feedLater();
     };
     let feedLater = () => {
         if (this.feeding) return;
@@ -644,7 +710,7 @@ Trinity.prototype.report = function(finished=false)
     let now = performance.now();
     if (!finished && (document.hidden || now - (this.reported || -1.0e9) < 1000.0)) return;
     this.reported = finished ? null : now;
-    Trinity.remember('running', finished ? null : JSON.stringify({ level: this.quality_level, images: this.images_timed || 0, memory: Math.round(GLU.allocatedBytes/1.0e6) }));
+    Trinity.remember('running', finished ? null : JSON.stringify({ level: this.quality_level, images: this.steps_timed || 0, memory: Math.round(GLU.allocatedBytes/1.0e6) }));
 }
 
 Trinity.prototype.apply_quality = function(level)
@@ -657,7 +723,7 @@ Trinity.prototype.apply_quality = function(level)
     this.solver.detail_boost = detail/4;
     this.solver.memory_budget = memory*1.0e9;
     if (!this.automatic_quality) Trinity.remember('resolution', level);
-    this.images_timed = 0;
+    this.steps_timed = 0;
     this.renderer.workload = 1.0;
     this.step_time = 0.0;
 }

@@ -23,6 +23,7 @@ var Solver = function()
     this.output_interval = 0.0;     // when recording, make sure that the timesteps reach every multiple of this time
     this.most_substeps = Infinity;  // during a blast, divide any timestep which would need more substeps than this (see js/blast.js)
     this.haste = 1.0;               // length of the last timestep relative to what it would have been without this
+    this.hold = null;               // if set, a function which returns whether to keep the previous state for a while, when the next is ready (see stepJobs)
     this.initial_state = null;      // if set, start from this rather than from the "initial" program (see restoreJobs)
 
     this.uniforms_user = {};
@@ -48,6 +49,7 @@ Solver.defaults = {
     timestep_growth: 0.0,
     max_timesteps: 100,
     max_time: 0.0,              // when to start again (if not zero)
+    pace: 0.0,                  // number of timesteps to show per second (if not zero, see Trinity.advance_film)
 
     // Optional expansion of the domain, by the factor (1 + time/growth_time)^growth_power. The camera follows this
     growth_time: 0.0,
@@ -350,6 +352,21 @@ Solver.prototype.domainAt = function(time)
 /** The current geometry of the grid */
 Solver.prototype.getDomain = function() { return this.domain; }
 
+/**
+* Choose which moment to draw: up to one timestep before that of the current state. The gas is then drawn part of the way along the path which it took
+* during the step. So the picture can move smoothly, however few steps there are.
+*/
+Solver.prototype.show = function(time)
+{
+    let dt = this.time - this.previous_time;
+    this.behind = (this.traced_last && dt > 0.0) ? Math.min(1.0, Math.max(0.0, (this.time - time)/dt)) : 0.0;
+    this.shown_time = this.time - this.behind*dt;
+    this.shown_domain = (this.behind > 0.0) ? this.domainAt(this.shown_time) : this.domain;
+}
+
+/** The geometry of the grid at that moment */
+Solver.prototype.getShownDomain = function() { return this.shown_domain || this.domain; }
+
 /** Set the resolution of the scene, and (re)allocate everything */
 Solver.prototype.resize = function(Nx, Ny, Nz)
 {
@@ -381,7 +398,7 @@ Solver.prototype.resolutionAt = function(quality)
 /** Approximate GPU memory needed to simulate the flow at the given resolution, in bytes */
 Solver.prototype.memoryNeeded = function(N)
 {
-    let perVoxel = 8*(3 + 2 + 3 + 2 + 1 + 4) + 12 + (this.settings.use_medium ? 48 : 0) // see allocate()
+    let perVoxel = 8*(3 + 2 + 3 + 3 + 1 + 4) + 12 + (this.settings.use_medium ? 48 : 0) // see allocate()
                  + 20*8/7                                                      // multigrid
                  + (this.usesBlast() ? 64 : 0)
                  + 40;                                                         // lighting
@@ -405,6 +422,7 @@ Solver.prototype.allocate = function()
     }
     this.dL0 = S.voxel_size/quality;
     this.domain = this.domainAt(this.time);
+    this.settle();
     if (trinity.getRenderer()) trinity.render_dirty();
 }
 
@@ -431,16 +449,17 @@ Solver.prototype.tryAllocate = function(N, quality)
         this.absorption   = S.use_medium ? volumes(3, 'rgba16f') : [];
         this.scattering   = S.use_medium ? volumes(3, 'rgba16f') : [];
         this.displacement = volumes(2, 'rgba16f');     // backward and forward displacements over a timestep
+        this.motion       = volumes(1, 'rgba16f')[0];  // the backward displacement over the last complete timestep (see show)
         this.vorticity    = volumes(1, 'rgba16f')[0];
         this.aperture     = volumes(1, 'rgba8')[0];
         this.offsets      = [volumes(2, 'rgba16f'), volumes(2, 'rgba16f')]; // (see sim-coordinates.glsl)
         this.activity     = new GLU.Texture3D(N, 'rg16f', {linear: true, mips: true}); // optical depth of each voxel
         this.openness     = new GLU.Texture3D(N.map(n => Math.ceil(n/2)), 'r16f', {linear: true});
-        this.surface      = new GLU.Texture3D(N.map(n => Math.ceil(n/2)), 'rgba16f', {linear: true}); // (see sim-surface.glsl)
+        this.surface      = [0, 1].map(() => new GLU.Texture3D(N.map(n => Math.ceil(n/2)), 'rgba16f', {linear: true})); // (see sim-surface.glsl)
         this.heating      = S.si_units ? volumes(1, 'r16f') : []; // rate of expansion due to this (see sim-correct-scalars.glsl)
         this.multigrid    = new Multigrid(N, openLo, openHi);
         this.textures = [].concat(this.V, [this.advected, this.impulse], this.T, this.absorption, this.scattering,
-                                  this.displacement, ...this.offsets, [this.vorticity, this.aperture, this.activity, this.openness, this.surface], this.heating);
+                                  this.displacement, ...this.offsets, this.surface, [this.motion, this.vorticity, this.aperture, this.activity, this.openness], this.heating);
         return this.textures.concat(...this.multigrid.levels.map(level => [level.P[0], level.P[1], level.R, level.C]));
     });
     if (!ok)
@@ -541,7 +560,15 @@ Solver.prototype.restart = function()
     this.time = 0.0;
     this.budget_request = null;
     if (this.blast) this.blast.requested = false;
-    if (this.N) this.domain = this.domainAt(0.0);
+    if (this.N) { this.domain = this.domainAt(0.0); this.settle(); }
+}
+
+/** Show the current state, since there is no step leading up to it */
+Solver.prototype.settle = function()
+{
+    this.traced_last = false;
+    this.previous_time = this.time;
+    this.show(this.time);
 }
 
 /** Run one of the kernels (this, like most of what follows, is a generator: see GLU.Pacer) */
@@ -564,7 +591,15 @@ Solver.prototype.updateActivity = function*(index)
     yield* this.run('activity', [this.activity], Object.assign(trinity.getRenderer().mediumUniforms(), this.scalarUniforms(index)));
     if (this.usesOpenness() || this.usesBillows()) this.activity.generateMips();
     if (this.usesOpenness()) yield* this.run('openness', [this.openness], { activity_sampler: this.activity, uOpennessN: this.openness.size });
-    if (this.usesBillows())  yield* this.run('surface', [this.surface], { activity_sampler: this.activity, uSurfaceN: this.surface.size });
+    if (this.usesBillows())  yield* this.run('surface', [this.surface[1]], { activity_sampler: this.activity, uSurfaceN: this.surface[1].size });
+    this.new_surface = true;
+}
+
+/** Start to use the surface which this found, along with the rest of the new state */
+Solver.prototype.commitSurface = function()
+{
+    if (this.new_surface) this.surface.reverse();
+    this.new_surface = false;
 }
 
 /** Is detail added to the surface of the smoke when drawing it? */
@@ -583,7 +618,7 @@ Solver.prototype.billowUniforms = function()
     let weight = x => Math.min(1.0, 3.0*Math.abs(Math.sin(Math.PI*x)));
     let phase = this.pattern_phase;
     let grown = (S.blast_duration > 0.0) ? Math.min(1.0, this.time/(1.5*S.blast_duration)) : 1.0; // (a new fireball is smooth)
-    return { billows_sampler: this.billow_pattern, surface_sampler: this.surface, offsets0_sampler: this.offsets[0][0], offsets1_sampler: this.offsets[0][1],
+    return { billows_sampler: this.billow_pattern, surface_sampler: this.surface[0], offsets0_sampler: this.offsets[0][0], offsets1_sampler: this.offsets[0][1],
              uBillowWeights: [weight(phase), weight(phase + 0.5)], uBillowShift0: Solver.patternShift(Math.floor(phase)), uBillowShift1: Solver.patternShift(0.5 + Math.floor(phase + 0.5)),
              uBillowSize: S.billow_size, uBillowDepth: S.billows*grown, uBillowContrast: S.billow_contrast*grown };
 }
@@ -671,6 +706,7 @@ Solver.prototype.initialize = function*()
     yield* this.run('initial-scalars', this.scalars(0), {});
     if (this.structure) yield* this.structure.initialize(this);
     yield* this.updateActivity(0);
+    this.commitSurface();
     yield* this.project(this.V[1], this.V[0], 0, 4, 0.0, 0.0);
     this.blasting = !!this.blast;
     if (this.blasting)
@@ -693,7 +729,9 @@ Solver.prototype.prepareJobs = function*()
     yield* this.run('initial-velocity', [this.V[0]], {});
     yield* this.run('initial-scalars', this.scalars(0), {});
     yield* this.updateActivity(0);
+    this.commitSurface();
     if (this.structure) yield* this.structure.initialize(this);
+    this.settle();
 }
 
 /**
@@ -835,7 +873,9 @@ Solver.prototype.restoreJobs = function*(state)
         if (this.settings.use_medium && state.scattering) yield* fill(this.scattering[0], vector(state.scattering), state.covers);
     }
     yield* this.updateActivity(0);
+    this.commitSurface();
     yield* this.project(this.V[1], this.V[0], 0, 6, 0.0, 0.0);
+    this.settle();
 }
 
 /** Ask how much heat there is in the gas (see shaders/sim-budget.glsl) */
@@ -997,7 +1037,10 @@ Solver.prototype.stepJobs = function*()
     if (!this.compiled_successfully || !this.textures)
         return;
     if (this.isOver())
+    {
+        while (this.hold && !GLU.blocking && this.hold()) yield GLU.HOLD;
         this.restart();
+    }
     if (this.frame == 0)
         yield* this.initialize();
 
@@ -1022,6 +1065,13 @@ Solver.prototype.stepJobs = function*()
     let updated = yield* (this.blasting ? this.stepBlast(time, dt, domain) : this.stepFlow(time, dt, domain));
     if (this.structure) yield* this.structure.step(this, time, dt, this.V[0], this.T[updated]);
 
+    // The last step might still be on its way to the screen
+    if (this.hold && !GLU.blocking)
+    {
+        this.ready_at = performance.now();
+        while (this.hold()) yield GLU.HOLD;
+    }
+
     // Commit the new state
     for (const field of [this.T, this.absorption, this.scattering])
         if (field.length) [field[0], field[updated]] = [field[updated], field[0]];
@@ -1032,9 +1082,14 @@ Solver.prototype.stepJobs = function*()
         this.pattern_phase = this.pattern_phase_next;
         this.pattern_phase_next = null;
     }
+    if (this.traced) [this.motion, this.displacement[0]] = [this.displacement[0], this.motion];
+    this.traced_last = this.traced;
+    this.commitSurface();
     this.domain = domain;
+    this.previous_time = time;
     this.time = time + dt;
     this.frame++;
+    this.show(this.time);
 }
 
 /** Advance the simulation by one timestep with the main (low speed) solver. Returns the index of the updated scalar fields. */
