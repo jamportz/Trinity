@@ -1024,7 +1024,7 @@ Solver.prototype.requestBricks = function*()
 {
     let bricks = this.bricks;
     yield* this.kernels['importance'].request(bricks.importance, Object.assign({}, this.uniforms_grid, {
-        uScale: bricks.scale, uBricks: bricks.size, uColumns: bricks.columns, uThreshold: 4.0e-3, uMargin: this.usesBillows() ? 2 : 1, activity_sampler: this.activity }));
+        uScale: bricks.scale, uBricks: bricks.size, uColumns: bricks.columns, uThreshold: 1.0e-2, uMargin: this.usesBillows() ? 2 : 1, activity_sampler: this.activity }));
 }
 
 /** Advect the scalars on the sparse fine grid, and use the result to improve the coarse version.

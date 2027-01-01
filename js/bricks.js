@@ -211,7 +211,7 @@ BrickGrid.prototype.update = function()
     this.assign(codes);
 }
 
-BrickGrid.HIDDEN = 7.0; // bricks covered by this optical depth are not stored
+BrickGrid.HIDDEN = 5.0; // bricks covered by this optical depth are not stored
 
 /** Choose which bricks to store, given the importance of each: 0 to drop it, 1 to keep it only if already stored, or anything from 2 to
 *   255 to store it. This updates tables[1], while tables[0] still describes the previous state. */

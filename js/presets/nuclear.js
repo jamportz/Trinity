@@ -60,7 +60,7 @@ void init()
 {
     scale = pow(yield_kt/21.0, 1.0/3.0);
     fireball_radius = 57.0*pow(yield_kt, 0.4);
-    start_radius = scale*clamp(0.17*burst_height/scale, 59.0, 130.0); // (later for explosions high up, which need more space)
+    start_radius = scale*clamp(0.17*burst_height/scale, 120.0, 130.0); // (later for explosions high up, which need more space)
     start_time = 3.26e-3*scale*pow(start_radius/(59.0*scale), 2.5);
 }
 
@@ -153,7 +153,7 @@ void initial_blast(in vec3 wsP, in vec3 L, in float dL,
     float speed = 0.4*start_radius/start_time;  // of the shock
     pressure = mix(pressure, 0.833*density*speed*speed*(0.37 + 0.63*pow(s, 9.0)), inside);
     v = inside*dir*speed*(0.714*s + 0.119*pow(s, 9.17));
-    density *= mix(1.0, max(0.7, 6.0*pow(s, 15.0)), inside); // (real air gets less hot, as its molecules break up, so the center is not so empty)
+    density *= mix(1.0, max(0.35, 6.0*pow(s, 15.0)), inside); // (real air gets less hot, as its molecules break up, so the center is not so empty)
     T.g = inside;
 }
 `;
@@ -297,6 +297,10 @@ void mediumFromFields(in vec3 wsP, in float time, in vec3 L, in float dL, in vec
     vec3 smoke = fireballExtinction(T);
     float dust = dustExtinction(T);
 
+    // (the dust spreads out of sight, but the simulation ends before that)
+    vec3 X = abs(fromGroundZero(wsP, L));
+    dust *= smoothstep(0.495*L.x, 0.40*L.x, max(X.x, X.z));
+
     // Water condenses where the air is cooled below its dew point, by rising
     float celsius = clamp(airTemperature(wsP.y) + T.r - 273.15, -80.0, 200.0);
     float ground = uAirTemperature - 273.15;
@@ -347,7 +351,7 @@ function fit(name, { N, size, smallest, growing, blast, spreading, timestep, dur
     let extent = Math.pow(scale, (scale > 1.0) ? 1.0 - (closeness || 0.0) : 1.0);
     let slower = Math.pow(yield_kt/21.0, 0.2);          // (the size of the fireball increases with the yield to the power of 0.4)
     let height = burst_height/scale;
-    let start = Math.min(130.0, Math.max(59.0, 0.17*height)); // (as in the "common" program)
+    let start = Math.min(130.0, Math.max(120.0, 0.17*height)); // (as in the "common" program)
     let tall = size*N[1]/N[0];
     let larger = Math.max(1.0, (height + 420.0)*scale/(tall*extent));
     let first = Math.min(1.0, Math.max(smallest/larger, (height + 2.3*start)*scale/(tall*larger*extent)));
@@ -359,7 +363,7 @@ function fit(name, { N, size, smallest, growing, blast, spreading, timestep, dur
         solver: {
             Nx: N[0], Ny: N[1], Nz: N[2], voxel_size: round(size*extent/N[0]), explosion: name,
             // (each step is shown for 1/12 s, see Trinity.advance_film, so this starts off in slow motion)
-            timestep: round(timestep*slower), timestep_start: round(0.0006*scale), timestep_growth: 0.07,
+            timestep: round(timestep*slower), timestep_start: round(0.0014*scale), timestep_growth: 0.07,
             growth_time: round(spreading*larger*extent/slower), growth_power: 1.0, early_scale: round(first), early_time: round(growing*larger*larger*extent),
             blast_duration: round(blast*extent + Math.max(0.0, height - 200.0)/350.0*scale), max_time: duration ? round(duration*slower) : 0.0
         },
@@ -423,7 +427,7 @@ add('Trinity', 'Trinity',
         group: 'Nuclear',
         description: 'The first nuclear test: 21 kilotons, on a 30 m tower in the New Mexico desert, 16 July 1945. Or try one of the others in the same place.',
         solver: Object.assign({}, physics, { max_timesteps: 100000, air_pressure: 8.5e4, air_temperature: 295.0 }),
-        renderer: Object.assign({}, appearance, { sunLatitude: 24.0, sunLongitude: 205.0, mountains: true, groundColor: [0.40, 0.31, 0.22] }),
+        renderer: Object.assign({}, appearance, { sunLatitude: 28.0, sunLongitude: 155.0, mountains: true, groundColor: [0.40, 0.31, 0.22] }),
         parameters: {},
         programs: { common, initial, inject, influence, collide, render }
     });
