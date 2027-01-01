@@ -256,7 +256,7 @@ GUI.resolutions = [
     { name: 'Insane',    quality: 2.4,  detail: 8, memory: 20.0, pixels: 2.0, shadows: 5 }
 ];
 
-GUI.SLOWEST = 0.35; // the longest time that each step should take, in seconds, before the resolution is lowered
+GUI.SLOWEST = 0.3; // the longest time that each step should take, in seconds, before the resolution is lowered
 
 GUI.prototype.buildSettings = function()
 {

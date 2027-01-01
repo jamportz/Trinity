@@ -371,6 +371,7 @@ Trinity.prototype.finish_compiling = function()
     this.compiling = false;
     this.solver.finishShaders();
     if (this.solver.compiled_successfully) this.renderer.finishShaders();
+    this.rehearsal_due = this.solver.settings.start_paused;
     this.show_errors();
     console.log(`[Trinity] compiled in ${((performance.now() - this.compile_started)/1000).toFixed(1)} s`);
 }
@@ -422,6 +423,7 @@ Trinity.prototype.show_errors = function()
 
 Trinity.prototype.pauseSimToggle = function()
 {
+    this.stop_rehearsing();
     this.solver.pauseToggle();
     this.update_resolution_scale();
 }
@@ -511,7 +513,31 @@ Trinity.prototype.pictureJobs = function*()
         this.unprepared = false;
         this.render_dirty();
     }
+    else if (this.rehearsal_due && this.solver.frame == 0 && this.renderer.spp >= 12)
+    {
+        // Graphics drivers only finish compiling the programs when they are first used, which would keep the user waiting after starting the simulation.
+        // So go through the first timestep while there is nothing else to do, then put everything back
+        this.rehearsing = true;
+        yield* this.solver.stepJobs();
+        yield* this.renderer.lightJobs(this.solver);
+        this.solver.restart();
+        yield* this.solver.prepareJobs();
+        this.rehearsing = false;
+        this.rehearsal_due = false;
+        this.renderer.fields_dirty = true;
+        return;
+    }
     yield* this.renderer.renderJobs(this.solver);
+}
+
+/** The user has done something, so leave this until later */
+Trinity.prototype.stop_rehearsing = function()
+{
+    if (!this.rehearsing) return;
+    this.rehearsing = false;
+    this.picture = null;
+    this.solver.restart();
+    this.unprepared = true;
 }
 
 /** Keep track of how long it takes to work out each timestep. If that is far too long, use a lower resolution, unless the user chose this one */
@@ -530,6 +556,7 @@ Trinity.prototype.measure_speed = function(milliseconds)
 /** Abandon any work in progress, before changing something it depends on */
 Trinity.prototype.cancel_job = function()
 {
+    this.stop_rehearsing();
     this.step = null;
     this.picture = null;
     this.solving = false;
@@ -655,12 +682,14 @@ Trinity.prototype.run = function()
 /** Call when anything which affects the appearance of the volume has changed */
 Trinity.prototype.render_dirty = function()
 {
+    this.stop_rehearsing();
     this.renderer.reset();
 }
 
 /** Call when only the camera has changed */
 Trinity.prototype.camera_dirty = function()
 {
+    this.stop_rehearsing();
     this.camera_moved = true;
     if (this.renderer) this.renderer.resetImage();
 }
@@ -722,7 +751,7 @@ Trinity.prototype.report = function(finished=false)
 Trinity.prototype.apply_quality = function(level)
 {
     let { quality, detail, memory, shadows } = GUI.resolutions[level];
-    if (GLU.handheld) memory *= 0.5;
+    if (GLU.handheld) memory *= 0.65;
     this.quality_level = level;
     this.fast_shadows = shadows;
     this.solver.quality = quality;
