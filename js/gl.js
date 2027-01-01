@@ -1017,7 +1017,7 @@ ${store}    }
         while (this.queries.length && gl.getQueryParameter(this.queries[0].query, gl.QUERY_RESULT_AVAILABLE))
         {
             let {query, batch} = this.queries.shift();
-            if (!batch.fresh && !gl.getParameter(this.timer.GPU_DISJOINT_EXT)) this.learn(batch.parts, batch.estimate, gl.getQueryParameter(query, gl.QUERY_RESULT)/1.0e6);
+            if (!batch.fresh) this.learn(batch.parts, batch.estimate, gl.getQueryParameter(query, gl.QUERY_RESULT)/1.0e6);
             gl.deleteQuery(query);
         }
     }

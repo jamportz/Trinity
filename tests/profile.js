@@ -46,6 +46,31 @@ Profile.rate = async function(seconds=3.0)
            `${((trinity.solver.shown_time - shown)/elapsed).toFixed(3)} x real speed. ${Profile.state()}`;
 }
 
+/** What keeps the page waiting? Watches it for some seconds, and lists the calls to WebGL, and some parts of the program, which took the longest */
+Profile.stalls = async function(seconds=3.0)
+{
+    let table = {}, undo = [];
+    let watch = (object, name, label) => {
+        let original = object[name], own = Object.prototype.hasOwnProperty.call(object, name);
+        object[name] = function(...args)
+        {
+            let start = performance.now();
+            let result = original.apply(this, args);
+            let time = performance.now() - start;
+            let entry = table[label] = table[label] || [0, 0.0, 0.0];
+            entry[0]++; entry[1] += time; entry[2] = Math.max(entry[2], time);
+            return result;
+        };
+        undo.push(() => { if (own) object[name] = original; else delete object[name]; });
+    };
+    for (let name in gl) if (typeof gl[name] == 'function') watch(gl, name, name);
+    for (const [type, name] of [[BrickGrid, 'update'], [BrickGrid, 'assign'], [BrickGrid, 'commit'], [Trinity, 'runFrame'], [Trinity, 'advance'], [Trinity, 'draw_film'], [GUI, 'update']])
+        watch(type.prototype, name, (type.name || 'Trinity') + '.' + name);
+    let rate = await Profile.rate(seconds);
+    undo.forEach(f => f());
+    return Object.entries(table).sort((a, b) => b[1][1] - a[1][1]).slice(0, 14).map(([name, [count, total, worst]]) => `${name}: ${count} calls, ${total.toFixed(0)} ms, longest ${worst.toFixed(0)}`).join(' | ') + ' || ' + rate;
+}
+
 /** Time taken by each program on the GPU and its number of draw calls, per timestep (needs timer queries, which Chrome has) */
 Profile.passes = async function(steps=2, images=2)
 {
