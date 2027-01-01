@@ -33,7 +33,7 @@ uniform float yield_kt;       // {"name":"yield_kt", "hidden":true, "default":21
 uniform float burst_height;   // {"name":"burst_height", "hidden":true, "default":30.0}
 uniform float crater_radius;  // {"name":"crater_radius", "hidden":true, "default":0.0}
 uniform float crater_depth;   // {"name":"crater_depth", "hidden":true, "default":0.0}
-uniform float roughness;      // {"name":"roughness", "label":"Unevenness", "min":0.0, "max":0.5, "step":0.01, "default":0.1}
+uniform float roughness;      // {"name":"roughness", "label":"Unevenness", "min":0.0, "max":0.5, "step":0.01, "default":0.08}
 uniform float cooling;        // {"name":"cooling", "label":"Heat lost by radiation", "min":0.0, "max":4.0, "step":0.01, "default":1.0}
 
 // Ground and air
@@ -154,7 +154,7 @@ void initial_blast(in vec3 wsP, in vec3 L, in float dL,
     pressure = mix(pressure, 0.833*density*speed*speed*(0.37 + 0.63*pow(s, 9.0)), inside);
     v = inside*dir*speed*(0.714*s + 0.119*pow(s, 9.17));
     density *= mix(1.0, max(0.35, 6.0*pow(s, 15.0)), inside); // (real air gets less hot, as its molecules break up, so the center is not so empty)
-    T.g = inside;
+    T.g = smoothstep(0.97, 0.85, s)*inside; // (the vaporized bomb, and everything near it. Around that is a shell of clear air)
 }
 `;
 
@@ -422,12 +422,12 @@ const physics = {
 };
 
 add('Trinity', 'Trinity',
-    { N: [160, 128, 160], size: 640.0, smallest: 0.4, growing: 0.06, blast: 0.65, spreading: 10.0, timestep: 0.125, duration: 45.0, camera: { pos: [0.0, 45.0, 660.0], tar: [0.0, 165.0, 0.0] } },
+    { N: [160, 144, 160], size: 740.0, smallest: 0.4, growing: 0.06, blast: 0.65, spreading: 8.0, timestep: 0.125, duration: 45.0, camera: { pos: [0.0, 52.0, 860.0], tar: [0.0, 225.0, 0.0] } },
     {
         group: 'Nuclear',
         description: 'The first nuclear test: 21 kilotons, on a 30 m tower in the New Mexico desert, 16 July 1945. Or try one of the others in the same place.',
         solver: Object.assign({}, physics, { max_timesteps: 100000, air_pressure: 8.5e4, air_temperature: 295.0 }),
-        renderer: Object.assign({}, appearance, { sunLatitude: 28.0, sunLongitude: 155.0, mountains: true, groundColor: [0.40, 0.31, 0.22] }),
+        renderer: Object.assign({}, appearance, { sunLatitude: 28.0, sunLongitude: 155.0, turbidity: 3.0, contrast: 1.35, mountains: true, groundColor: [0.40, 0.31, 0.22] }),
         parameters: {},
         programs: { common, initial, inject, influence, collide, render }
     });
