@@ -21,14 +21,16 @@ uniform float uBillowDepth;           // depth of the creases relative to that
 uniform float uBillowContrast;        // how much the parts which stick out have cooled, as a fraction of their temperature
 
 // Given a point in texture coordinates, returns how far to shift it to find which smoke to put there. Also returns how
-// deep this is within a crease, from zero to about one, and whether there is a surface nearby.
-vec3 billows(in vec3 uvw, out float deep, out float near)
+// deep this is within a crease, from zero to about one, whether there is a surface nearby, and which way is out of it.
+vec3 billows(in vec3 uvw, out float deep, out float near, out vec3 outwards)
 {
     deep = 0.0;
     near = 0.0;
+    outwards = vec3(0.0);
     vec4 surface = textureLod(surface_sampler, uvw, 0.0);
     if (surface.w*uBillowDepth < 0.01) return vec3(0.0);
     near = surface.w;
+    outwards = surface.xyz;
 
     // Look up the pattern closer to the surface. (If this used all of the height, each billow would have vertical sides. Without it, some would float in the air)
     vec3 x = uvw*vec3(uN);

@@ -89,7 +89,7 @@ void kernel(in ivec3 X, out vec4 look_out)
 
     vec3 extinction, scattering, emission;
     if (hidden) evaluateFields(uvw, fineFields(uvw), extinction, scattering, emission);
-    else evaluateMedium(uvw, extinction, scattering, emission);
+    else evaluateMedium(uvw, extinction, scattering, emission, 0.35/float(uScale));
     if (dot(extinction + emission, vec3(1.0)) <= 0.0) return;
 
     vec3 source = emission;

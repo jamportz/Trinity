@@ -58,25 +58,43 @@ vec4 fineFields(in vec3 uvw)
 
 float crevice = 0.0;  // how deep the last point to be evaluated is within a crease of the surface, from zero to about one
 
-// The same as evaluateCoarse, but at the highest resolution available
-void evaluateMedium(in vec3 uvw, out vec3 extinction, out vec3 scattering, out vec3 emission)
+// The same as evaluateCoarse, but at the highest resolution available. Edges of the smoke can be sharper than that, which would look like stairs in a
+// table with one value for each voxel. So if the last argument is more than zero, this returns the average of what is on either side of the point at
+// that distance (in voxels of the coarse grid), in the direction out of the surface
+void evaluateMedium(in vec3 uvw, out vec3 extinction, out vec3 scattering, out vec3 emission, in float spread)
 {
 #ifdef HAS_BILLOWS
     float near;
-    vec3 shift = billows(uvw, crevice, near);
-    vec4 stored = fineFields(uvw + shift);
-    if (near > 0.0)
+    vec3 outwards;
+    vec3 shift = billows(uvw, crevice, near, outwards);
+    bool twice = (near > 0.0 && spread > 0.0);
+    extinction = vec3(0.0);
+    scattering = vec3(0.0);
+    emission = vec3(0.0);
+    float here = (near > 0.0) ? fineFields(uvw).x : 0.0;
+    for (int n=ZERO; n<(twice ? 2 : 1); ++n)
     {
-        // What is cut is the smoke, and not its temperature. So creases which get through the cool crust of a fireball let the fire show.
-        // They are also sheltered, while whatever sticks out cools faster
-        stored.x = fineFields(uvw).x;
-    #ifdef SI_UNITS
-        float cooler = mix(1.0 - uBillowContrast*near, 1.0, smoothstep(0.15, 0.6, crevice));
-        stored.x = max(min(stored.x, 0.0), 1.0 - (1.0 - stored.x)/cooler);
-    #endif
+        vec4 stored = fineFields(uvw + shift + (twice ? (n == 0) ? spread : -spread : 0.0)*outwards/vec3(uN));
+        if (near > 0.0)
+        {
+            // What is cut is the smoke, and not its temperature. So creases which get through the cool crust of a fireball let the fire show.
+            // They are also sheltered, while whatever sticks out cools faster
+            stored.x = here;
+        #ifdef SI_UNITS
+            float cooler = mix(1.0 - uBillowContrast*near, 1.0, smoothstep(0.15, 0.6, crevice));
+            stored.x = max(min(stored.x, 0.0), 1.0 - (1.0 - stored.x)/cooler);
+        #endif
+        }
+        vec3 a, b, c;
+        evaluateFields(uvw, stored, a, b, c);
+        extinction += a;
+        scattering += b;
+        emission += c;
     }
-    evaluateFields(uvw, stored, extinction, scattering, emission);
+    if (twice) { extinction *= 0.5; scattering *= 0.5; emission *= 0.5; }
 #else
     evaluateFields(uvw, fineFields(uvw), extinction, scattering, emission);
 #endif
 }
+
+void evaluateMedium(in vec3 uvw, out vec3 extinction, out vec3 scattering, out vec3 emission) { evaluateMedium(uvw, extinction, scattering, emission, 0.0); }
