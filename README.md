@@ -77,10 +77,10 @@ Some of the results can also be compared with measurements. These are for a flow
 
 | | Simulated | Measured |
 | --- | --- | --- |
-| Radius of the Trinity shock after 15, 25 and 62 ms | 107, 135 and 199 m | 106.5, 130 and 185 m, from photographs ([Taylor 1950](https://doi.org/10.1098/rspa.1950.0050)) |
+| Radius of the Trinity shock along the ground after 25, 34 and 62 ms | 135, 154 and 199 m | 130, 145 and 185 m, from photographs ([Taylor 1950](https://doi.org/10.1098/rspa.1950.0050)) |
 | Peak pressure 415 m from 1 kiloton in open air | 27 kPa | 29 kPa (Glasstone and Dolan) |
 | Peak pressure on the ground, 120 m from a point 150 m below 1 kiloton | 330 kPa | 345 kPa (the same) |
-| Rise of the glowing Trinity cloud, from 3 to 15 s | 47 m/s | 35 m/s (Taylor) |
+| Rise of the glowing Trinity cloud, from 3 to 15 s | 42 m/s | 35 m/s (Taylor) |
 
 Air is treated as an ideal gas throughout, which is part of why the shock gets ahead: in reality some of the energy goes into tearing molecules apart. The details of the fireball (how opaque it is, and how fast it cools) are only rough, and adjusted to look like the films.
 
