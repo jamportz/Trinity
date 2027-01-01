@@ -96,7 +96,7 @@ const arguments_ = {
 };
 
 const physics = {
-    max_timesteps: 100000, detail: 4, turbulence: 0.15, billows: 2.2, billow_contrast: 0.2, heat_smoothing: 0.05, vorticity_scale: 0.05, pressure_cycles: 2, si_units: true,
+    max_timesteps: 100000, detail: 4, billows: 2.2, billow_contrast: 0.2, heat_smoothing: 0.05, vorticity_scale: 0.05, pressure_cycles: 2, si_units: true,
     air_pressure: 1.013e5, air_temperature: 290.0, solid_floor: true, use_medium: false, ambient_inflow: true
 };
 
@@ -287,7 +287,7 @@ ${phase}`
         group: 'Nature',
         description: 'A summer afternoon, speeded up 150 times. Warm, damp air rises, and the heat released as its water condenses drives it up to the edge of the stratosphere, where it spreads out into an anvil.',
         solver: Object.assign({}, physics, grid, {
-            timestep: 4.0, max_time: 3600.0, air_temperature: 302.0, lapse_rate: 0.0066, billows: 1.6, billow_contrast: 0.0, heat_smoothing: 0.0, turbulence: 0.2,
+            timestep: 4.0, max_time: 3600.0, air_temperature: 302.0, lapse_rate: 0.0066, billows: 1.6, billow_contrast: 0.0, heat_smoothing: 0.0,
             channels: ['temperature', null, null, 'water']
         }),
         renderer: Object.assign({}, appearance, { sunLatitude: 15.0, sunLongitude: 180.0, turbidity: 2.0, clouds: 0.25, exposure: 1.6, contrast: 1.45, anisotropy: 0.4, groundColor: [0.17, 0.19, 0.09] }),
@@ -454,7 +454,7 @@ ${phase}`
         group: 'Nature',
         description: 'A wall of dust a kilometer high rolls in from the desert and swallows Dubai. These happen when the cold air from a thunderstorm spreads out along the ground.',
         solver: Object.assign({}, physics, grid, {
-            timestep: 1.0, max_time: 420.0, air_temperature: 312.0, turbulence: 0.25, billow_size: 6.0, start_paused: true,
+            timestep: 1.0, max_time: 420.0, air_temperature: 312.0, billow_size: 6.0, start_paused: true,
             structure: { city: 'dubai', width: 6000, voxel: 5.0 },
             channels: ['temperature', null, null, 'dust']
         }),

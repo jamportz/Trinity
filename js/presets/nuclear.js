@@ -416,7 +416,7 @@ const appearance = {
 };
 
 const physics = {
-    detail: 4, turbulence: 0.0, billows: 2.2, billow_contrast: 0.35, heat_smoothing: 0.1, vorticity_scale: 0.05, pressure_cycles: 2, si_units: true,
+    detail: 4, billows: 2.2, billow_contrast: 0.35, heat_smoothing: 0.1, vorticity_scale: 0.05, pressure_cycles: 2, si_units: true,
     solid_floor: true, use_medium: false, ambient_inflow: true,
     channels: ['temperature', 'smoke', 'dust', 'water']
 };

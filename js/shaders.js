@@ -3769,8 +3769,10 @@ uniform usampler3D table_sampler;
 uniform sampler3D pool1_sampler;
 uniform usampler3D table1_sampler;
 uniform sampler3D T2_sampler;   // updated coarse field
+#ifdef HAS_BLAST
 uniform bool uBlast;            // is the coarse temperature that of compressible gas, calculated separately?
 uniform sampler3D V0_sampler;   // velocity at the start of the step
+#endif
 uniform float uHeatSmoothing;   // fraction of any detail in the temperature to remove
 #else
 const int uScale = 1;
@@ -3904,7 +3906,7 @@ void kernel(in ivec3 X, out vec4 T_out)
 #ifdef SI_UNITS
     T.x -= uExcessHeat*max(0.0, T.x*(1.0 - T.x));
 #endif
-#if defined(BRICKS) && defined(SI_UNITS)
+#if defined(BRICKS) && defined(HAS_BLAST)
     // During a blast, gas cools as it expands, and heats up when it is compressed (see blast-fields.glsl)
     float squeezed = 1.0;
     if (uBlast)
@@ -3956,7 +3958,7 @@ void kernel(in ivec3 X, out vec4 T_out)
     }
 
 #ifdef BRICKS
-    #ifdef SI_UNITS
+    #ifdef HAS_BLAST
     if (uBlast)
     {
         // At the scale of the coarse grid, follow the solution for the blast. Anything smaller is worked out here. But that leaves out the heating of the air

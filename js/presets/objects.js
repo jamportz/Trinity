@@ -260,7 +260,7 @@ ${render}`
 }
 
 const solver = {
-    max_timesteps: 100000, detail: 4, turbulence: 0.2, billows: 1.8, billow_contrast: 0.2, heat_smoothing: 0.05, vorticity_scale: 0.1, pressure_cycles: 2, si_units: true,
+    max_timesteps: 100000, detail: 4, billows: 1.8, billow_contrast: 0.2, heat_smoothing: 0.05, vorticity_scale: 0.1, pressure_cycles: 2, si_units: true,
     air_pressure: 1.013e5, air_temperature: 290.0, solid_floor: true, use_medium: false, ambient_inflow: true, start_paused: true,
     channels: ['temperature', 'smoke', 'fuel', 'dust']
 };
@@ -1013,7 +1013,7 @@ void groundRemap(in vec3 X, in float time, inout vec3 albedo)
         group: 'Nature',
         description: 'It goes straight through a row of wooden houses, and throws what is left of them into the air.',
         solver: Object.assign({}, solver, grid, {
-            timestep: 1.0/36.0, pace: 24.0, max_time: 16.0, piece_size: 1.5, wind_load: 4.0, vorticity_scale: 0.15, turbulence: 0.3, billow_contrast: 0.0,
+            timestep: 1.0/36.0, pace: 24.0, max_time: 16.0, piece_size: 1.5, wind_load: 4.0, vorticity_scale: 0.15, billow_contrast: 0.0,
             structure: { model: 'Houses', size: [105.6, 38.4, 67.2], voxel: 0.3 }
         }),
         renderer: Object.assign({}, renderer, { sunLatitude: 14.0, sunLongitude: 125.0, turbidity: 14.0, clouds: 1.0, exposure: 0.7, highlights: 0.5, saturation: 1.15, contrast: 1.3, groundColor: [0.13, 0.17, 0.06] }),

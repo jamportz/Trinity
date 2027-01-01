@@ -217,6 +217,7 @@ uniform int ZERO; // (this is never set. Starting a loop from it stops compilers
             }
             this.uniforms[uname] = u;
         }
+        if (units > 16) console.warn(`[Trinity] the ${this.name} program reads from ${units} textures, which is more than many graphics cards allow`);
         return true;
     }
 
