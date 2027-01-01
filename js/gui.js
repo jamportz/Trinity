@@ -310,7 +310,7 @@ GUI.prototype.buildSettings = function()
     appearance.body.append(...this.lookControls.map(c => c.row));
 
     let scroll = this.fillPanel(this.adjustPanel, 'Settings', [this.sceneSection.element, detail.element, simulation.element, appearance.element]);
-    if (!GUI.small())
+    if (!GUI.small() && !GLU.handheld)
         scroll.append(GUI.element('div', { className: 'section' }, GUI.element('p', { className: 'note',
             textContent: 'Keys: space to pause, escape to restart, F to reset the view, H to hide everything, P to save a picture.' })));
 }

@@ -36,7 +36,7 @@ var Trinity = function(editor)
     this.preset_selection = 'None';
     this.io = new VolumeIO();
     this.recorder = new Recorder();
-    this.gui = new GUI(!GUI.small());
+    this.gui = new GUI(window.innerWidth >= 1200 && !GLU.handheld); // (otherwise the settings would hide too much of the picture)
 
     // Recompile (only) once the user pauses typing
     this.loading = false;

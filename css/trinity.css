@@ -316,6 +316,13 @@ select option { background: var(--glass-deep); color: var(--etched); }
     .coding #transport span { display: none; }
 }
 
+/* Make room for the settings, if there is only just enough for both */
+
+@media (min-width: 800px) and (max-width: 1250px) {
+    body:not(.coding):has(#adjust:not([hidden])) #transport { left: calc(50% - 163px); }
+    body:has(#adjust:not([hidden])) #caption { bottom: calc(var(--margin) + 56px); }
+}
+
 @media (prefers-reduced-motion: reduce) {
     * { transition: none !important; }
 }

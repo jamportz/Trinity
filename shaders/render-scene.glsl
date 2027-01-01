@@ -177,7 +177,8 @@ vec3 starlight(in vec3 dir)
     vec3 q = dir/largest;
     vec2 uv = (face == 0) ? q.yz : (face == 1) ? q.zx : q.xy;
     float side = (face == 0) ? q.x : (face == 1) ? q.y : q.z;
-    float spread = 1.5*uTanHalfFov/uResolution.y; // (about a pixel)
+    float spread = 1.5*uTanHalfFov/uResolution.y; // (about a pixel, so they are fainter if those are large)
+    float brightness = uStars*min(1.0, pow(7.0e-4/spread, 1.5));
     vec3 L = vec3(0.0);
     for (int n=ZERO; n<4; ++n)
     {
@@ -190,7 +191,7 @@ vec3 starlight(in vec3 dir)
         vec3 color = mix(vec3(1.0, 0.70, 0.46), vec3(0.62, 0.78, 1.0), hash2(id + 5.1));
         L += color*(0.05 + 3.0*pow(hash2(id + 13.7), 9.0))*exp2(-1.3*float(n))*exp(-r*r);
     }
-    return uStars*L;
+    return brightness*L;
 }
 #endif
 
