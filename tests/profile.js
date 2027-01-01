@@ -338,3 +338,18 @@ Profile.filmed = async function(seconds=40.0)
     while (!Profile.result && performance.now() - start < 1000.0*seconds) await new Promise(resolve => setTimeout(resolve, 100));
     return Profile.result || 'still going: ' + Profile.state();
 }
+
+/** Run a scene up to some moment, then pause and draw that as well as possible. Then call Profile.filmed, as above */
+Profile.still = function(time, seconds=3.0)
+{
+    Profile.background();
+    trinity.gui.toggleHide();
+    Profile.result = null;
+    (async () => {
+        let ready = await Profile.start(60);
+        await Profile.until(time, 120);
+        if (!trinity.solver.paused) trinity.pauseSimToggle();
+        await new Promise(resolve => setTimeout(resolve, 1000.0*seconds));
+        Profile.result = ready + ' ' + Profile.state();
+    })();
+}
