@@ -569,14 +569,12 @@ uniform int ZERO; // (this is never set. Starting a loop from it stops compilers
     * @param {string} name     - identifies the kernel in error reports
     * @param {string} source   - GLSL
     * @param {object} [options] - {fields: number of 3D textures written, slab: max number of layers per draw call,
-    *                              preamble: statement to run once per fragment, precise: number of channels of the textures, if they have 32 bits,
-    *                              cost: roughly how much longer each voxel takes than in most kernels}
+    *                              preamble: statement to run once per fragment, precise: number of channels of the textures, if they have 32 bits}
     */
     this.Kernel = function(name, source, options={})
     {
         let fields = options.fields || 1;
         this.fields = fields;
-        this.cost = options.cost || 1;
         let bytes = options.precise ? 4*options.precise : 8;
         this.slab = Math.max(1, Math.min(Math.floor(GLU.maxTargets/fields), Math.floor(GLU.maxTargetBytes/(fields*bytes)), options.slab || 8));
 
@@ -644,17 +642,17 @@ ${store}    }
             gl.uniform1i(layer, n*this.slab);
             if (n == 0 || n == fbos.length - 1) program.set({ uLayers: Math.min(this.slab, d - n*this.slab) });
             gl.drawArrays(gl.TRIANGLES, 0, 3);
-            pending += this.cost*w*h*this.slab;
+            pending += w*h*this.slab;
             if (pending > 1.0e6 && n+1 < fbos.length)
             {
-                yield pending; // (anything may change the GL state here)
+                yield GLU.did(program.name, pending); // (anything may change the GL state here)
                 pending = 0;
                 begin();
             }
         }
         gl.bindVertexArray(null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        yield pending;
+        yield GLU.did(program.name, pending);
     }
 
     /** As above, but all at once */
@@ -718,16 +716,6 @@ ${store}    }
         this.program = new GLU.Program(name, source);
     }
 
-    /** Evaluate it, and wait for the results. This is a generator, see GLU.Kernel.jobs. */
-    this.ImageKernel.prototype.jobs = function*(target, uniforms)
-    {
-        target.bind();
-        this.program.bind().set(uniforms);
-        GLU.drawFullscreen();
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        yield GLU.SYNC;
-    }
-
     /** Evaluate it, and ask for the results. These can be collected later with target.receive, by when they have usually arrived already */
     this.ImageKernel.prototype.request = function*(target, uniforms)
     {
@@ -735,7 +723,7 @@ ${store}    }
         this.program.bind().set(uniforms);
         GLU.drawFullscreen();
         target.request();
-        yield target.size[0]*target.size[1];
+        yield GLU.did(this.program.name, target.size[0]*target.size[1]);
     }
 
     this.ImageKernel.prototype.dispose = function()
@@ -826,7 +814,6 @@ void main()
         let border = (options.border === undefined) ? 1 : options.border;
         this.tile = brick + 2*border;
         this.inset = options.interior ? border : 0;
-        this.cost = options.cost || 1;
         let fields = options.fields || 1;
         this.slab = [8, 6, 4, 3, 2, 1].find(n => this.tile % n == 0 && n <= Math.min(Math.floor(GLU.maxTargets/fields), options.slab || 6));
         let { outputs, zeros, results, store } = layeredOutputs(this.slab, fields);
@@ -872,7 +859,7 @@ ${store}    }
         };
         begin();
         let pending = 0;
-        const perTile = this.cost*this.tile*this.tile*this.slab;
+        const perTile = this.tile*this.tile*this.slab;
         for (let row=0; row<tiles.rows.length; ++row)
         {
             let {first, count} = tiles.rows[row];
@@ -881,7 +868,7 @@ ${store}    }
             {
                 if (pending > 1.0e6)
                 {
-                    yield pending;
+                    yield GLU.did(program.name, pending);
                     pending = 0;
                     begin();
                 }
@@ -896,7 +883,7 @@ ${store}    }
         }
         gl.bindVertexArray(null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        yield pending;
+        yield GLU.did(program.name, pending);
     }
 
     this.BrickKernel.prototype.dispose = function()
@@ -953,14 +940,18 @@ ${store}    }
     // GLU.Pacer
     ///////////////////////////////////////////////////
 
-    /** Yielded by a job which needs all its previous GPU work to finish before continuing, because it is about to read back the results */
-    this.SYNC = 'sync';
-
     /** Yielded by a job which can not continue until something it asked for has arrived (see GLU.RenderTarget.receive) */
     this.WAIT = 'wait';
 
     /** Yielded by a job which is ready to continue, but should not yet */
     this.HOLD = 'hold';
+
+    /** Jobs call this just before they yield some work, to say which program it was for (so that the time it takes can be predicted, see below) */
+    this.did = function(name, work)
+    {
+        this.working = name;
+        return work;
+    }
 
     /**
     * Feeds work to the GPU in small batches, just fast enough to keep it busy.
@@ -969,6 +960,8 @@ ${store}    }
     * worse, the operating system resets the graphics driver if it stops responding for too long (usually 2 seconds),
     * which kills the page. So jobs are written as generators which yield between draw calls, and this runs them a batch at a time. It uses
     * fences to find out how far the GPU has got, and never lets it fall behind by more than a given time.
+    *
+    * To do so it has to predict how long each batch will take. It learns how fast each of the programs is, in milliseconds per unit of the work reported by the jobs.
     *
     * Many drivers only finish compiling a program when it is first used. That can take them up to a second, during which nothing else can be drawn, even by
     * other programs. So this also waits after the first use of each, to let everything else catch up.
@@ -979,18 +972,29 @@ ${store}    }
     this.Pacer = function(latency)
     {
         this.latency = latency;
-        this.budget = 4.0e7;      // the most work which can be waiting for the GPU, in the (arbitrary) units reported by jobs
-        this.pending = 0.0;       // how much there is now
-        this.batches = [];
-        this.limited = false;     // could it have been given more?
+        this.rates = {};          // the speed of each program
+        this.pending = 0.0;       // how much work the GPU still has to do, in milliseconds
+        this.batches = [];        // consisting of these
         this.waiting = false;     // is the job waiting for something?
         this.holding = false;     // has it been told to wait?
         this.settling = false;    // are we waiting for the first use of a program to finish?
-        this.busySince = 0.0;     // the GPU has been busy since this time,
-        this.completed = 0.0;     // and has done this much since then
+        this.finished = 0.0;      // when the last batch to be completed was
+        this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+        this.queries = [];        // measurements which have not arrived yet
     }
 
-    /** See how far the GPU has got, and work out how much to give it at once */
+    const TYPICAL_RATE = 1.0e-6;  // for programs which have not been used yet
+
+    /** Improve the predictions, given how long something really took */
+    this.Pacer.prototype.learn = function(parts, estimate, milliseconds)
+    {
+        let error = Math.min(5.0, Math.max(0.2, milliseconds/Math.max(1.0e-3, estimate)));
+        for (const name in parts) this.rates[name] = Math.min(1.0e-3, Math.max(1.0e-10, this.rateOf(name)*Math.pow(error, 0.4*parts[name]/estimate)));
+    }
+
+    this.Pacer.prototype.rateOf = function(name) { return this.rates[name] || TYPICAL_RATE; }
+
+    /** See how far the GPU has got */
     this.Pacer.prototype.poll = function()
     {
         let now = performance.now();
@@ -998,39 +1002,47 @@ ${store}    }
         {
             let batch = this.batches.shift();
             gl.deleteSync(batch.fence);
-            this.pending -= batch.work;
-            this.completed += batch.work;
+            this.pending = Math.max(0.0, this.pending - batch.estimate);
+
+            // Without a timer this can only tell that it finished at some point since the last time
+            let took = now - Math.max(this.finished, batch.submitted);
+            if (!this.timer && batch.parts && !batch.fresh)
+            {
+                if (this.batches.length || took < batch.estimate) this.learn(batch.parts, batch.estimate, took);
+                else if (took - 4.0 > batch.estimate) this.learn(batch.parts, batch.estimate, took - 4.0);
+            }
+            this.finished = now;
         }
-        if (!this.batches.length)
+        if (!this.batches.length) this.pending = 0.0;
+        while (this.queries.length && gl.getQueryParameter(this.queries[0].query, gl.QUERY_RESULT_AVAILABLE))
         {
-            // It finished everything, at some point since this was last called. So it might be much faster than this suggests
-            if (this.limited) this.budget *= 2.0;
-            this.limited = false;
-            this.pending = 0.0;
+            let {query, batch} = this.queries.shift();
+            if (!batch.fresh && !gl.getParameter(this.timer.GPU_DISJOINT_EXT)) this.learn(batch.parts, batch.estimate, gl.getQueryParameter(query, gl.QUERY_RESULT)/1.0e6);
+            gl.deleteQuery(query);
         }
-        else if (now - this.busySince > this.latency && !this.settling)
-        {
-            // It was busy all this time, so this is how fast it is
-            let ideal = this.latency*this.completed/(now - this.busySince);
-            this.budget = Math.min(1.5*this.budget, Math.max(0.5*this.budget, ideal));
-            this.busySince = now;
-            this.completed = 0.0;
-        }
-        this.budget = Math.min(1.0e11, Math.max(1.0e6, this.budget));
     }
 
-    /** Everything submitted so far has finished, because something had to wait for its results */
-    this.Pacer.prototype.caughtUp = function(since)
+    /** Run a function which gives the GPU something to do, and keep track of it. This returns how long that should take each of the programs involved */
+    this.Pacer.prototype.submit = function(work)
     {
-        let now = performance.now();
-        let speed = (this.completed + this.pending)/Math.max(1.0, now - Math.min(since, this.busySince || since));
-        this.budget = Math.max(this.budget, Math.min(2.0*this.budget, this.latency*speed));
-        this.batches.forEach(batch => gl.deleteSync(batch.fence));
-        this.batches = [];
-        this.pending = 0.0;
-        this.completed = 0.0;
-        this.busySince = now;
+        let query = this.timer ? gl.createQuery() : null;
+        if (query) gl.beginQuery(this.timer.TIME_ELAPSED_EXT, query);
+        GLU.fresh = false;
+        let parts = work();
+        if (query) gl.endQuery(this.timer.TIME_ELAPSED_EXT);
+        let estimate = Object.values(parts).reduce((sum, time) => sum + time, 0.0);
+        if (estimate <= 0.0) { if (query) gl.deleteQuery(query); return; }
+
+        let batch = { fence: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), submitted: performance.now(), estimate: estimate, parts: parts, fresh: !!GLU.fresh };
+        this.batches.push(batch);
+        this.pending += estimate;
+        if (query) this.queries.push({ query: query, batch: batch });
+        gl.flush();
     }
+
+    /** Something else which is done again and again, and how long that takes now, in milliseconds */
+    this.Pacer.prototype.repeat = function(name, work) { this.submit(() => { work(); return { [name]: this.costOf(name) }; }); }
+    this.Pacer.prototype.costOf = function(name) { return 1.0e6*this.rateOf(name); }
 
     /** Submit as much of a job as the GPU is ready for. Returns whether all of it has been. */
     this.Pacer.prototype.advance = function(job)
@@ -1038,44 +1050,29 @@ ${store}    }
         this.poll();
         if (this.settling && this.batches.length) return false;
         this.settling = false;
-        let began = performance.now();
-        this.limited = false;
         this.waiting = false;
         this.holding = false;
+        let began = performance.now();
         while (true)
         {
-            if (this.pending >= this.budget) { this.limited = true; return false; }
-            if (performance.now() - began > 12.0) return false; // (this is taking too much of the CPU's time, so let the browser do something else)
+            if (this.pending >= this.latency) return false;
+            if (performance.now() - began > 8.0) return false; // (this is taking too much of the CPU's time, so let the browser do something else)
 
-            if (!this.batches.length) { this.busySince = performance.now(); this.completed = 0.0; }
-            let start = performance.now();
-            let work = 0.0;
             let finished = false;
-            GLU.fresh = false;
-            while (work < 0.25*this.budget && !GLU.fresh)
-            {
-                let next = job.next();
-                if (next.done) { finished = true; break; }
-                if (next.value === GLU.WAIT) { this.waiting = true; break; }
-                if (next.value === GLU.HOLD) { this.holding = true; break; }
-                if (next.value !== GLU.SYNC) { work += next.value; continue; }
-
-                // The next part of the job starts by reading back the results, which waits for the GPU to catch up. This never takes long
-                this.pending += work;
-                work = 0.0;
-                next = job.next();
-                this.caughtUp(start);
-                start = performance.now();
-                if (next.done) { finished = true; break; }
-                if (next.value === GLU.WAIT) { this.waiting = true; break; }
-                if (next.value !== GLU.SYNC) work += next.value;
-            }
-            if (work > 0.0)
-            {
-                this.batches.push({ fence: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), work: work });
-                this.pending += work;
-                gl.flush();
-            }
+            this.submit(() => {
+                let parts = {}, total = 0.0;
+                while (total < 0.25*this.latency && !GLU.fresh)
+                {
+                    let next = job.next();
+                    if (next.done) { finished = true; break; }
+                    if (next.value === GLU.WAIT) { this.waiting = true; break; }
+                    if (next.value === GLU.HOLD) { this.holding = true; break; }
+                    let time = next.value*this.rateOf(GLU.working);
+                    parts[GLU.working] = (parts[GLU.working] || 0.0) + time;
+                    total += time;
+                }
+                return parts;
+            });
             if (finished) return true;
             if (GLU.fresh) this.settling = true;
             if (this.settling || this.waiting || this.holding) return false;
@@ -1087,41 +1084,7 @@ ${store}    }
     {
         this.poll();
         if (this.settling) return !this.batches.length;
-        return this.waiting || this.pending < 0.6*this.budget;
-    }
-
-    /**
-    * Measures how long the GPU takes over something which is done again and again, if the browser allows that
-    * @constructor
-    */
-    this.Stopwatch = function()
-    {
-        this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
-        this.query = null;          // the measurement in progress
-        this.running = false;
-        this.milliseconds = null;   // the average so far
-    }
-
-    this.Stopwatch.prototype.start = function()
-    {
-        if (!this.timer) return;
-        if (this.query && gl.getQueryParameter(this.query, gl.QUERY_RESULT_AVAILABLE))
-        {
-            let time = gl.getQueryParameter(this.query, gl.QUERY_RESULT)/1.0e6;
-            if (!gl.getParameter(this.timer.GPU_DISJOINT_EXT)) this.milliseconds = (this.milliseconds === null) ? time : 0.8*this.milliseconds + 0.2*time;
-            gl.deleteQuery(this.query);
-            this.query = null;
-        }
-        if (this.query) return; // (the last one has not arrived yet)
-        this.query = gl.createQuery();
-        gl.beginQuery(this.timer.TIME_ELAPSED_EXT, this.query);
-        this.running = true;
-    }
-
-    this.Stopwatch.prototype.stop = function()
-    {
-        if (this.running) gl.endQuery(this.timer.TIME_ELAPSED_EXT);
-        this.running = false;
+        return this.waiting || this.pending < 0.6*this.latency;
     }
 
     /** Find out how fast the GPU is at the sort of work which the simulation consists of. Returns the time it takes, in milliseconds, to update a million

@@ -64,8 +64,7 @@ Trinity.prototype.create_graphics = function()
 {
     this.render_canvas = GLU.canvas;
     this.render_canvas.addEventListener('webglcontextlost', this, false);
-    this.pacer = new GLU.Pacer(24.0);
-    this.stopwatch = new GLU.Stopwatch();
+    this.pacer = new GLU.Pacer(Trinity.LATENCY);
     this.step = null;       // the timestep being worked out, and
     this.picture = null;    // the picture being drawn, if nothing is moving (see advance)
     this.solver = new Solver();
@@ -73,6 +72,8 @@ Trinity.prototype.create_graphics = function()
     this.solver.hold = () => this.keep_waiting();
     this.renderer = new Renderer();
 }
+
+Trinity.LATENCY = 14.0; // how much work to keep ready for the GPU, in milliseconds
 
 // The names of the user's GLSL programs. Their position in this list (starting from 1) identifies them in compiler errors.
 Trinity.program_names = ['common', 'initial', 'inject', 'influence', 'collide', 'render'];
@@ -489,6 +490,7 @@ Trinity.prototype.stepJobs = function*()
     yield* this.solver.stepJobs();
     this.solving = false;
     this.render_dirty();
+    this.pacer.latency = this.recorder.active ? 40.0 : Trinity.LATENCY;
     if (this.recorder.active)
     {
         this.follow_domain();
@@ -496,6 +498,7 @@ Trinity.prototype.stepJobs = function*()
         this.recorder.onFrame();
         return;
     }
+    yield* this.renderer.lightJobs(this.solver);
     this.measure_speed((this.solver.ready_at || performance.now()) - started);
 }
 
@@ -545,20 +548,18 @@ Trinity.prototype.draw_film = function(now)
 
     // (leave more time for the simulation, if it needs all it can get)
     let interval = now - (this.drawn_at || 0.0);
-    if (this.images.length > 1 || interval < (this.pacer.holding ? 12.0 : 28.0)) return;
+    let cost = this.pacer.costOf('picture');
+    if (this.images.length > 1 || interval < Math.max(2.5*cost, this.pacer.holding ? 12.0 : 28.0)) return;
     this.drawn_at = now;
     this.renderer.pace = Math.min(3.0, interval/33.3);
     this.renderer.resetImage();
-    this.stopwatch.start();
-    this.renderer.render(solver);
-    this.stopwatch.stop();
+    this.pacer.repeat('picture', () => this.renderer.render(solver));
     this.images.push({ fence: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) });
     gl.flush();
 
-    // Take fewer samples if they leave too little time for the simulation (or if the browser can't tell, if there are less than 24 images per second)
+    // Take fewer samples if they leave too little time for the simulation, when there are 30 images per second
     this.image_interval = this.image_interval ? 0.95*this.image_interval + 0.05*Math.min(200.0, interval) : interval;
-    let share = this.stopwatch.timer ? (this.stopwatch.milliseconds || 0.0)/33.3 : 0.4*this.image_interval/42.0;
-    let most = this.pacer.holding ? 0.8 : 0.4;
+    let share = cost/33.3, most = this.pacer.holding ? 0.8 : 0.4;
     if (share > 1.1*most) this.renderer.workload = Math.max(0.5, 0.985*this.renderer.workload);
     else if (share < 0.9*most) this.renderer.workload = Math.min(1.0, 1.005*this.renderer.workload);
 }

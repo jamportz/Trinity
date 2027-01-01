@@ -12,7 +12,7 @@ Profile.state = function()
     return JSON.stringify({
         level: trinity.quality_level, flow: solver.N.join('x'), smoke: solver.getFineResolution().join('x'), step: solver.frame, time: +solver.time.toFixed(3), blasting: !!solver.blasting,
         substeps: solver.blast && solver.blast.substeps, seconds_per_step: +(trinity.step_time || 0).toFixed(3), film_speed: +(trinity.film_speed || 0).toFixed(3),
-        ms_per_image: +(trinity.image_interval || 0).toFixed(1), workload: +renderer.workload.toFixed(2), image_cost: trinity.stopwatch && +(trinity.stopwatch.milliseconds || 0).toFixed(1), samples: renderer.image_size.join('x'), image: renderer.output_size.join('x'),
+        ms_per_image: +(trinity.image_interval || 0).toFixed(1), workload: +renderer.workload.toFixed(2), image_cost: +trinity.pacer.costOf('picture').toFixed(1), samples: renderer.image_size.join('x'), image: renderer.output_size.join('x'),
         bricks: solver.bricks && [solver.bricks.stored, solver.bricks.wanted, solver.bricks.capacity].join('/'), MB: Math.round((solver.bytes() + renderer.bytes())/1.0e6),
         lost: trinity.times_lost || 0, errors: trinity.errors.length, benchmark: trinity.benchmark && +trinity.benchmark.toFixed(3)
     });

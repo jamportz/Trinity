@@ -133,7 +133,7 @@ Renderer.prototype.compileShaders = function()
     let kernels = {
         'opacity':  ['', { slab: 8 }],
         'proxy':    [common + user + Shaders['render-medium'], { slab: 4, fields: 2, preamble: 'init();' }],
-        'emission': [common + user + bricks + billows + Shaders['render-medium'], { slab: GLU.tiled ? 8 : 4, preamble: 'init();' }],
+        'emission': [common + user + bricks + Shaders['render-medium'], { slab: GLU.tiled ? 8 : 4, preamble: 'init();' }],
         'shadow':   [common, { slab: 8 }],
         'fluence':  [indirect, { slab: GLU.tiled ? 8 : 4 }]
     };
@@ -159,7 +159,7 @@ Renderer.prototype.compileShaders = function()
         'volume':     view + bricks + billows + Shaders['render-medium'] + Shaders['render-volume'],
         ...(bricks ? { 'march': view + bricks + Shaders['render-medium'] + Shaders['render-march'] } : {}),
         'fireball':   Shaders['render-fireball'],
-        'intensity':  common + user + bricks + billows + Shaders['render-medium'] + Shaders['render-intensity'],
+        'intensity':  common + user + bricks + Shaders['render-medium'] + Shaders['render-intensity'],
         'average':    Shaders['render-intensity-average'],
         'upsample':   Shaders['render-upsample'],
         'ground':     indirect + Shaders['render-ground'],
@@ -384,17 +384,18 @@ Renderer.prototype.sceneUniforms = function(solver, domain, time)
     });
 }
 
-/** All the uniforms needed to draw the current state */
-Renderer.prototype.setSceneUniforms = function(solver)
+/** All the uniforms needed to draw the current state, as if it was at some other time */
+Renderer.prototype.stateUniforms = function(solver, domain, time)
 {
-    this.uniforms = this.sceneUniforms(solver, solver.getShownDomain(), solver.shown_time);
-    this.uniforms.T_sampler = solver.getTemperature();
-    if (solver.getBricks()) Object.assign(this.uniforms, solver.getBricks().getUniforms(), solver.billowUniforms());
+    let uniforms = this.sceneUniforms(solver, domain, time);
+    uniforms.T_sampler = solver.getTemperature();
+    if (solver.getBricks()) Object.assign(uniforms, solver.getBricks().getUniforms(), solver.billowUniforms());
     if (solver.settings.use_medium)
     {
-        this.uniforms.absorption_sampler = solver.getAbsorption();
-        this.uniforms.scattering_sampler = solver.getScattering();
+        uniforms.absorption_sampler = solver.getAbsorption();
+        uniforms.scattering_sampler = solver.getScattering();
     }
+    return uniforms;
 }
 
 /**
@@ -454,19 +455,35 @@ Renderer.randomRotation = function()
             2*(x*z+y*s), 2*(y*z-x*s), 1-2*(x*x+y*y)];
 }
 
-Renderer.prototype.updateLighting = function*(running)
+/** Work out the lighting of a new state as part of the timestep, rather than along with the next picture (which would then take longer than the others) */
+Renderer.prototype.lightJobs = function*(solver)
 {
+    if (!this.compiled_successfully || !solver.textures || !this.images) return;
+    let domain = solver.getDomain();
+    this.allocateLighting(domain);
+    yield* this.updateLighting(domain, this.stateUniforms(solver, domain, solver.time), true);
+}
+
+Renderer.prototype.updateLighting = function*(domain, uniforms, running)
+{
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    if (this.lighting_age == 0)
+    {
+        for (const target of this.groundMap) target.clear();
+        for (const texture of this.fluence) texture.clear();
+        for (const target of this.intensity) target.clear();
+    }
     if (this.fields_dirty)
     {
         let [extinction, scattering, emission] = this.proxy;
-        yield* this.kernels['proxy'].jobs([extinction, scattering], this.uniforms);
-        this.kernels['opacity'].mips(extinction, { uVoxel: this.uniforms.uL[0]/this.lightN[0] });
+        yield* this.kernels['proxy'].jobs([extinction, scattering], uniforms);
+        this.kernels['opacity'].mips(extinction, { uVoxel: uniforms.uL[0]/this.lightN[0] });
         scattering.generateMips();
-        yield* this.kernels['emission'].jobs([emission], this.uniforms);
+        yield* this.kernels['emission'].jobs([emission], uniforms);
         emission.generateMips();
-        yield* this.kernels['shadow'].jobs([this.shadow], this.uniforms);
-        if (this.uniforms.summary_sampler) this.uniforms.summary_sampler.generateMips();
-        let domain = trinity.getSolver().getShownDomain();
+        yield* this.kernels['shadow'].jobs([this.shadow], uniforms);
+        if (uniforms.summary_sampler) uniforms.summary_sampler.generateMips();
         this.fireball.bind();
         this.programs['fireball'].bind().set({
             emission_sampler: this.proxy[2], uLevel: Math.max(0, Math.ceil(Math.log2(Math.max(...this.lightN)/16))), uVolMin: domain.boundsMin, uL: domain.L,
@@ -476,15 +493,15 @@ Renderer.prototype.updateLighting = function*(running)
     }
 
     // Each iteration of the indirect lighting accounts for one more bounce, so a new scene needs a few to get going.
-    // After that it keeps up with the changes from frame to frame (and it is enough to do this for every other one).
-    let iterations = (this.lighting_age == 0) ? 6 : (running && this.lighting_age > 10 && this.sample_index % 2) ? 0 : 1;
+    // After that it keeps up with the changes from one timestep to the next.
+    let iterations = (this.lighting_age == 0) ? 6 : 1;
     let cones = Math.min(24, Math.max(10, Math.round(1.5e6/this.fluenceN.reduce((a, b) => a*b))));
     let solver = trinity.getSolver();
     for (let n=0; n<iterations; ++n)
     {
         let blend = (this.lighting_age < 4) ? 1.0/(1.0 + 0.5*this.lighting_age) : 0.35;
         if (!running) blend = Math.max(0.02, Math.min(blend, 1.0/(1.0 + 0.5*this.spp)));
-        let u = Object.assign({}, this.uniforms, {
+        let u = Object.assign({}, uniforms, {
             fluence_sampler: this.fluence[0], ground_sampler: this.groundMap[0].textures[0], fireball_sampler: this.fireball.textures[0],
             uRotation: Renderer.randomRotation(), uRandom: [Math.random(), Math.random(), Math.random(), Math.random()], uBlend: blend, uCones: cones });
         this.rays.bind();
@@ -496,15 +513,15 @@ Renderer.prototype.updateLighting = function*(running)
         GLU.drawFullscreen();
         this.intensity.reverse();
         u.intensity_sampler = this.intensity[0].textures[0];
-        yield 3.0e6;
-        for (const work of this.kernels['fluence'].jobs([this.fluence[1]], u)) yield 2.5*cones*work;
+        yield GLU.did('intensity', 1.0e6);
+        yield* this.kernels['fluence'].jobs([this.fluence[1]], u);
         if (this.settings.ground)
         {
             this.groundMap[1].bind();
             this.programs['ground'].bind().set(u);
             GLU.drawFullscreen();
             this.groundMap.reverse();
-            yield 1.0e6;
+            yield GLU.did('ground', 1.0e6);
         }
         this.fluence.reverse();
         this.lighting_age++;
@@ -552,17 +569,10 @@ Renderer.prototype.renderJobs = function*(solver)
     let domain = solver.getShownDomain();
     this.allocateLighting(domain);
 
+    let uniforms = this.stateUniforms(solver, domain, solver.shown_time);
+    if (!building || this.lighting_age == 0) yield* this.updateLighting(domain, uniforms, running); // (otherwise, see lightJobs)
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
-
-    if (this.lighting_age == 0)
-    {
-        for (const target of this.groundMap) target.clear();
-        for (const texture of this.fluence) texture.clear();
-        for (const target of this.intensity) target.clear();
-    }
-    this.setSceneUniforms(solver);
-    yield* this.updateLighting(running);
 
     let camera = trinity.getCamera();
     camera.updateMatrixWorld();
@@ -577,7 +587,7 @@ Renderer.prototype.renderJobs = function*(solver)
     let jitter = building ? [Renderer.halton(phase, 2), Renderer.halton(phase, 3)] : [-1.0, -1.0];
 
     // Raymarch, in horizontal bands so that each draw call is short
-    let viewUniforms = Object.assign({ uHills: [0.0, 0.03] }, this.uniforms, {
+    let viewUniforms = Object.assign({ uHills: [0.0, 0.03] }, uniforms, {
         uResolution: this.image_size,
         uCamPos: camera.position.toArray(),
         uCamDir: camDir.toArray(),
@@ -621,7 +631,7 @@ Renderer.prototype.renderJobs = function*(solver)
                 gl.scissor(0, y, width, rows);
                 GLU.drawFullscreen();
                 gl.disable(gl.SCISSOR_TEST);
-                yield 30*width*rows;
+                yield GLU.did(program, width*rows);
             }
         this.images.reverse();
         this.spp++;
