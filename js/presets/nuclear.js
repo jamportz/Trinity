@@ -155,6 +155,12 @@ void initial_blast(in vec3 wsP, in vec3 L, in float dL,
     v = inside*dir*speed*(0.714*s + 0.119*pow(s, 9.17));
     density *= mix(1.0, max(0.35, 6.0*pow(s, 15.0)), inside); // (real air gets less hot, as its molecules break up, so the center is not so empty)
     T.g = smoothstep(0.97, 0.85, s)*inside; // (the vaporized bomb, and everything near it. Around that is a shell of clear air)
+
+    // None of this is perfectly even. Small differences grow, as the hot gas gets pushed around
+    float uneven = fbm(r/(0.13*start_radius) + 3.0*noise(r/(0.3*start_radius)));
+    uneven += 0.5*noise(r/(0.008*start_radius));
+    T.g *= clamp(0.8 + 1.5*uneven, 0.15, 1.6);
+    density *= 1.0 + 0.15*clamp(uneven, -1.0, 1.0)*T.g;
 }
 `;
 
