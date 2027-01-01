@@ -295,3 +295,14 @@ Profile.start = async function(seconds=30.0)
     if (trinity.solver.paused) trinity.pauseSimToggle();
     return `ready after ${((performance.now() - start)/1000.0).toFixed(1)} s`;
 }
+
+/** Which programs took the longest to compile? (If the address has ?cold) */
+Profile.compiling = async function(seconds=40.0, count=14)
+{
+    let start = performance.now();
+    while (GLU.cold.some(program => !program.took) && performance.now() - start < 1000.0*seconds) await new Promise(resolve => setTimeout(resolve, 50));
+    let ready = GLU.cold.filter(program => program.took);
+    let last = Math.max(...ready.map(program => program.started + program.took));
+    return `${ready.length} of ${GLU.cold.length} programs were ready after ${(last/1000.0).toFixed(1)} s: ` + ready.sort((a, b) => b.took - a.took).slice(0, count)
+           .map(program => `${program.name} ${(program.took/1000.0).toFixed(1)}`).join(', ') + '; still waiting for ' + GLU.cold.filter(program => !program.took).map(program => program.name).join(', ');
+}

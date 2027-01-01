@@ -84,6 +84,13 @@ var gl;
         while (wide > 1 && !canRender(wide, 'rgba32f')) wide = Math.floor(wide/2);
         this.maxTargetBytes = Math.max(16*wide, Math.min(64, 8*this.maxTargets));
         if (/[?&]narrow\b/.test(window.location.search)) this.maxTargetBytes = Math.min(64, this.maxTargetBytes); // (to test this)
+
+        // Browsers keep the results of compiling for the next visit. To see how long the first one takes, add ?cold to the address (see Profile.compiling)
+        if (/[?&]cold\b/.test(window.location.search) && !this.cold)
+        {
+            this.cold = [];
+            setInterval(() => { for (const program of this.cold) if (!program.took && program.isReady()) program.took = performance.now() - program.started; }, 20);
+        }
         return !gl.isContextLost();
     }
 
@@ -160,8 +167,16 @@ uniform int ZERO; // (this is never set. Starting a loop from it stops compilers
     {
         this.name = name;
         this.uniforms = null;
+        let preamble = FRAGMENT_PREAMBLE;
+        if (GLU.cold)
+        {
+            let zero = 'zero' + Math.floor(1.0e9*Math.random());
+            preamble = preamble.replace('uniform int ZERO;', `uniform int ${zero};\n#define ZERO ${zero}\n`);
+            this.started = performance.now();
+            GLU.cold.push(this);
+        }
         this.shaders = [[gl.VERTEX_SHADER, vertexSource ? "#version 300 es\n" + vertexSource : FULLSCREEN_VERTEX_SHADER],
-                        [gl.FRAGMENT_SHADER, FRAGMENT_PREAMBLE + floatAccess() + '#line 1\n' + fragmentSource]].map(([type, source]) => {
+                        [gl.FRAGMENT_SHADER, preamble + floatAccess() + '#line 1\n' + fragmentSource]].map(([type, source]) => {
             let shader = gl.createShader(type);
             gl.shaderSource(shader, source);
             gl.compileShader(shader);
