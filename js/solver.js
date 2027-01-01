@@ -1004,15 +1004,15 @@ Solver.prototype.stepPatterns = function*(back, time, dt)
 {
     // There are two sets of coordinates. Each is reset when its weight is zero, often enough that the flow never stretches it far out of shape
     let before = this.pattern_phase;
-    let phase = before + Math.min(0.2, Math.max(0.025, dt/(0.4*(time + dt))));
+    let phase = before + Math.min(0.2, Math.max(0.025, dt/(0.3*(time + dt))));
     let keep = [0.0, 0.5].map(x => (Math.floor(phase + x) > Math.floor(before + x)) ? 0 : 1);
     this.pattern_phase_next = phase;
     let [current, next] = this.offsets;
-    yield* this.run('coordinates', next, { back_sampler: back, W_sampler: this.vorticity, offsets0_sampler: current[0], offsets1_sampler: current[1], uKeep: keep });
+    yield* this.run('coordinates', next, { back_sampler: back, offsets0_sampler: current[0], offsets1_sampler: current[1], uKeep: keep });
     this.release(...current);
     if (this.settings.turbulence == 0.0) return {};
 
-    return { noise_sampler: this.noise, offsets0_sampler: next[0], offsets1_sampler: next[1],
+    return { noise_sampler: this.noise, vorticity_sampler: this.vorticity, offsets0_sampler: next[0], offsets1_sampler: next[1],
              uNoiseWeights: [Math.abs(Math.sin(Math.PI*phase)), Math.abs(Math.cos(Math.PI*phase))],
              uNoiseShift0: Solver.patternShift(Math.floor(phase)), uNoiseShift1: Solver.patternShift(0.5 + Math.floor(phase + 0.5)),
              uNoisePhase: 0.06*this.frame,

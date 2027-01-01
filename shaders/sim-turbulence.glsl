@@ -8,6 +8,7 @@
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D noise_sampler;
+uniform sampler3D vorticity_sampler;
 uniform sampler3D offsets0_sampler;
 uniform sampler3D offsets1_sampler;
 uniform vec2  uNoiseWeights;
@@ -20,10 +21,9 @@ uniform float uTurbulence;
 vec3 turbulentDisplacement(in vec3 x)
 {
     vec3 uvw = x/vec3(uN);
-    vec4 offset = textureLod(offsets0_sampler, uvw, 0.0); // (the last channel contains the strength of the vortices)
-    float amplitude = uTurbulence*min(1.0, uDt*offset.w);
+    float amplitude = uTurbulence*min(1.0, uDt*textureLod(vorticity_sampler, uvw, 0.0).w);
     if (amplitude < 0.01) return vec3(0.0);
-    vec3 c0 = x + offset.xyz + 48.0*uNoiseShift0;
+    vec3 c0 = x + textureLod(offsets0_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift0;
     vec3 c1 = x + textureLod(offsets1_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift1;
     vec3 sum = vec3(0.0);
     float frequency = 1.0/3.0;  // of the largest vortices, per voxel

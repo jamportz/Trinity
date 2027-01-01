@@ -103,14 +103,16 @@ vec3 billows(in vec3 uvw, out float deep, out float near)
     near = surface.w;
 
     vec3 x = uvw*vec3(uN);
-    vec3 c0 = (x + textureLod(offsets0_sampler, uvw, 0.0).xyz)/(8.0*uBillowSize) + uBillowShift0;
-    vec3 c1 = (x + textureLod(offsets1_sampler, uvw, 0.0).xyz)/(8.0*uBillowSize) + uBillowShift1;
+    vec4 offset0 = textureLod(offsets0_sampler, uvw, 0.0);
+    vec4 offset1 = textureLod(offsets1_sampler, uvw, 0.0);
+    vec3 c0 = (x + offset0.xyz)/(8.0*uBillowSize) + uBillowShift0;
+    vec3 c1 = (x + offset1.xyz)/(8.0*uBillowSize) + uBillowShift1;
 
     // (where the sets overlap, old billows sink as new ones swell up. There is no point in details which are smaller than the voxels)
-    float lod = log2(16.0/(uBillowSize*float(uScale)));
-    vec3 large = max(uBillowWeights.x*textureLod(billows_sampler, c0, lod).xyz, uBillowWeights.y*textureLod(billows_sampler, c1, lod).xyz);
+    vec2 lod = log2(16.0/(uBillowSize*float(uScale))) + vec2(offset0.w, offset1.w);
+    vec3 large = max(uBillowWeights.x*textureLod(billows_sampler, c0, lod.x).xyz, uBillowWeights.y*textureLod(billows_sampler, c1, lod.y).xyz);
     lod += log2(6.1);
-    vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, lod).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, lod).xyz);
+    vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, lod.x).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, lod.y).xyz);
     deep = dot(1.0 - large, vec3(0.50, 0.27, 0.14)) + dot(1.0 - small.xy, vec2(0.08, 0.04));
     vec3 shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize*surface.xyz/vec3(uN); // (on average, the surface stays where it was)
     deep *= surface.w*min(1.0, uBillowDepth);
@@ -3715,22 +3717,38 @@ vec4 toHalf(in vec4 v)
 // along with the gas. Over time the flow stretches the coordinates out of shape, so there are two
 // sets which are reset alternately, and faded in and out to hide this, as in:
 //   "Advected Textures", Neyret (2003)
+//
+// Until then, the last channel records how much they have been squeezed together in any direction (the log to base 2), so that
+// details which that made too small for the grid can be left out.
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D back_sampler;
-uniform sampler3D W_sampler;
 uniform sampler3D offsets0_sampler;
 uniform sampler3D offsets1_sampler;
 uniform vec2 uKeep;   // zero for the set to be reset, otherwise one
 
-// (There is also room here for the strength of the vortices at each voxel, which are wanted at the same time)
+void offsets(in ivec3 X, out vec3 offset0, out vec3 offset1)
+{
+    vec3 back = texelFetch(back_sampler, min(X, uN - 1), 0).xyz;
+    vec3 uvw = (vec3(X) + 0.5 + back)/vec3(uN);
+    offset0 = textureLod(offsets0_sampler, uvw, 0.0).xyz + back;
+    offset1 = textureLod(offsets1_sampler, uvw, 0.0).xyz + back;
+}
 
 void kernel(in ivec3 X, out vec4 offsets0_out, out vec4 offsets1_out)
 {
-    vec3 back = texelFetch(back_sampler, X, 0).xyz;
-    vec3 uvw = (vec3(X) + 0.5 + back)/vec3(uN);
-    offsets0_out = toHalf(vec4(uKeep.x*(textureLod(offsets0_sampler, uvw, 0.0).xyz + back), texelFetch(W_sampler, X, 0).w));
-    offsets1_out = toHalf(vec4(uKeep.y*(textureLod(offsets1_sampler, uvw, 0.0).xyz + back), 0.0));
+    vec3 a, b;
+    offsets(X, a, b);
+    vec2 longest = vec2(1.0);
+    for (int n=ZERO; n<3; ++n)
+    {
+        ivec3 e = ivec3(n == 0, n == 1, n == 2);
+        vec3 a1, b1;
+        offsets(X + e, a1, b1);
+        longest = max(longest, vec2(length(a1 - a + vec3(e)), length(b1 - b + vec3(e))));
+    }
+    offsets0_out = toHalf(vec4(uKeep.x*a, uKeep.x*log2(longest.x)));
+    offsets1_out = toHalf(vec4(uKeep.y*b, uKeep.y*log2(longest.y)));
 }
 `,
 
@@ -4492,6 +4510,7 @@ void kernel(in ivec3 X, out vec4 back_out, out vec4 forward_out)
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D noise_sampler;
+uniform sampler3D vorticity_sampler;
 uniform sampler3D offsets0_sampler;
 uniform sampler3D offsets1_sampler;
 uniform vec2  uNoiseWeights;
@@ -4504,10 +4523,9 @@ uniform float uTurbulence;
 vec3 turbulentDisplacement(in vec3 x)
 {
     vec3 uvw = x/vec3(uN);
-    vec4 offset = textureLod(offsets0_sampler, uvw, 0.0); // (the last channel contains the strength of the vortices)
-    float amplitude = uTurbulence*min(1.0, uDt*offset.w);
+    float amplitude = uTurbulence*min(1.0, uDt*textureLod(vorticity_sampler, uvw, 0.0).w);
     if (amplitude < 0.01) return vec3(0.0);
-    vec3 c0 = x + offset.xyz + 48.0*uNoiseShift0;
+    vec3 c0 = x + textureLod(offsets0_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift0;
     vec3 c1 = x + textureLod(offsets1_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift1;
     vec3 sum = vec3(0.0);
     float frequency = 1.0/3.0;  // of the largest vortices, per voxel
