@@ -1265,59 +1265,86 @@ vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start, i
 vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start) { return coneRadiance(pos, dir, aperture, start, 1.0); }
 `,
 
+'render-intensity-average': `
+// The average of the rays for each direction found by render-intensity, and over time
+
+uniform sampler2D rays_sampler;
+uniform sampler2D previous_sampler;
+uniform ivec2 uRays;
+uniform float uBlend;
+layout(location = 0) out vec4 intensity_out;
+
+void main()
+{
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec3 L = vec3(0.0);
+    for (int j=0; j<uRays.y; ++j)
+        for (int i=0; i<uRays.x; ++i)
+            L += texelFetch(rays_sampler, p*uRays + ivec2(i, j), 0).rgb;
+    L /= float(uRays.x*uRays.y);
+    intensity_out = vec4(mix(texelFetch(previous_sampler, p, 0).rgb, L, uBlend), 1.0);
+}
+`,
+
 'render-intensity': `
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 // How bright the fireball looks from each direction, far away. It is often hidden by smoke, except for some cracks which are too narrow for
 // the light grid to resolve, so look at it from outside at full resolution. The result is the average radiance of a disc around
-// its center, and is averaged over time.
+// its center. Each pixel of this image is one ray. Those for the same direction are next to each other, and are averaged afterwards
+// (see render-intensity-average.glsl).
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
-uniform sampler2D previous_sampler;
 uniform sampler3D shadow_sampler;    // (see render-indirect.glsl for these)
 uniform sampler3D fluence_sampler;
 uniform float uMultipleScattering;
 uniform sampler2D fireball_sampler;  // (see render-fireball.glsl)
 uniform vec4  uRandom;
-uniform float uBlend;
+uniform ivec2 uDirections;           // size of the table of directions
+uniform ivec2 uRays;                 // number of rays for each of them
+uniform float uVoxel;                // size of the finest voxels
 
-in vec2 vTexCoord;
-layout(location = 0) out vec4 intensity_out;
+layout(location = 0) out vec4 radiance_out;
 
 void main()
 {
     init();
-    const int RAYS = 32, STEPS = 96;
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    ivec2 direction = p/uRays;
+    p -= direction*uRays;
+    int n = p.x + uRays.x*p.y;
+    int rays = uRays.x*uRays.y;
+
     vec4 fireball = texelFetch(fireball_sampler, ivec2(0), 0);
     float radius = FIREBALL_RADIUS*fireball.w;
-    vec3 dir = mapToDirection(vTexCoord);
+    vec3 dir = mapToDirection((vec2(direction) + 0.5)/vec2(uDirections));
     vec3 u = normalize((abs(dir.y) > 0.9) ? vec3(0.0, -dir.z, dir.y) : vec3(dir.z, 0.0, -dir.x));
     vec3 v = cross(dir, u);
-    float dt = 2.0*radius/float(STEPS);
+
+    // spread evenly over the disc
+    float r = radius*sqrt((float(n) + uRandom.x)/float(rays));
+    float phi = 2.399963*float(n) + 2.0*PI_*uRandom.y;
+    vec3 pos = fireball.xyz + radius*dir + r*(cos(phi)*u + sin(phi)*v);
+    float start = fract(uRandom.z + 0.618034*float(n));
+
+    const int STEPS = 96;
+    float dt = max(2.0*radius/float(STEPS), uVoxel);
     vec3 L = vec3(0.0);
-    for (int n=0; n<((radius > 0.0) ? RAYS : 0); ++n)
+    vec3 Tr = vec3(1.0);
+    for (int i=0; i<STEPS; ++i)
     {
-        // spread evenly over the disc
-        float r = radius*sqrt((float(n) + uRandom.x)/float(RAYS));
-        float phi = 2.399963*float(n) + 2.0*PI_*uRandom.y;
-        vec3 pos = fireball.xyz + radius*dir + r*(cos(phi)*u + sin(phi)*v);
-        float start = fract(uRandom.z + 0.618034*float(n));
-        vec3 Tr = vec3(1.0);
-        for (int i=0; i<STEPS; ++i)
-        {
-            vec3 uvw = (pos - (float(i) + start)*dt*dir - uVolMin)/uL;
-            if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) continue;
-            vec3 extinction, scattering, emission;
-            evaluateMedium(uvw, extinction, scattering, emission);
-            vec3 dTr = exp(-extinction*dt);
-            vec3 light = uSunLight*exp(-textureLod(shadow_sampler, uvw, 0.0).rgb) + uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb;
-            L += Tr*(emission + scattering*light/(4.0*PI_))*mix((1.0 - dTr)/max(extinction, vec3(1.0e-12)), vec3(dt), lessThan(extinction*dt, vec3(1.0e-4)));
-            Tr *= dTr;
-            if (max(Tr.x, max(Tr.y, Tr.z)) < 0.01) break;
-        }
+        float t = (float(i) + start)*dt;
+        if (t >= 2.0*radius) break;
+        vec3 uvw = (pos - t*dir - uVolMin)/uL;
+        if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) continue;
+        vec3 extinction, scattering, emission;
+        evaluateMedium(uvw, extinction, scattering, emission);
+        vec3 dTr = exp(-extinction*dt);
+        vec3 light = uSunLight*exp(-textureLod(shadow_sampler, uvw, 0.0).rgb) + uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb;
+        L += Tr*(emission + scattering*light/(4.0*PI_))*mix((1.0 - dTr)/max(extinction, vec3(1.0e-12)), vec3(dt), lessThan(extinction*dt, vec3(1.0e-4)));
+        Tr *= dTr;
+        if (max(Tr.x, max(Tr.y, Tr.z)) < 0.01) break;
     }
-    L /= float(RAYS);
-    vec3 previous = texelFetch(previous_sampler, ivec2(gl_FragCoord.xy), 0).rgb;
-    intensity_out = vec4(clamp(mix(previous, L, uBlend), vec3(0.0), vec3(6.0e4)), 1.0);
+    radiance_out = vec4(clamp(L, vec3(0.0), vec3(6.0e4)), 1.0);
 }
 `,
 
@@ -2658,6 +2685,130 @@ void main()
 }
 `,
 
+'render-upsample': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Builds up a detailed image while everything is moving.
+//
+// There is only time to take a few samples for each new image, and they are noisy. So they are spread out on a coarser grid of pixels, which is shifted
+// slightly each time. This combines them with the previous result, after moving that to allow for the motion of the camera and the gas. If it no longer
+// agrees with the new samples nearby, it is brought into their range. (See "A Survey of Temporal Antialiasing Techniques", Yang, Liu & Salvi, 2020)
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+layout(location = 0) out vec4 result_out; // the color, and how many samples went into it (up to a limit)
+
+uniform sampler2D image_sampler;     // the new samples, and the distance to what they show (negative if that is gas)
+uniform sampler2D history_sampler;   // the previous result
+uniform sampler2D exposure_sampler;
+uniform bool  uAutoExposure;
+uniform float uExposure;
+uniform vec2  uImageSize;            // in pixels
+uniform vec2  uOutputSize;
+uniform vec2  uJitter;               // where the new samples are within their pixels
+uniform bool  uKeep;                 // is the previous result any use?
+
+uniform vec3  uCamPos;               // the camera, now and for the previous result
+uniform vec3  uCamDir;
+uniform vec3  uCamX;
+uniform vec3  uCamY;
+uniform float uTanHalfFov;
+uniform vec3  uOldPos;
+uniform vec3  uOldDir;
+uniform vec3  uOldX;
+uniform vec3  uOldY;
+uniform float uOldTanHalfFov;
+
+uniform sampler3D V_sampler;         // velocity of the gas
+uniform vec3  uVolMin;
+uniform vec3  uL;
+uniform float uElapsed;              // time simulated since the previous result
+
+// Average in a space where the brightest samples do not count for more than what can be seen of them
+float gain;
+vec3 squash(in vec3 c)   { return c/(1.0 + gain*max(c.r, max(c.g, c.b))); }
+vec3 unsquash(in vec3 c) { return c/max(1.0e-4, 1.0 - gain*max(c.r, max(c.g, c.b))); }
+
+// Sharper than bilinear interpolation (this is a Catmull-Rom spline, without its corners, see "Filmic SMAA", Jimenez, 2016)
+vec4 sampleHistory(in vec2 x)
+{
+    vec2 center = floor(x - 0.5) + 0.5;
+    vec2 f = x - center;
+    vec2 w0 = f*(-0.5 + f*(1.0 - 0.5*f));
+    vec2 w1 = 1.0 + f*f*(-2.5 + 1.5*f);
+    vec2 w2 = f*(0.5 + f*(2.0 - 1.5*f));
+    vec2 w3 = f*f*(-0.5 + 0.5*f);
+    vec2 w12 = w1 + w2;
+    vec2 a = (center - 1.0)/uOutputSize, b = (center + w2/w12)/uOutputSize, c = (center + 2.0)/uOutputSize;
+    vec4 sum = textureLod(history_sampler, vec2(b.x, a.y), 0.0)*w12.x*w0.y + textureLod(history_sampler, vec2(a.x, b.y), 0.0)*w0.x*w12.y +
+               textureLod(history_sampler, b, 0.0)*w12.x*w12.y + textureLod(history_sampler, vec2(c.x, b.y), 0.0)*w3.x*w12.y +
+               textureLod(history_sampler, vec2(b.x, c.y), 0.0)*w12.x*w3.y;
+    return max(vec4(0.0), sum/(w12.x*(w0.y + w12.y + w3.y) + (w0.x + w3.x)*w12.y));
+}
+
+void main()
+{
+    float stops = uExposure;
+    if (uAutoExposure) stops += log2(0.18) - texelFetch(exposure_sampler, ivec2(0), 0).x/log(2.0);
+    gain = exp2(stops);
+
+    // The new samples around here
+    vec2 ratio = uOutputSize/uImageSize;
+    vec2 p = gl_FragCoord.xy/ratio;
+    ivec2 center = ivec2(floor(p - uJitter + 0.5));
+    ivec2 last = ivec2(uImageSize) - 1;
+    vec3 mean = vec3(0.0), square = vec3(0.0), close = vec3(0.0);
+    float total = 0.0, weight = 0.0, depth = 0.0;
+    for (int j=-1; j<=1; ++j)
+        for (int i=-1; i<=1; ++i)
+        {
+            ivec2 q = center + ivec2(i, j);
+            vec4 s = texelFetch(image_sampler, clamp(q, ivec2(0), last), 0);
+            vec3 c = squash(s.rgb);
+            vec2 d = vec2(q) + uJitter - p;
+            float w = exp(-1.5*dot(d, d));
+            mean += w*c;
+            square += w*c*c;
+            total += w;
+
+            // Only those which are really within this pixel, or nearly, are added to the result
+            d *= ratio;
+            w = exp(-2.0*dot(d, d));
+            close += w*c;
+            weight += w;
+            if (i == 0 && j == 0) depth = s.a;
+        }
+    mean /= total;
+    vec3 deviation = sqrt(max(vec3(0.0), square/total - mean*mean));
+
+    // Where was this before?
+    float aspect = uOutputSize.x/uOutputSize.y;
+    vec2 ndc = 2.0*gl_FragCoord.xy/uOutputSize - 1.0;
+    vec3 x = uCamPos + abs(depth)*normalize(uCamDir + uTanHalfFov*(ndc.x*aspect*uCamX + ndc.y*uCamY));
+    if (depth < 0.0) x -= uElapsed*textureLod(V_sampler, (x - uVolMin)/uL, 0.0).xyz;
+    x -= uOldPos;
+    float z = dot(x, uOldDir);
+    vec2 before = (0.5 + 0.5*vec2(dot(x, uOldX)/aspect, dot(x, uOldY))/(max(z, 1.0e-6)*uOldTanHalfFov))*uOutputSize;
+
+    vec3 result = vec3(0.0);
+    float count = 0.0;
+    if (uKeep && z > 0.0 && all(greaterThan(before, vec2(0.0))) && all(lessThan(before, uOutputSize)))
+    {
+        vec2 motion = before - gl_FragCoord.xy;
+        vec4 history = (dot(motion, motion) < 0.01) ? texelFetch(history_sampler, ivec2(gl_FragCoord.xy), 0) : sampleHistory(before);
+        vec3 previous = squash(history.rgb);
+        vec3 range = 1.3*deviation + 0.004;
+        result = clamp(previous, mean - range, mean + range);
+        float changed = length(result - previous)/(length(range) + 0.02);
+        count = min(history.a, (depth < 0.0) ? 4.0 : 8.0)/(1.0 + 2.0*changed);
+    }
+
+    // Until there are enough, make up the rest from further away
+    float missing = max(0.0, 0.5 - count - weight);
+    result = (result*count + close + mean*missing)/(count + weight + missing);
+    result_out = vec4(clamp(unsquash(result), vec3(0.0), vec3(6.0e4)), count + weight);
+    if (any(isnan(result_out))) result_out = vec4(0.0);
+}
+`,
+
 'render-view': `
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 // Shared by the passes which draw the image (render-scene and render-volume): the camera, and the air between it and whatever it sees
@@ -2670,6 +2821,7 @@ uniform vec3  uCamX;
 uniform vec3  uCamY;
 uniform float uTanHalfFov;
 uniform int   uSampleIndex;
+uniform vec2  uJitter;             // where to take the sample within each pixel, or negative to choose at random
 uniform bool  uTransparent;        // leave out the background, and store the opacity of the volume
 
 uniform vec3  uAirScattering;      // extinction by the air at the ground, for each color, per meter
@@ -2691,7 +2843,9 @@ vec3 cameraRay()
 {
     rngState = (uint(gl_FragCoord.x)*1973u + uint(gl_FragCoord.y)*9277u + uint(uSampleIndex)*26699u) | 1u;
     rand();
-    vec2 ndc = 2.0*(floor(gl_FragCoord.xy) + vec2(rand(), rand()))/uResolution - 1.0;
+    vec2 jitter = vec2(rand(), rand());
+    if (uJitter.x >= 0.0) jitter = uJitter;
+    vec2 ndc = 2.0*(floor(gl_FragCoord.xy) + jitter)/uResolution - 1.0;
     return normalize(uCamDir + uTanHalfFov*(ndc.x*uResolution.x/uResolution.y*uCamX + ndc.y*uCamY));
 }
 
@@ -2724,6 +2878,7 @@ vec3 horizonRadiance(in vec3 dir)
 layout(location = 0) out vec4 radiance_out;
 
 uniform float uBlend;              // weight of this sample relative to those accumulated so far
+uniform bool  uStoreDistance;      // in the last channel (see render-upsample.glsl)
 uniform sampler2D radiance_sampler;
 uniform sampler2D scene_sampler;   // the radiance of whatever is behind the gas, and its distance
 
@@ -2796,7 +2951,8 @@ void main()
     if (hit && t1 > t0)
     {
         float phase = phaseFunction(dot(dir, uSunDir), uAnisotropy);
-        float h = uStepSize*uVoxel;
+        float pixel = 1.4*uTanHalfFov/uResolution.y; // (there is no point in steps which are much smaller than this, relative to the distance)
+        float h = max(uStepSize*uVoxel, pixel*t0);
         float hLight = uL.x/float(uLightN.x);
         float t = t0;
         float dt = h*rand();
@@ -2841,6 +2997,7 @@ void main()
                 if (max(Tr.x, max(Tr.y, Tr.z)) < 0.003) { Tr = vec3(0.0); break; }
             }
             t += dt;
+            h = max(uStepSize*uVoxel, pixel*t);
 
             // Take smaller steps through dense regions to resolve their surfaces, and larger ones once most of the light is blocked
             dt = h*clamp(0.6/max(1.0e-6, density*h), 0.3, 1.0)*mix(3.0, 1.0, max(Tr.x, max(Tr.y, Tr.z)));
@@ -2859,8 +3016,9 @@ void main()
     L = clamp(L, vec3(0.0), vec3(6.0e4));
     if (any(isnan(L))) L = vec3(0.0);
     float alpha = (uTransparent && behind.a > 1.0e8) ? dot(opacity, vec3(1.0/3.0)) : 1.0;
-    vec4 previous = texelFetch(radiance_sampler, ivec2(gl_FragCoord.xy), 0);
-    radiance_out = mix(previous, vec4(L, alpha), uBlend);
+    if (uStoreDistance) alpha = (meanWeight > 0.0 && dot(opacity, vec3(1.0/3.0)) > 0.4) ? -min(meanDepth/meanWeight, 6.0e4) : min(behind.a, 6.0e4);
+    radiance_out = vec4(L, alpha);
+    if (uBlend < 1.0) radiance_out = mix(texelFetch(radiance_sampler, ivec2(gl_FragCoord.xy), 0), radiance_out, uBlend);
 }
 `,
 

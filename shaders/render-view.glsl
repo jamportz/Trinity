@@ -9,6 +9,7 @@ uniform vec3  uCamX;
 uniform vec3  uCamY;
 uniform float uTanHalfFov;
 uniform int   uSampleIndex;
+uniform vec2  uJitter;             // where to take the sample within each pixel, or negative to choose at random
 uniform bool  uTransparent;        // leave out the background, and store the opacity of the volume
 
 uniform vec3  uAirScattering;      // extinction by the air at the ground, for each color, per meter
@@ -30,7 +31,9 @@ vec3 cameraRay()
 {
     rngState = (uint(gl_FragCoord.x)*1973u + uint(gl_FragCoord.y)*9277u + uint(uSampleIndex)*26699u) | 1u;
     rand();
-    vec2 ndc = 2.0*(floor(gl_FragCoord.xy) + vec2(rand(), rand()))/uResolution - 1.0;
+    vec2 jitter = vec2(rand(), rand());
+    if (uJitter.x >= 0.0) jitter = uJitter;
+    vec2 ndc = 2.0*(floor(gl_FragCoord.xy) + jitter)/uResolution - 1.0;
     return normalize(uCamDir + uTanHalfFov*(ndc.x*uResolution.x/uResolution.y*uCamX + ndc.y*uCamY));
 }
 

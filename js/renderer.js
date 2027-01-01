@@ -10,7 +10,8 @@
 *
 * and the light of a fireball, as seen from far away, in a small table of how bright it looks from each direction (intensity).
 *
-* While the simulation is paused, the image is progressively refined by averaging over many samples per pixel.
+* While the simulation is paused, the image is progressively refined by averaging over many samples per pixel. While it is running there is only
+* time for one sample per pixel, at a lower resolution, so these are combined with those of the previous images (see render-upsample.glsl).
 *
 * @constructor
 */
@@ -20,12 +21,17 @@ var Renderer = function()
 
     this.kernels = {};
     this.programs = {};
+    this.new_kernels = {};              // those which are still being compiled
+    this.new_programs = {};
     this.compiled_successfully = false;
     this.spp = 0;                       // number of samples accumulated in the image so far
     this.sample_index = 0;              // for random number generation
     this.fields_dirty = true;           // has the gas, or any setting which affects its appearance, changed?
     this.lighting_age = 0;              // number of iterations of the indirect lighting since it was last reset
-    this.resolution_scale = 1.0;        // render at a lower resolution than the canvas if less than 1
+    this.sample_scale = 1.0;            // while running, the resolution at which to take samples, relative to the canvas,
+    this.output_scale = 1.0;            // and that of the image which is built up from them
+    this.workload = 1.0;                // fraction of those samples to take (see Trinity.adapt_workload)
+    this.history_valid = false;         // has such an image been started?
     this.domain_key = '';
     this.transparent = false;           // leave out the background?
 
@@ -34,7 +40,10 @@ var Renderer = function()
     this.sky = new GLU.RenderTarget([new GLU.Texture([128, 96], 'rgba16f', {linear: true})]);
     this.fireball = new GLU.RenderTarget([new GLU.Texture([1, 1], GLU.fullFloat ? 'rgba32f' : 'rgba16f')]);
     this.intensity = [0, 1].map(() => new GLU.RenderTarget([new GLU.Texture([16, 16], 'rgba16f', {linear: true})]));
+    this.rays = new GLU.RenderTarget([new GLU.Texture([16*Renderer.RAYS[0], 16*Renderer.RAYS[1]], 'rgba16f')]);
 }
+
+Renderer.RAYS = [8, 4]; // number of rays to trace towards the fireball from each direction, in each image (see render-intensity.glsl)
 
 Renderer.defaultSettings = function()
 {
@@ -107,9 +116,12 @@ Renderer.programOptions = function()
     return options;
 }
 
+/** Start to compile everything which depends on the scene, and has changed. Call finishShaders afterwards (see GLU.Program) */
 Renderer.prototype.compileShaders = function()
 {
     this.compiled_successfully = false;
+    Solver.discard(this.new_kernels);
+    Solver.discard(this.new_programs);
 
     let common   = Renderer.programOptions() + Shaders['render-common'] + Shaders['atmosphere'] + Shaders['ground'];
     let user     = trinity.getProgramGlsl(['common', 'collide', 'render']);
@@ -121,20 +133,15 @@ Renderer.prototype.compileShaders = function()
         'opacity':  ['', { slab: 8 }],
         'proxy':    [common + user + Shaders['render-medium'], { slab: 4, fields: 2, preamble: 'init();' }],
         'emission': [common + user + bricks + billows + Shaders['render-medium'], { slab: 4, preamble: 'init();' }],
-        'shadow':   [common, { slab: 4 }],
+        'shadow':   [common, { slab: 8 }],
         'fluence':  [indirect, { slab: 4 }]
     };
     for (const name in kernels)
     {
         let [prefix, kernelOptions] = kernels[name];
         let source = prefix + Shaders['render-' + name];
-        let existing = this.kernels[name];
-        if (existing && existing.source == source) continue;
-        let kernel = new GLU.Kernel(name, source, kernelOptions);
-        if (!kernel.ok) return;
-        kernel.source = source;
-        if (existing) existing.dispose();
-        this.kernels[name] = kernel;
+        if (this.kernels[name] && this.kernels[name].source == source) continue;
+        this.new_kernels[name] = Object.assign(new GLU.Kernel(name, source, kernelOptions), { source: source });
     }
 
     let view = indirect + Shaders['render-view'] + user;
@@ -150,6 +157,8 @@ Renderer.prototype.compileShaders = function()
         'volume':     view + bricks + billows + Shaders['render-medium'] + Shaders['render-volume'],
         'fireball':   Shaders['render-fireball'],
         'intensity':  common + user + bricks + billows + Shaders['render-medium'] + Shaders['render-intensity'],
+        'average':    Shaders['render-intensity-average'],
+        'upsample':   Shaders['render-upsample'],
         'ground':     indirect + Shaders['render-ground'],
         'sky':        Shaders['render-sky'],
         'bloom-down': Shaders['render-bloom-down'],
@@ -161,15 +170,25 @@ Renderer.prototype.compileShaders = function()
     for (const name in programs)
     {
         let source = programs[name];
-        let existing = this.programs[name];
-        if (existing && existing.source == source) continue;
-        let program = new GLU.Program(name, source, (name == 'lines') ? Shaders['render-lines-vertex'] : undefined);
-        if (!program.program) return;
-        program.source = source;
-        if (existing) existing.dispose();
-        this.programs[name] = program;
+        if (this.programs[name] && this.programs[name].source == source) continue;
+        this.new_programs[name] = Object.assign(new GLU.Program(name, source, (name == 'lines') ? Shaders['render-lines-vertex'] : undefined), { source: source });
     }
+}
 
+/** Would finishShaders return at once? */
+Renderer.prototype.shadersReady = function()
+{
+    return [this.new_kernels, this.new_programs].every(table => Object.values(table).every(program => program.isReady()));
+}
+
+/** Wait until everything has been compiled, and start to use it if there were no errors */
+Renderer.prototype.finishShaders = function()
+{
+    for (const table of [this.new_kernels, this.new_programs])
+        for (const name in table)
+            if (!table[name].finish()) return;
+    Solver.replace(this.kernels, this.new_kernels);
+    Solver.replace(this.programs, this.new_programs);
     this.compiled_successfully = true;
     this.reset();
 }
@@ -178,28 +197,27 @@ Renderer.prototype.compileShaders = function()
 // Resources
 ///////////////////////////////////////////////////////////////
 
-/** Set the size of the canvas in pixels */
-Renderer.prototype.resize = function(width, height)
+/** Set the resolution at which to take samples, and that of the image built up from them (if it is higher), relative to the canvas */
+Renderer.prototype.setResolutionScale = function(sample_scale, output_scale=sample_scale)
 {
-    this.width = width;
-    this.height = height;
-    this.allocateImages();
-}
-
-Renderer.prototype.setResolutionScale = function(scale)
-{
-    if (scale == this.resolution_scale) return;
-    this.resolution_scale = scale;
+    this.sample_scale = sample_scale;
+    this.output_scale = Math.max(sample_scale, output_scale);
     this.allocateImages();
 }
 
 Renderer.prototype.allocateImages = function()
 {
-    let size = [this.width, this.height].map(x => Math.max(1, Math.round(x*this.resolution_scale)));
-    if (this.image_size && this.image_size[0] == size[0] && this.image_size[1] == size[1]) return;
+    let scaled = scale => [this.width, this.height].map(x => Math.max(1, Math.round(x*scale)));
+    let size = scaled(this.sample_scale);
+    let output = scaled(this.output_scale);
+    let key = [size, output].join();
+    if (key == this.images_key) return;
+    this.images_key = key;
+    this.full_image_size = size;
     this.image_size = size;
+    this.output_size = output;
 
-    for (const target of [].concat(this.images || [], this.scene || [], this.bloomDown || [], this.bloomUp || [])) target.dispose();
+    for (const target of [].concat(this.images || [], this.scene || [], this.history || [], this.bloomDown || [], this.bloomUp || [])) target.dispose();
 
     let format = (GLU.fullFloat && GLU.floatLinearExt) ? 'rgba32f' : 'rgba16f';
     this.images = [0, 1].map(() => {
@@ -209,10 +227,12 @@ Renderer.prototype.allocateImages = function()
         return new GLU.RenderTarget([t]);
     });
     this.scene = new GLU.RenderTarget([new GLU.Texture(size, GLU.fullFloat ? 'rgba32f' : 'rgba16f')]);
+    this.history = null; // (only needed while running, see buildUp)
+    this.history_valid = false;
 
     this.bloomDown = [];
     this.bloomUp = [];
-    let [w, h] = size;
+    let [w, h] = output;
     while (Math.min(w, h) > 8 && this.bloomDown.length < 8)
     {
         w = Math.ceil(w/2);
@@ -271,6 +291,7 @@ Renderer.prototype.resetLighting = function()
     this.reset();
     this.lighting_age = 0;
     this.exposure_age = 0;
+    this.history_valid = false;
 }
 
 Renderer.prototype.getSunDirection = function()
@@ -418,22 +439,27 @@ Renderer.prototype.updateLighting = function*(running)
     }
 
     // Each iteration of the indirect lighting accounts for one more bounce, so a new scene needs a few to get going.
-    // After that it keeps up with the changes from frame to frame.
-    let iterations = (this.lighting_age == 0) ? 6 : 1;
+    // After that it keeps up with the changes from frame to frame (and it is enough to do this for every other one).
+    let iterations = (this.lighting_age == 0) ? 6 : (running && this.lighting_age > 10 && this.sample_index % 2) ? 0 : 1;
     let cones = Math.min(24, Math.max(10, Math.round(1.5e6/this.fluenceN.reduce((a, b) => a*b))));
+    let solver = trinity.getSolver();
     for (let n=0; n<iterations; ++n)
     {
-        let blend = (this.lighting_age < 4) ? 1.0/(1.0 + 0.5*this.lighting_age) : 0.25;
+        let blend = (this.lighting_age < 4) ? 1.0/(1.0 + 0.5*this.lighting_age) : 0.35;
         if (!running) blend = Math.max(0.02, Math.min(blend, 1.0/(1.0 + 0.5*this.spp)));
         let u = Object.assign({}, this.uniforms, {
             fluence_sampler: this.fluence[0], ground_sampler: this.groundMap[0].textures[0], fireball_sampler: this.fireball.textures[0],
             uRotation: Renderer.randomRotation(), uRandom: [Math.random(), Math.random(), Math.random(), Math.random()], uBlend: blend, uCones: cones });
+        this.rays.bind();
+        this.programs['intensity'].bind().set(u).set({ uDirections: this.intensity[0].size, uRays: Renderer.RAYS, uVoxel: Renderer.finestVoxel(solver) });
+        GLU.drawFullscreen();
         this.intensity[1].bind();
-        this.programs['intensity'].bind().set(u).set({ previous_sampler: this.intensity[0].textures[0], uBlend: (this.lighting_age < 8) ? 1.0/(1.0 + this.lighting_age) : 0.5*blend });
+        this.programs['average'].bind().set({ rays_sampler: this.rays.textures[0], previous_sampler: this.intensity[0].textures[0], uRays: Renderer.RAYS,
+                                              uBlend: (this.lighting_age < 8) ? 1.0/(1.0 + this.lighting_age) : 0.5*blend });
         GLU.drawFullscreen();
         this.intensity.reverse();
         u.intensity_sampler = this.intensity[0].textures[0];
-        yield 8.0e6;
+        yield 3.0e6;
         for (const work of this.kernels['fluence'].jobs([this.fluence[1]], u)) yield 2.5*cones*work;
         if (this.settings.ground)
         {
@@ -446,6 +472,20 @@ Renderer.prototype.updateLighting = function*(running)
         this.fluence.reverse();
         this.lighting_age++;
     }
+}
+
+/** Size of the smallest voxels of the gas */
+Renderer.finestVoxel = function(solver)
+{
+    return solver.getDomain().dL/(solver.getBricks() ? solver.getBricks().scale : 1.0);
+}
+
+/** Terms of a sequence of numbers between 0 and 1 which are spread as evenly as possible, given a prime number */
+Renderer.halton = function(n, base)
+{
+    let x = 0.0;
+    for (let f=1.0/base; n>0; n=Math.floor(n/base), f/=base) x += f*(n % base);
+    return x;
 }
 
 /** Render everything in one go */
@@ -470,6 +510,7 @@ Renderer.prototype.renderJobs = function*(solver)
     let running = !solver.paused;
     if (!running && this.spp >= S.max_spp)
         return;
+    let building = running && !trinity.getRecorder().active && !trinity.fixed_size; // (see buildUp)
 
     let domain = solver.getDomain();
     this.allocateLighting(domain);
@@ -493,6 +534,11 @@ Renderer.prototype.renderJobs = function*(solver)
     let camX = new THREE.Vector3().crossVectors(camDir, camUp).normalize();
     let air = (S.sky == 'atmosphere') ? 1.0 : 0.0;
 
+    // While running, all samples are at the same place within their pixels
+    this.image_size = this.full_image_size.map(x => building ? Math.max(1, Math.ceil(x*this.workload)) : x);
+    let phase = 1 + this.sample_index % 64;
+    let jitter = building ? [Renderer.halton(phase, 2), Renderer.halton(phase, 3)] : [-1.0, -1.0];
+
     // Raymarch, in horizontal bands so that each draw call is short
     let viewUniforms = Object.assign({ uHills: [0.0, 0.03] }, this.uniforms, {
         uResolution: this.image_size,
@@ -501,7 +547,9 @@ Renderer.prototype.renderJobs = function*(solver)
         uCamX: camX.toArray(),
         uCamY: camUp.toArray(),
         uTanHalfFov: Math.tan(0.5*camera.fov*Math.PI/180.0),
-        uVoxel: domain.dL/(solver.getBricks() ? solver.getBricks().scale : 1.0),
+        uJitter: jitter,
+        uStoreDistance: building,
+        uVoxel: Renderer.finestVoxel(solver),
         uStepSize: S.step_size,
         uShadowSteps: running ? Math.min(S.shadow_steps, trinity.fast_shadows || 5) : S.shadow_steps,
         uAirScattering: [5.802e-6, 13.558e-6, 33.1e-6].map(x => air*x), // (as in render-sky.glsl)
@@ -522,7 +570,7 @@ Renderer.prototype.renderJobs = function*(solver)
     let rows = Math.max(16, Math.ceil(2.0e5/width));
     for (let n=0; n<S.spp_per_frame; ++n)
     {
-        let sample = { radiance_sampler: this.images[0].textures[0], scene_sampler: this.scene.textures[0], uSampleIndex: this.sample_index++, uBlend: 1.0/(this.spp + 1.0) };
+        let sample = { radiance_sampler: this.images[0].textures[0], scene_sampler: this.scene.textures[0], uSampleIndex: this.sample_index++, uBlend: building ? 1.0 : 1.0/(this.spp + 1.0) };
         for (let y=0; y<height; y+=rows)
             for (const [target, program] of [[this.scene, 'scene'], [this.images[1], 'volume']])
             {
@@ -537,16 +585,35 @@ Renderer.prototype.renderJobs = function*(solver)
         this.images.reverse();
         this.spp++;
     }
+    if (building) this.buildUp(solver, viewUniforms);
 
     this.display(running);
     if (S.show_bounds && !this.transparent) this.drawBounds(camera, domain);
+}
+
+/** Combine the latest samples with the previous image (see render-upsample.glsl) */
+Renderer.prototype.buildUp = function(solver, view)
+{
+    if (!this.history) this.history = [0, 1].map(() => new GLU.RenderTarget([new GLU.Texture(this.output_size, 'rgba16f', {linear: true})]));
+    let S = this.settings;
+    let old = this.history_valid ? this.previous_view : view;
+    this.history[1].bind();
+    this.programs['upsample'].bind().set(view).set({
+        image_sampler: this.images[0].textures[0], history_sampler: this.history[0].textures[0], exposure_sampler: this.exposure[0].textures[0],
+        uAutoExposure: S.auto_exposure && this.exposure_age > 0, uExposure: S.exposure, uImageSize: this.image_size, uOutputSize: this.output_size, uKeep: this.history_valid,
+        uOldPos: old.uCamPos, uOldDir: old.uCamDir, uOldX: old.uCamX, uOldY: old.uCamY, uOldTanHalfFov: old.uTanHalfFov,
+        V_sampler: solver.getVelocity(), uElapsed: this.history_valid ? Math.max(0.0, solver.time - old.uTime) : 0.0 });
+    GLU.drawFullscreen();
+    this.history.reverse();
+    this.previous_view = view;
+    this.history_valid = true;
 }
 
 /** Post-process the image, and show it on the canvas (or write it to another render target) */
 Renderer.prototype.display = function(running, target=null)
 {
     let S = this.settings;
-    let image = this.images[0].textures[0];
+    let image = (this.history_valid && running) ? this.history[0].textures[0] : this.images[0].textures[0];
     let bloom = image;
     let levels = this.bloomDown.length;
     if ((S.bloom > 0.0 || S.auto_exposure) && levels > 1)
@@ -574,7 +641,7 @@ Renderer.prototype.display = function(running, target=null)
             this.exposure[1].bind();
             this.programs['exposure'].bind().set({
                 image_sampler: this.bloomDown[levels-1].textures[0], exposure_sampler: this.exposure[0].textures[0],
-                uAdaptation: this.exposure_age ? S.adaptation : 1.0, uHighlights: S.highlights });
+                uAdaptation: this.exposure_age ? S.adaptation*trinity.getSolver().haste : 1.0, uHighlights: S.highlights });
             GLU.drawFullscreen();
             this.exposure.reverse();
             this.exposure_age = (this.exposure_age || 0) + 1;

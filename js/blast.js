@@ -21,6 +21,8 @@ var Blast = function(N)
     this.current = 0;
 }
 
+Blast.CFL = 0.75; // the furthest that a sound wave is allowed to travel in one substep, in voxels
+
 /** Returns whether there was enough memory */
 Blast.prototype.allocate = function()
 {
@@ -30,6 +32,7 @@ Blast.prototype.allocate = function()
         return this.textures;
     });
     if (!ok) { this.textures = []; return false; }
+    this.requested = false;
     this.speed = new GLU.RenderTarget([new GLU.Texture([N[0], N[1]], 'rgba32f')]);
     return true;
 }
@@ -60,12 +63,20 @@ Blast.prototype.update = function*(solver, name, uniforms)
     this.current = 1 - this.current;
 }
 
-/** Read back the highest wave speed. This also finds the shock front along the ground: its distance from the center, and the pressure there */
+/** Ask for the highest speed at which anything can travel, which the next step needs. Doing this early means that it does not have to wait for it */
+Blast.prototype.requestSpeed = function*(solver)
+{
+    yield* solver.kernels['blast-speed'].request(this.speed, Object.assign({}, solver.uniforms_grid, this.getUniforms()));
+    this.requested = true;
+}
+
+/** Find that speed. This also finds the shock front along the ground: its distance from the center, and the pressure there */
 Blast.prototype.measureSpeed = function*(solver)
 {
-    yield* solver.run('blast-speed', this.speed, this.getUniforms());
+    if (!this.requested) yield* this.requestSpeed(solver);
+    this.requested = false;
     let width = this.speed.size[0];
-    let data = this.speed.read(new Float32Array(4*width*this.speed.size[1]));
+    let data = yield* this.speed.receive(new Float32Array(4*width*this.speed.size[1]));
     let speed = 0.0;
     for (let i=0; i<data.length; i+=4) speed = Math.max(speed, data[i]);
 
@@ -90,9 +101,9 @@ Blast.prototype.measureSpeed = function*(solver)
 */
 Blast.prototype.step = function*(solver, time, dt)
 {
-    let speed = yield* this.measureSpeed(solver);
+    let speed = this.fastest;
     let h = solver.domainAt(time).dL;
-    let substeps = Math.max(1, Math.ceil(dt*speed/(0.75*h)));
+    let substeps = Math.max(1, Math.ceil(0.9999*dt*speed/(Blast.CFL*h)));
     if (!(substeps < 2000)) { console.warn('[Trinity] the blast solution became unstable'); substeps = 1; }
     this.substeps = substeps;
     let sub = dt/substeps;

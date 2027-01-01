@@ -185,6 +185,7 @@ function main()
     solver.memory_budget = options.memory ? options.memory*1.0e9 : 0.75*os.totalmem();
     solver.output_interval = options.interval || 0.0;
     solver.compileShaders();
+    solver.finishShaders();
     GLU.compile();
     solver.allocate();
     console.log(`Flow: ${solver.N.join('×')}, smoke: ${solver.getFineResolution().join('×')}${solver.bricks ? ` (up to ${(solver.bricks.capacity*4096/1.0e6).toFixed(0)} million voxels stored)` : ''}`);

@@ -13,6 +13,29 @@ var gl;
     // Context setup
     ///////////////////////////////////////////////////
 
+    /**
+    * Get access to the graphics hardware, to draw on the canvas with the given id. For a few seconds after a crash, browsers can refuse this, or provide
+    * a context which does not work. So this keeps trying for a while (with a new canvas each time, since one only ever has a single context).
+    */
+    this.start = async function(id)
+    {
+        if (!window.WebGL2RenderingContext) this.fail("This needs WebGL2, which your browser does not provide.");
+        for (let attempt=0; attempt<14; ++attempt)
+        {
+            let canvas = document.getElementById(id);
+            if (attempt > 0 || this.canvas === canvas)
+            {
+                let fresh = canvas.cloneNode(false);
+                canvas.replaceWith(fresh);
+                canvas = fresh;
+            }
+            if (this.setupGL(canvas)) return;
+            await new Promise(resolve => setTimeout(resolve, 300 + 100*attempt));
+        }
+        this.fail("Your browser is not letting this page use the graphics card. This can happen after something has crashed, in which case closing the page (or the browser) and opening it again should help.");
+    }
+
+    /** Returns whether it worked */
     this.setupGL = function(canvas)
     {
         this.canvas = canvas;
@@ -24,10 +47,14 @@ var gl;
                                                 alpha: false,
                                                 powerPreference: "high-performance" });
         }
-        catch (e) { this.fail(e.message + ". This can't run in your browser."); }
-        if (!_gl) this.fail("This needs WebGL2, which your browser or graphics driver does not provide.");
+        catch (e) { console.warn('[Trinity]', e.message); }
+        if (!_gl || _gl.isContextLost() || !_gl.getSupportedExtensions()) return false;
         this.gl = _gl;
         gl = _gl;
+
+        // Phones and tablets have little memory to spare, and stop any page which takes too much
+        let agent = navigator.userAgent;
+        this.handheld = /iPad|iPhone|iPod|Android|Mobile/i.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1) || /[?&]handheld\b/.test(window.location.search);
 
         // Rendering into floating point textures is essential, since that is how all the simulation state is updated. Phones and tablets often only
         // allow this with 16 bits. The few things which need 32 are then stored as integers with the same bits (see formatInfo, and FLOAT_ACCESS)
@@ -41,21 +68,25 @@ var gl;
                                    gl.getParameter(gl.MAX_COLOR_ATTACHMENTS));
         this.max3D = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
         this.maxTextureBytes = 2.0e9; // (Direct3D allows no more than 2 GB)
-        this.maxTargetBytes = this.fullFloat ? 128 : 64; // (for each pixel, over all the render targets)
 
         // All passes are full-viewport triangles generated from gl_VertexID, so there is no vertex data at all
         this.emptyVAO = gl.createVertexArray();
         this.layeredTargets = new Map();
+        this.emptyFloatTexture = null;
         this.allocatedBytes = 0; // by 3D textures
 
-        // Find out how many layers can really be written at once, since some platforms claim more than they can do
-        while (this.maxTargets > 1 && !canRender(this.maxTargets)) this.maxTargets = Math.floor(this.maxTargets/2);
-        this.maxTargetBytes = Math.min(this.maxTargetBytes, 16*this.maxTargets);
+        // Find out how many layers can really be written at once. Many platforms (such as Apple's) also limit the total size of a pixel in all of them
+        while (this.maxTargets > 1 && !canRender(this.maxTargets, 'rgba16f')) this.maxTargets = Math.floor(this.maxTargets/2);
+        let wide = this.maxTargets;
+        while (wide > 1 && !canRender(wide, 'rgba32f')) wide = Math.floor(wide/2);
+        this.maxTargetBytes = Math.max(16*wide, Math.min(64, 8*this.maxTargets));
+        if (/[?&]narrow\b/.test(window.location.search)) this.maxTargetBytes = Math.min(64, this.maxTargetBytes); // (to test this)
+        return !gl.isContextLost();
     }
 
-    function canRender(count)
+    function canRender(count, format)
     {
-        let texture = new GLU.Texture3D([4, 4, count], 'rgba16f');
+        let texture = new GLU.Texture3D([4, 4, count], format);
         let fbo = gl.createFramebuffer();
         gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
         for (let n=0; n<count; ++n) gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + n, texture.glName, 0, n);
@@ -114,7 +145,8 @@ precision highp usampler3D;
     ///////////////////////////////////////////////////
 
     /**
-    * A linked vertex + fragment shader pair, which knows the type of all its uniforms.
+    * A linked vertex + fragment shader pair, which knows the type of all its uniforms. Drivers can take a long time over this, but most compile several at
+    * once in the background. So this only starts it off, and finish has to be called later (which waits for it, unless isReady).
     * @constructor
     * @param {string} name           - identifies the program in error reports
     * @param {string} fragmentSource - GLSL (without the #version line)
@@ -123,26 +155,47 @@ precision highp usampler3D;
     this.Program = function(name, fragmentSource, vertexSource)
     {
         this.name = name;
-        this.program = null;
-        this.uniforms = {};
+        this.uniforms = null;
+        this.shaders = [[gl.VERTEX_SHADER, vertexSource ? "#version 300 es\n" + vertexSource : FULLSCREEN_VERTEX_SHADER],
+                        [gl.FRAGMENT_SHADER, FRAGMENT_PREAMBLE + floatAccess() + '#line 1\n' + fragmentSource]].map(([type, source]) => {
+            let shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            return shader;
+        });
+        this.program = gl.createProgram();
+        this.shaders.forEach(shader => gl.attachShader(this.program, shader));
+        gl.linkProgram(this.program);
+    }
 
-        let vs = compile(name, gl.VERTEX_SHADER, vertexSource ? "#version 300 es\n" + vertexSource : FULLSCREEN_VERTEX_SHADER);
-        let fs = compile(name, gl.FRAGMENT_SHADER, FRAGMENT_PREAMBLE + floatAccess() + '#line 1\n' + fragmentSource);
-        if (!vs || !fs) return;
+    /** Would finish return at once? */
+    this.Program.prototype.isReady = function()
+    {
+        return !!this.uniforms || !this.program || !GLU.parallelCompileExt || gl.isContextLost() ||
+               gl.getProgramParameter(this.program, GLU.parallelCompileExt.COMPLETION_STATUS_KHR);
+    }
 
-        let program = gl.createProgram();
-        gl.attachShader(program, vs);
-        gl.attachShader(program, fs);
-        gl.linkProgram(program);
-        gl.deleteShader(vs);
-        gl.deleteShader(fs);
+    /** Returns whether it compiled. Otherwise, this reports any errors in the code */
+    this.Program.prototype.finish = function()
+    {
+        if (this.uniforms) return true;
+        let program = this.program;
+        if (!program) return false;
         if (!gl.getProgramParameter(program, gl.LINK_STATUS))
         {
-            trinity.link_error(name, gl.getProgramInfoLog(program));
-            gl.deleteProgram(program);
-            return;
+            let failed = gl.isContextLost();
+            ['vertex', 'fragment'].forEach((type, n) => {
+                if (failed || gl.getShaderParameter(this.shaders[n], gl.COMPILE_STATUS)) return;
+                trinity.compile_error(this.name, type, gl.getShaderInfoLog(this.shaders[n]));
+                failed = true;
+            });
+            if (!failed) trinity.link_error(this.name, gl.getProgramInfoLog(program));
+            this.dispose();
+            return false;
         }
-        this.program = program;
+        this.shaders.forEach(shader => gl.deleteShader(shader));
+        this.shaders = [];
+        this.uniforms = {};
 
         // Record the location and type of each uniform, and give each sampler its own texture unit
         let units = 0;
@@ -160,24 +213,12 @@ precision highp usampler3D;
             }
             this.uniforms[uname] = u;
         }
-    }
-
-    function compile(name, type, source)
-    {
-        let shader = gl.createShader(type);
-        gl.shaderSource(shader, source);
-        gl.compileShader(shader);
-        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS))
-        {
-            trinity.compile_error(name, (type==gl.VERTEX_SHADER) ? 'vertex' : 'fragment', gl.getShaderInfoLog(shader));
-            gl.deleteShader(shader);
-            return null;
-        }
-        return shader;
+        return true;
     }
 
     this.Program.prototype.bind = function()
     {
+        if (!this.uniforms) this.finish();
         gl.useProgram(this.program);
         return this;
     }
@@ -225,8 +266,11 @@ precision highp usampler3D;
 
     this.Program.prototype.dispose = function()
     {
+        this.shaders.forEach(shader => gl.deleteShader(shader));
+        this.shaders = [];
         if (this.program) gl.deleteProgram(this.program);
         this.program = null;
+        this.uniforms = null;
     }
 
     ///////////////////////////////////////////////////
@@ -436,6 +480,36 @@ precision highp usampler3D;
         return out;
     }
 
+    /** Ask for a copy of the contents to be sent back to the CPU, as soon as the GPU has done everything submitted so far */
+    this.RenderTarget.prototype.request = function()
+    {
+        let [w, h] = this.size;
+        let info = this.textures[0].info;
+        let bytes = (info.type == gl.UNSIGNED_BYTE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+        if (!this.copy) this.copy = gl.createBuffer();
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.copy);
+        if (!this.copySize) gl.bufferData(gl.PIXEL_PACK_BUFFER, this.copySize = (bytes ? 4 : 16)*w*h, gl.STREAM_READ);
+        if (info.bits) gl.readPixels(0, 0, w, h, gl.RGBA_INTEGER, gl.UNSIGNED_INT, 0);
+        else gl.readPixels(0, 0, w, h, gl.RGBA, bytes ? gl.UNSIGNED_BYTE : gl.FLOAT, 0);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (this.fence) gl.deleteSync(this.fence);
+        this.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    }
+
+    /** Wait until that arrives, in the form of an array of bytes or floats (4 per texel). This is a generator, see GLU.Kernel.jobs */
+    this.RenderTarget.prototype.receive = function*(out)
+    {
+        while (!GLU.blocking && gl.clientWaitSync(this.fence, 0, 0) == gl.TIMEOUT_EXPIRED) yield GLU.WAIT;
+        gl.deleteSync(this.fence);
+        this.fence = null;
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.copy);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        return out;
+    }
+
     /** Set all texels to zero */
     this.RenderTarget.prototype.clear = function()
     {
@@ -461,6 +535,8 @@ precision highp usampler3D;
     this.RenderTarget.prototype.dispose = function(withTextures=true)
     {
         gl.deleteFramebuffer(this.fbo);
+        if (this.copy) gl.deleteBuffer(this.copy);
+        if (this.fence) gl.deleteSync(this.fence);
         if (withTextures) this.textures.forEach(t => t.dispose());
     }
 
@@ -522,7 +598,6 @@ void main()
 ${calls}}
 `;
         this.program = new GLU.Program(name, source + main);
-        this.ok = (this.program.program !== null);
     }
 
     /**
@@ -617,7 +692,6 @@ ${calls}}
                    + `\nvoid main()\n{\n    evaluate();\n    bits = floatBitsToUint(${output[1]});\n}\n`;
         }
         this.program = new GLU.Program(name, source);
-        this.ok = (this.program.program !== null);
     }
 
     /** Evaluate it, and wait for the results. This is a generator, see GLU.Kernel.jobs. */
@@ -628,6 +702,16 @@ ${calls}}
         GLU.drawFullscreen();
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         yield GLU.SYNC;
+    }
+
+    /** Evaluate it, and ask for the results. These can be collected later with target.receive, by when they have usually arrived already */
+    this.ImageKernel.prototype.request = function*(target, uniforms)
+    {
+        target.bind();
+        this.program.bind().set(uniforms);
+        GLU.drawFullscreen();
+        target.request();
+        yield target.size[0]*target.size[1];
     }
 
     this.ImageKernel.prototype.dispose = function()
@@ -744,7 +828,6 @@ void main()
 ${calls}}
 `;
         this.program = new GLU.Program(name, source + main, BRICK_VERTEX_SHADER);
-        this.ok = (this.program.program !== null);
     }
 
     /** Evaluate the kernel at all the voxels of a list of tiles, writing to a pool (or a list of them). This is a generator, see GLU.Kernel.jobs. */
@@ -795,6 +878,13 @@ ${calls}}
         this.program.dispose();
     }
 
+    // (see GLU.Program)
+    for (const type of [this.Kernel, this.ImageKernel, this.BrickKernel])
+    {
+        type.prototype.isReady = function() { return this.program.isReady(); }
+        type.prototype.finish = function() { return this.program.finish(); }
+    }
+
     // The framebuffers needed to write to all layers of the given textures, a slab at a time (created on demand).
     function getLayeredTargets(textures, slab, level=0)
     {
@@ -837,8 +927,11 @@ ${calls}}
     // GLU.Pacer
     ///////////////////////////////////////////////////
 
-    /** Yielded by a job which needs all its previous GPU work to finish before continuing, e.g. to read back the results */
+    /** Yielded by a job which needs all its previous GPU work to finish before continuing, because it is about to read back the results */
     this.SYNC = 'sync';
+
+    /** Yielded by a job which can not continue until something it asked for has arrived (see GLU.RenderTarget.receive) */
+    this.WAIT = 'wait';
 
     /**
     * Feeds work to the GPU in small batches, just fast enough to keep it busy.
@@ -858,6 +951,7 @@ ${calls}}
         this.pending = 0.0;       // how much there is now
         this.batches = [];
         this.limited = false;     // could it have been given more?
+        this.waiting = false;     // is the job waiting for something?
         this.busySince = 0.0;     // the GPU has been busy since this time,
         this.completed = 0.0;     // and has done this much since then
     }
@@ -910,6 +1004,7 @@ ${calls}}
         this.poll();
         let began = performance.now();
         this.limited = false;
+        this.waiting = false;
         while (true)
         {
             if (this.pending >= this.budget) { this.limited = true; return false; }
@@ -923,6 +1018,7 @@ ${calls}}
             {
                 let next = job.next();
                 if (next.done) { finished = true; break; }
+                if (next.value === GLU.WAIT) { this.waiting = true; break; }
                 if (next.value !== GLU.SYNC) { work += next.value; continue; }
 
                 // The next part of the job starts by reading back the results, which waits for the GPU to catch up. This never takes long
@@ -932,6 +1028,7 @@ ${calls}}
                 this.caughtUp(start);
                 start = performance.now();
                 if (next.done) { finished = true; break; }
+                if (next.value === GLU.WAIT) { this.waiting = true; break; }
                 if (next.value !== GLU.SYNC) work += next.value;
             }
             if (work > 0.0)
@@ -941,6 +1038,7 @@ ${calls}}
                 gl.flush();
             }
             if (finished) return true;
+            if (this.waiting) return false;
         }
     }
 
@@ -948,7 +1046,7 @@ ${calls}}
     this.Pacer.prototype.ready = function()
     {
         this.poll();
-        return this.pending < 0.6*this.budget;
+        return this.waiting || this.pending < 0.6*this.budget;
     }
 
     /** Find out how fast the GPU is at the sort of work which the simulation consists of. Returns the time it takes, in milliseconds, to update a million
@@ -987,7 +1085,10 @@ void kernel(in ivec3 X, out vec4 result)
     /** Run a job to completion without interruption */
     this.complete = function(job)
     {
-        for (const work of job) {}
+        let before = this.blocking;
+        this.blocking = true;
+        try { for (const work of job) {} }
+        finally { this.blocking = before; }
     }
 
     ///////////////////////////////////////////////////

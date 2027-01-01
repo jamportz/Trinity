@@ -21,7 +21,7 @@ const FLAGS = ['-std=c++17', '-O3', '-march=native', '-fPIC', '-shared', '-fno-m
 */
 module.exports = function(options = {})
 {
-    const GLU = { SYNC: 'sync', max3D: 1 << 20, maxTargets: 8, maxTextureBytes: Infinity, allocatedBytes: 0 };
+    const GLU = { SYNC: 'sync', WAIT: 'wait', max3D: 1 << 20, maxTargets: 8, maxTextureBytes: Infinity, allocatedBytes: 0 };
     const cache = options.cache || path.join(os.homedir(), '.cache', 'trinity');
     fs.mkdirSync(cache, { recursive: true });
 
@@ -149,6 +149,7 @@ module.exports = function(options = {})
             else native.readBytes(this.textures[0].pointer, out);
             return out;
         }
+        *receive(out)         { return this.read(out); }
     }
 
     // The tiles to run a kernel on, as [x, y, z within the pool, x, y, z within the virtual grid]
@@ -486,8 +487,15 @@ ${loop}}
             timed(this, () => native.runKernel(this.index, ...args, target.textures.map(t => t.pointer)));
             yield GLU.SYNC;
         }
+        *request(target, uniforms) { yield* this.jobs(target, uniforms); }
         dispose() {}
     };
+
+    for (const type of [GLU.Kernel, GLU.BrickKernel, GLU.ImageKernel])
+    {
+        type.prototype.isReady = () => true;
+        type.prototype.finish = () => true;  // (they are all compiled together, see GLU.compile)
+    }
 
     GLU.complete = function(job)
     {

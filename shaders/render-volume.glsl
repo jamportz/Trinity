@@ -5,6 +5,7 @@
 layout(location = 0) out vec4 radiance_out;
 
 uniform float uBlend;              // weight of this sample relative to those accumulated so far
+uniform bool  uStoreDistance;      // in the last channel (see render-upsample.glsl)
 uniform sampler2D radiance_sampler;
 uniform sampler2D scene_sampler;   // the radiance of whatever is behind the gas, and its distance
 
@@ -77,7 +78,8 @@ void main()
     if (hit && t1 > t0)
     {
         float phase = phaseFunction(dot(dir, uSunDir), uAnisotropy);
-        float h = uStepSize*uVoxel;
+        float pixel = 1.4*uTanHalfFov/uResolution.y; // (there is no point in steps which are much smaller than this, relative to the distance)
+        float h = max(uStepSize*uVoxel, pixel*t0);
         float hLight = uL.x/float(uLightN.x);
         float t = t0;
         float dt = h*rand();
@@ -122,6 +124,7 @@ void main()
                 if (max(Tr.x, max(Tr.y, Tr.z)) < 0.003) { Tr = vec3(0.0); break; }
             }
             t += dt;
+            h = max(uStepSize*uVoxel, pixel*t);
 
             // Take smaller steps through dense regions to resolve their surfaces, and larger ones once most of the light is blocked
             dt = h*clamp(0.6/max(1.0e-6, density*h), 0.3, 1.0)*mix(3.0, 1.0, max(Tr.x, max(Tr.y, Tr.z)));
@@ -140,6 +143,7 @@ void main()
     L = clamp(L, vec3(0.0), vec3(6.0e4));
     if (any(isnan(L))) L = vec3(0.0);
     float alpha = (uTransparent && behind.a > 1.0e8) ? dot(opacity, vec3(1.0/3.0)) : 1.0;
-    vec4 previous = texelFetch(radiance_sampler, ivec2(gl_FragCoord.xy), 0);
-    radiance_out = mix(previous, vec4(L, alpha), uBlend);
+    if (uStoreDistance) alpha = (meanWeight > 0.0 && dot(opacity, vec3(1.0/3.0)) > 0.4) ? -min(meanDepth/meanWeight, 6.0e4) : min(behind.a, 6.0e4);
+    radiance_out = vec4(L, alpha);
+    if (uBlend < 1.0) radiance_out = mix(texelFetch(radiance_sampler, ivec2(gl_FragCoord.xy), 0), radiance_out, uBlend);
 }

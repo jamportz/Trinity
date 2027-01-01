@@ -293,7 +293,7 @@ function place(size, N, camera)
         group: 'Demolition',
         description: 'Explosives cut the legs on one side of each tower in turn. The rest of it has nothing left to stand on.',
         solver: Object.assign({}, solver, grid, {
-            timestep: 1.0/24.0, max_time: 26.0, piece_size: 12.0,
+            timestep: 1.0/24.0, max_time: 26.0, piece_size: 12.0, start_label: 'Detonate',
             structure: { model: 'Cooling towers', size: [352, 128, 192], voxel: 1.0 }
         }),
         renderer: Object.assign({}, renderer, { sunLatitude: 30.0, sunLongitude: 118.0 }),
@@ -398,7 +398,7 @@ vec3 structureColor(in vec3 X, in vec3 normal, in int material, in float shade)
         group: 'Demolition',
         description: 'A house like those in the films of 1953, about a kilometer from a 16 kiloton bomb, at a quarter of its real speed. First the flash scorches the paint, then the shock wave arrives.',
         solver: Object.assign({}, solver, grid, {
-            timestep: 1.0/96.0, max_time: 5.0, piece_size: 1.5, wind_load: 2.5,
+            timestep: 1.0/96.0, max_time: 5.0, piece_size: 1.5, wind_load: 2.5, start_label: 'Detonate',
             structure: { model: 'Nevada test house', size: [51.2, 16.64, 20.48], voxel: 0.16 }
         }),
         renderer: Object.assign({}, renderer, { sunLatitude: 17.0, sunLongitude: 205.0, mountains: true, groundColor: [0.40, 0.31, 0.22], clouds: 0.25, turbidity: 6.0,

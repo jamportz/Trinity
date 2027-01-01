@@ -299,7 +299,7 @@ GUI.prototype.buildSettings = function()
             let S = solver().settings;
             let toggled = (x > 0.0) != (S.billows > 0.0);
             S.billows = x;
-            if (toggled) trinity.compile();
+            if (toggled) trinity.start_compiling();
             trinity.render_dirty();
         }),
         look('Density', 'extinctionScale', { min: -3.0, max: 3.0, hint: 'As a power of ten' }),
@@ -591,7 +591,7 @@ GUI.prototype.update = function()
     let recording = trinity.recorder.active;
     this.playButton.classList.toggle('recording', recording);
     if (recording)              this.playButton.update('stop', 'Stop recording');
-    else if (solver.paused)     this.playButton.update('play', (solver.frame == 0 && solver.settings.start_paused) ? 'Detonate' : 'Play');
+    else if (solver.paused)     this.playButton.update('play', (solver.frame == 0 && solver.settings.start_paused) ? (solver.settings.start_label || 'Start') : 'Play');
     else                        this.playButton.update('pause', 'Pause');
 
     let now = performance.now();

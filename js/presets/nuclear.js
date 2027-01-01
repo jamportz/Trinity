@@ -478,7 +478,7 @@ add('City', 'Hiroshima',
         description: 'What one of these bombs would do to a city. The shock wave, falling buildings, dust and fires are all simulated.',
         solver: Object.assign({}, physics, {
             max_timesteps: 100000, air_pressure: 1.013e5, air_temperature: 293.0, billow_size: 4.0,
-            structure: { city: 'new-york', width: 6000, voxel: 4.0 }, fire_speed: 3.0, always_label: true, start_paused: true
+            structure: { city: 'new-york', width: 6000, voxel: 4.0 }, fire_speed: 3.0, always_label: true, start_paused: true, start_label: 'Detonate'
         }),
         renderer: Object.assign({}, appearance, { sunLatitude: 26.0, sunLongitude: 205.0, turbidity: 10.0, clouds: 0.6, groundColor: [0.27, 0.27, 0.22], exposure: 1.4, highlights: 0.5, saturation: 1.25, contrast: 1.35, bloom: 0.05 }),
         parameters: { humidity: 0.45, dust_color: [0.60, 0.53, 0.45] },

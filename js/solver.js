@@ -21,10 +21,13 @@ var Solver = function()
     this.detail_boost = 1.0;        // the same for the resolution of the smoke relative to the flow (in scenes where they differ)
     this.memory_budget = 2.0e9;     // bytes of GPU memory to use (approximately)
     this.output_interval = 0.0;     // when recording, make sure that the timesteps reach every multiple of this time
+    this.most_substeps = Infinity;  // during a blast, divide any timestep which would need more substeps than this (see js/blast.js)
+    this.haste = 1.0;               // length of the last timestep relative to what it would have been without this
     this.initial_state = null;      // if set, start from this rather than from the "initial" program (see restoreJobs)
 
     this.uniforms_user = {};
     this.kernels = {};
+    this.new_kernels = {};          // those which are still being compiled
     this.compiled_successfully = false;
     this.paused = false;
     this.frame = 0;
@@ -122,6 +125,7 @@ Solver.prototype.commonShader = function()
     return Shaders['sim-common'] + Shaders['atmosphere'] + Shaders['ground'];
 }
 
+/** Start to compile everything which depends on the scene, and has changed. Call finishShaders afterwards (see GLU.Program) */
 Solver.prototype.compileShaders = function()
 {
     this.compiled_successfully = false;
@@ -157,25 +161,25 @@ Solver.prototype.compileShaders = function()
         'initial-scalars':  [initial,   'sim-initial-scalars',  { slab: 4, preamble: init, fields: scalars }],
         'trace':            [common,    'sim-trace',            { slab: 4, fields: 2 }],
         'advect-velocity':  [common,    'sim-advect-velocity',  { slab: 8 }],
-        'advect-scalars':   [entering,  'sim-advect-scalars',   { slab: 4, preamble: S.ambient_inflow ? init : '', fields: scalars }],
+        'advect-scalars':   [entering,  'sim-advect-scalars',   { slab: 8, preamble: S.ambient_inflow ? init : '', fields: scalars }],
         'correct-scalars':  [inject,    'sim-correct-scalars',  { slab: 4, preamble: init, fields: scalars + heating }],
         'vorticity':        [common,    'sim-vorticity',        { slab: 8 }],
         'correct-velocity': [influence, 'sim-correct-velocity', { slab: 4, preamble: init, fields: 2 }],
-        'inject-velocity':  [inject,    'sim-inject-velocity',  { slab: 4, preamble: init }],
+        'inject-velocity':  [inject,    'sim-inject-velocity',  { slab: 8, preamble: init }],
         'coefficients':     [influence, 'sim-coefficients',     { slab: 4, preamble: init, fields: 2 }],
-        'divergence':       [influence, 'sim-divergence',       { slab: 4, preamble: init, precise: 1 }],
+        'divergence':       [influence, 'sim-divergence',       { slab: 8, preamble: init, precise: 1 }],
         'project':          [common,    'sim-project',          { slab: 4, fields: 2 }],
         'noise':            ['',        'sim-noise',            { slab: 8 }],
         'billows':          ['',        'sim-billows',          { slab: 8 }],
-        'surface':          [common,    'sim-surface',          { slab: 4 }],
+        'surface':          [common,    'sim-surface',          { slab: 8 }],
         'coordinates':      [common,    'sim-coordinates',      { slab: 4, fields: 2 }]
     };
     if (S.si_units) programs['budget'] = [common, 'sim-budget', { image: true, precise: 4 }];
     if (this.usesBricks() || this.usesOpenness())
     {
         let render = common + trinity.getProgramGlsl(['common', 'collide', 'render']) + Renderer.programOptions() + Shaders['render-medium'];
-        programs['activity'] = [render, 'sim-activity', { slab: 4, preamble: init }];
-        programs['openness'] = [common, 'sim-openness', { slab: 4 }];
+        programs['activity'] = [render, 'sim-activity', { slab: 8, preamble: init }];
+        programs['openness'] = [common, 'sim-openness', { slab: 8 }];
     }
     if (this.usesBricks())
     {
@@ -184,7 +188,7 @@ Solver.prototype.compileShaders = function()
             'importance':      [common,            'sim-importance',      { image: true }],
             'advect-bricks':   ['#define BRICKS\n' + entering + bricks + turbulent, 'sim-advect-scalars',  { bricks: true, preamble: S.ambient_inflow ? init : '' }],
             'correct-bricks':  ['#define BRICKS\n' + inject + bricks + turbulent,   'sim-correct-scalars', { bricks: true, preamble: init }],
-            'restrict-bricks': [common + bricks,   'sim-restrict-bricks', { slab: 4 }]
+            'restrict-bricks': [common + bricks,   'sim-restrict-bricks', { slab: 8 }]
         });
     }
 
@@ -198,31 +202,60 @@ Solver.prototype.compileShaders = function()
             'blast-speed':   [blast,       'blast-speed',   { image: true, precise: 4 }]
         });
         ['x', 'y', 'z'].forEach((axis, n) => {
-            programs['blast-sweep-' + axis] = [`#define AXIS ${n}\n` + entering + Shaders['blast-common'], 'blast-sweep', { slab: 2, fields: 2, preamble: S.ambient_inflow ? init : '', precise: 4 }];
+            programs['blast-sweep-' + axis] = [`#define AXIS ${n}\n` + entering + Shaders['blast-common'], 'blast-sweep', { slab: 4, fields: 2, preamble: S.ambient_inflow ? init : '', precise: 4 }];
         });
     }
 
     if (S.structure) Object.assign(programs, Structure.kernels(common));
 
-    if (!Multigrid.compile()) return;
+    Multigrid.compile();
+    Solver.discard(this.new_kernels);
     for (const name in programs)
     {
         let [prefix, shader, kernelOptions] = programs[name];
         let source = options + prefix + Shaders[shader];
 
         // Only recompile what changed
-        let existing = this.kernels[name];
-        if (existing && existing.source == source) continue;
+        if (this.kernels[name] && this.kernels[name].source == source) continue;
         let kernel;
         if (kernelOptions.image)       kernel = new GLU.ImageKernel(name, source, kernelOptions);
         else if (kernelOptions.bricks) kernel = new GLU.BrickKernel(name, source, kernelOptions);
         else                           kernel = new GLU.Kernel(name, source, kernelOptions);
-        if (!kernel.ok) return;
         kernel.source = source;
-        if (existing) existing.dispose();
-        this.kernels[name] = kernel;
+        this.new_kernels[name] = kernel;
     }
+}
+
+/** Would finishShaders return at once? */
+Solver.prototype.shadersReady = function()
+{
+    return [Multigrid.kernels, this.new_kernels].every(table => Object.values(table).every(kernel => kernel.isReady()));
+}
+
+/** Wait until everything has been compiled, and start to use it if there were no errors */
+Solver.prototype.finishShaders = function()
+{
+    for (const table of [Multigrid.kernels, this.new_kernels])
+        for (const name in table)
+            if (!table[name].finish()) { Solver.discard(this.new_kernels); return; }
+    Solver.replace(this.kernels, this.new_kernels);
     this.compiled_successfully = true;
+}
+
+/** Get rid of some newly compiled programs, or use them instead of the old ones */
+Solver.discard = function(table)
+{
+    for (const name in table) { table[name].dispose(); delete table[name]; }
+}
+
+Solver.replace = function(table, updated)
+{
+    for (const name in updated)
+    {
+        if (table[name]) table[name].dispose();
+        table[name] = updated[name];
+        delete updated[name];
+    }
 }
 
 ///////////////////////////////////////////////////////////////
@@ -505,6 +538,8 @@ Solver.prototype.restart = function()
 {
     this.frame = 0;
     this.time = 0.0;
+    this.budget_request = null;
+    if (this.blast) this.blast.requested = false;
     if (this.N) this.domain = this.domainAt(0.0);
 }
 
@@ -676,6 +711,7 @@ Solver.prototype.restoreJobs = function*(state)
     this.frame = Math.max(1, state.frame);
     let domain = this.domain = this.domainAt(this.time);
     this.blasting = false;
+    this.budget_request = null;
     this.pressure_unit = 0.0;
     this.heat = null;
     this.excess_heat = 0.0;
@@ -801,14 +837,22 @@ Solver.prototype.restoreJobs = function*(state)
     yield* this.project(this.V[1], this.V[0], 0, 6, 0.0, 0.0);
 }
 
-/** Work out how much heat has been gained or lost by mistake, which the next step then corrects (see shaders/sim-budget.glsl) */
-Solver.prototype.updateBudget = function*(scalars, dt, domain)
+/** Ask how much heat there is in the gas (see shaders/sim-budget.glsl) */
+Solver.prototype.requestBudget = function*(scalars, dt, domain)
 {
     if (!this.budget) return;
-    yield* this.run('budget', this.budget, { T_sampler: this.T[scalars], V_sampler: this.V[0], heating_sampler: this.heating[0] });
+    yield* this.kernels['budget'].request(this.budget, Object.assign({}, this.uniforms_grid, { T_sampler: this.T[scalars], V_sampler: this.V[0], heating_sampler: this.heating[0] }));
+    this.budget_request = { dt: dt, volume: Math.pow(domain.dL, 3) };
+}
+
+/** At the start of the next step, when that has arrived, work out how much was gained or lost by mistake. The step then corrects for it */
+Solver.prototype.updateBudget = function*()
+{
+    if (!this.budget_request) return;
+    let {dt, volume} = this.budget_request;
+    this.budget_request = null;
     let size = this.budget.size;
-    let data = this.budget.read(new Float32Array(4*size[0]*size[1]));
-    let volume = Math.pow(domain.dL, 3);
+    let data = yield* this.budget.receive(new Float32Array(4*size[0]*size[1]));
     let [heat, rate, mixing] = [0, 1, 2].map(c => { let sum = 0.0; for (let i=c; i<data.length; i+=4) sum += data[i]; return sum*volume; });
     this.heat = (this.heat === null) ? heat : this.heat + dt*rate;
     this.excess_heat = Math.min(0.05, Math.max(-0.01, 0.5*(heat - this.heat)/Math.max(mixing, volume)));
@@ -824,6 +868,7 @@ Solver.prototype.stepBlast = function*(time, dt, domain)
 
     // Once it is over, hand over to the main solver. The flow left behind has no more sound waves, so can be made incompressible.
     let finished = (time + dt >= S.blast_duration);
+    if (!finished) yield* this.blast.requestSpeed(this);
     yield* this.run('blast-fields', [this.V[1], this.T[2]], Object.assign({ uRemoveSound: finished }, this.blast.getUniforms()));
     yield* this.updateActivity(2);
     let updated = 2;
@@ -956,6 +1001,15 @@ Solver.prototype.stepJobs = function*()
     let S = this.settings;
     let time = this.time;
     let dt = this.timestepAt(time);
+    this.haste = 1.0;
+    if (this.blasting)
+    {
+        // Draw the blast more often if the steps would take a long time, so that it is smooth
+        this.blast.fastest = yield* this.blast.measureSpeed(this);
+        let longest = this.most_substeps*Blast.CFL*this.domain.dL/Math.max(1.0e-6, this.blast.fastest);
+        this.haste = Math.max(0.2, Math.min(1.0, longest/dt));
+        dt *= this.haste;
+    }
 
     // The fields at index 0 are the current state, on the current grid. Everything from here on is on the grid at the end of the step
     let domain = this.domainAt(time + dt);
@@ -983,6 +1037,7 @@ Solver.prototype.stepJobs = function*()
 Solver.prototype.stepFlow = function*(time, dt, domain)
 {
     let S = this.settings;
+    yield* this.updateBudget();
     let [back, forward] = this.displacement;
     yield* this.run('trace', [back, forward], { V_sampler: this.V[0], uDLold: this.domain.dL, uAnchor: domain.anchor });
     this.release(this.V[0]);
@@ -1021,7 +1076,7 @@ Solver.prototype.stepFlow = function*(time, dt, domain)
     let reflect = explicit/(1.0 - explicit) * this.timestepAt(time + dt)/dt;
     yield* this.project(this.V[1], this.V[0], updated, Math.max(1, Math.round(S.pressure_cycles)), guess, reflect, true);
     this.release(this.V[1], this.impulse);
-    yield* this.updateBudget(updated, dt, domain);
+    yield* this.requestBudget(updated, dt, domain);
     return updated;
 }
 

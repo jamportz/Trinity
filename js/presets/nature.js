@@ -126,7 +126,7 @@ function place(size, N, camera)
         group: 'Nature',
         description: 'Ash shoots 15 km into the sky. After two minutes the column gets too heavy to stay up, and comes down as avalanches of hot ash, which race down the slopes towards the towns around the bay.',
         solver: Object.assign({}, physics, grid, {
-            timestep: 0.75, max_time: 300.0, start_paused: true,
+            timestep: 0.75, max_time: 300.0, start_paused: true, start_label: 'Erupt',
             structure: { city: 'vesuvius', width: 6000, voxel: 8.0, bare: true },
             channels: ['temperature', 'ash', 'cooler ash', 'water']
         }),

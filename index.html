@@ -66,14 +66,14 @@
 <script src='./js/trinity.js'></script>
 <script src='./js/gui.js'></script>
 <script>
-window.onload = function()
+window.onload = async function()
 {
     // (the styles of the code editor come as a string)
     let style = document.createElement('style');
     style.textContent = codemirror_css_rules;
     document.head.insertBefore(style, document.head.querySelector('link'));
 
-    GLU.setupGL(document.getElementById('render-canvas'));
+    await GLU.start('render-canvas');
     let editor = CodeMirror(document.getElementById('editor'), { lineNumbers: true, mode: 'x-shader/x-fragment', indentUnit: 4 });
     new Trinity(editor);
     trinity.run();

@@ -45,19 +45,16 @@ Multigrid.prototype.setOpen = function(openLo, openHi)
     for (const level of this.levels) level.uniforms = this.geometryUniforms(level);
 }
 
-/** Compile the kernels (which contain no user code, so this is only done once) */
+/** Start to compile the kernels (which contain no user code, so this is only done once). See GLU.Program */
 Multigrid.compile = function()
 {
-    if (Multigrid.kernels) return true;
-    let kernels = {};
+    if (Multigrid.kernels) return;
+    Multigrid.kernels = {};
     for (const name of ['coarsen', 'smooth', 'restrict', 'prolong'])
     {
         let source = (name=='coarsen') ? Shaders['mg-coarsen'] : Shaders['mg-common'] + Shaders['mg-' + name];
-        kernels[name] = new GLU.Kernel('mg-' + name, source, (name=='coarsen') ? {} : { precise: 1 });
-        if (!kernels[name].ok) return false;
+        Multigrid.kernels[name] = new GLU.Kernel('mg-' + name, source, (name=='coarsen') ? {} : { precise: 1 });
     }
-    Multigrid.kernels = kernels;
-    return true;
 }
 
 Multigrid.prototype.dispose = function()

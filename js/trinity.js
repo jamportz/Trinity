@@ -21,7 +21,6 @@ var Trinity = function(editor)
     this.editor.swapDoc(this.editor_docs['common']);
 
     this.view = document.getElementById("view");
-    this.render_canvas = document.getElementById('render-canvas');
 
     // Setup THREE.js orbit camera
     this.camera = new THREE.PerspectiveCamera(45, 1.0, 1.0, 20000);
@@ -32,10 +31,7 @@ var Trinity = function(editor)
     this.camControls.keyPanSpeed = 100.0;
     this.camControls.addEventListener('change', () => this.camera_dirty());
 
-    this.pacer = new GLU.Pacer(24.0);
-    this.job = null;
-    this.solver = new Solver();
-    this.renderer = new Renderer();
+    this.create_graphics();
     this.presets = new Presets();
     this.preset_selection = 'None';
     this.io = new VolumeIO();
@@ -47,12 +43,13 @@ var Trinity = function(editor)
     this.editor.on("change", () => {
         if (this.loading) return;
         clearTimeout(this.compile_timer);
-        this.compile_timer = setTimeout(() => this.compile(), 300);
+        this.compile_timer = setTimeout(() => this.start_compiling(), 300);
     });
 
     window.addEventListener('resize', this, false);
     window.addEventListener('keydown', this, false);
-    this.render_canvas.addEventListener('webglcontextlost', this, false);
+    window.addEventListener('pagehide', this, false);
+    document.addEventListener('visibilitychange', this, false);
 
     this.choose_quality();
     this.resize();
@@ -60,6 +57,18 @@ var Trinity = function(editor)
     // Load the preset named in the URL, if any
     if (!this.load_url(window.location.href))
         this.presets.load_preset(this.presets.get_default());
+}
+
+/** Make everything which lives on the graphics card */
+Trinity.prototype.create_graphics = function()
+{
+    this.render_canvas = GLU.canvas;
+    this.render_canvas.addEventListener('webglcontextlost', this, false);
+    this.pacer = new GLU.Pacer(24.0);
+    this.job = null;
+    this.solver = new Solver();
+    this.solver.most_substeps = 4;
+    this.renderer = new Renderer();
 }
 
 // The names of the user's GLSL programs. Their position in this list (starting from 1) identifies them in compiler errors.
@@ -194,7 +203,7 @@ Trinity.prototype.load_state = function(state)
     this.camControls.update();
 
     this.loading = false;
-    this.compile();
+    this.start_compiling();
     this.renderer.resetLighting();
     this.show_start();
     this.gui.sync();
@@ -247,13 +256,13 @@ Trinity.prototype.choose_explosion = function(name)
     this.load_state(JSON.parse(JSON.stringify(state)));
 }
 
-/** Some scenes wait for the user to set them off. Show what they look like before that */
+/** Some scenes wait for the user to set them off. Show what they look like before that (see frameJobs) */
 Trinity.prototype.show_start = function()
 {
-    if (!this.solver.settings.start_paused || this.recorder.active) return;
+    this.unprepared = this.solver.settings.start_paused && !this.recorder.active;
+    if (!this.unprepared) return;
     this.solver.paused = true;
     this.update_resolution_scale();
-    GLU.complete(this.solver.prepareJobs());
 }
 
 /** Load one of the built-in scenes, and put it in the address of the page so that it can be shared */
@@ -338,14 +347,41 @@ Trinity.prototype.getProgramGlsl = function(program_names)
     return glsl + '\n#line 1 0\n';
 }
 
-Trinity.prototype.compile = function()
+/** Start to compile the programs, after something they depend on has changed. The simulation carries on once they are ready (see advance) */
+Trinity.prototype.start_compiling = function()
 {
     this.cancel_job();
     this.errors = [];
+    this.compiling = true;
+    this.compile_started = performance.now();
     this.solver.compileShaders();
-    if (this.solver.compiled_successfully)
-        this.renderer.compileShaders();
+    this.renderer.compileShaders();
+}
+
+Trinity.prototype.shaders_ready = function() { return this.solver.shadersReady() && this.renderer.shadersReady(); }
+
+Trinity.prototype.finish_compiling = function()
+{
+    if (!this.compiling) return;
+    this.compiling = false;
+    this.solver.finishShaders();
+    if (this.solver.compiled_successfully) this.renderer.finishShaders();
     this.show_errors();
+    console.log(`[Trinity] compiled in ${((performance.now() - this.compile_started)/1000).toFixed(1)} s`);
+}
+
+/** Do this without waiting for the browser, which freezes the page until it is done */
+Trinity.prototype.compile = function()
+{
+    this.start_compiling();
+    this.finish_compiling();
+}
+
+/** Wait until it is done */
+Trinity.prototype.compiled = async function()
+{
+    while (this.compiling && !this.shaders_ready()) await new Promise(resolve => setTimeout(resolve, 10));
+    this.finish_compiling();
 }
 
 Trinity.prototype.compile_error = function(shader_name, shader_type, log)
@@ -395,38 +431,50 @@ Trinity.prototype.restartSim = function()
     this.show_start();
 }
 
-/** The work to do for each new image: simulate one timestep (unless paused), then draw it */
-Trinity.prototype.frameJobs = function*()
+/** The work to do for each new image: simulate one timestep (unless told not to), then draw it */
+Trinity.prototype.frameJobs = function*(simulate)
 {
-    let simulated = !this.solver.paused && !this.io.busy;
-    if (simulated)
+    let started = performance.now();
+    if (simulate)
     {
+        this.unprepared = false;
         yield* this.solver.stepJobs();
         this.follow_domain();
         this.render_dirty();
-        this.confirm_quality();
+        this.next_step = started + this.solver.haste*1000.0/(this.solver.settings.pace || (this.solver.settings.si_units ? 30.0 : 60.0));
+    }
+    else if (this.unprepared)
+    {
+        yield* this.solver.prepareJobs();
+        this.unprepared = false;
+        this.render_dirty();
     }
     this.solving = false;
     for (let n=this.recorder.samplesWanted(); n>0; --n)
         yield* this.renderer.renderJobs(this.solver);
-    if (simulated) this.recorder.onFrame();
-    this.measure_speed(simulated);
+    if (!simulate) { this.previous_image = null; return; }
+    this.recorder.onFrame();
+    this.measure_speed(performance.now() - started);
 }
 
-/** Keep track of how long each new image takes. If that is too long, use a lower resolution, unless the user chose this one */
-Trinity.prototype.measure_speed = function(simulated)
+/** Keep track of how long each new image takes. If that is too long, take fewer samples for each, then use a lower resolution, unless the user chose this one */
+Trinity.prototype.measure_speed = function(duration)
 {
     let now = performance.now();
     let elapsed = now - (this.previous_image || now);
-    this.previous_image = simulated ? now : null;
-    if (!simulated || elapsed <= 0.0 || elapsed > 2.0e4) return;
-    this.step_time = this.step_time ? 0.9*this.step_time + 0.1*elapsed/1000 : elapsed/1000;
-
-    // (the first few are slow, while the driver finishes compiling the shaders)
+    this.previous_image = now;
+    if (elapsed <= 0.0 || elapsed > 2.0e4) return;
     this.images_timed = (this.images_timed || 0) + 1;
-    if (this.images_timed == 8) this.step_time = 0.0;
-    if (this.images_timed < 24 || !this.automatic_quality || this.quality_level == 0 || this.recorder.active) return;
-    if (this.step_time > GUI.SLOWEST)
+    if (this.images_timed <= 8) { this.step_time = 0.0; return; } // (the first few are slow, while the driver finishes compiling the shaders)
+    this.step_time = this.step_time ? 0.9*this.step_time + 0.1*elapsed/1000 : elapsed/1000;
+    if (this.images_timed < 20 || this.recorder.active) return;
+
+    let wanted = this.solver.haste*1000.0/30.0;
+    let late = 1000.0*this.step_time/wanted;
+    if (late > 1.25) this.renderer.workload = Math.max(0.6, 0.97*this.renderer.workload);
+    else if (late < 1.1 && duration < 0.7*wanted) this.renderer.workload = Math.min(1.0, 1.01*this.renderer.workload);
+
+    if (this.step_time > GUI.SLOWEST && this.images_timed > 40 && this.automatic_quality && this.quality_level > 0)
     {
         this.notify('This is running slowly, so using a lower resolution');
         setTimeout(() => this.set_quality_level(this.quality_level - 1, true), 0);
@@ -440,45 +488,83 @@ Trinity.prototype.cancel_job = function()
     this.solving = false;
 }
 
+/** Give the GPU some more to do, if it is ready. Returns whether to call this again soon, rather than waiting for the next frame */
+Trinity.prototype.advance = function(next_frame)
+{
+    if (this.terminated || !this.solver.textures) return false; // (the map of a city could still be loading)
+    if (this.compiling)
+    {
+        if (!this.shaders_ready())
+        {
+            if (performance.now() - this.compile_started > 800.0 && !this.said_preparing) { this.said_preparing = true; this.notify('Preparing this scene…'); }
+            return false;
+        }
+        if (this.said_preparing) this.notify('');
+        this.said_preparing = false;
+        this.finish_compiling();
+    }
+    if (!this.job && !this.start_job(next_frame)) return false;
+    if (!next_frame && !this.pacer.ready()) return true;
+    if (!this.pacer.advance(this.job)) return true;
+    this.job = null;
+    return true;
+}
+
+/** Start on another image, if it is time for one. Returns whether it is */
+Trinity.prototype.start_job = function(next_frame)
+{
+    let simulate = !this.solver.paused && !this.io.busy;
+    if (simulate && !this.recorder.active)
+    {
+        // The simulation should not go faster than this (see frameJobs). It is smoothest if each image starts along with a frame, but if it can't keep up
+        // then there is no point in waiting for the next
+        let early = (this.next_step || 0.0) - performance.now();
+        if (early > (next_frame ? 6.0 : -2.0))
+        {
+            if (!next_frame || !this.camera_moved) return false;
+            simulate = false;
+        }
+    }
+    if (!simulate && !this.unprepared && this.renderer.isFinished(this.solver)) return false;
+    this.job = this.frameJobs(simulate);
+    this.job_age = 0;
+    this.solving = simulate;
+    return true;
+}
+
 /** Called each time the browser is ready to draw. At high resolution it can take many of these to finish each image. */
 Trinity.prototype.runFrame = function()
 {
-    if (this.terminated || !this.solver.textures) return; // (the map of a city could still be loading)
-    if (!this.job)
-    {
-        if (this.renderer.isFinished(this.solver)) return;
-        this.job = this.frameJobs();
-        this.job_age = 0;
-        this.solving = !this.solver.paused && !this.io.busy;
-    }
+    if (this.terminated) return false;
+    let again = this.advance(true);
 
     // Keep responding to the camera during slow timesteps, by drawing the current state again
-    if (this.solving && ++this.job_age > 4 && this.camera_moved)
-        this.renderer.render(this.solver);
+    if (this.solving && ++this.job_age > 4 && this.camera_moved && !this.compiling) this.renderer.render(this.solver);
     this.camera_moved = false;
-
-    if (this.pacer.advance(this.job)) this.job = null;
     this.gui.update();
+    this.report();
+    return again;
 }
 
 /** Call once, to start everything going */
 Trinity.prototype.run = function()
 {
-    // Between frames, keep feeding the GPU as it catches up
+    // Between frames, keep feeding the GPU as it catches up. (Timers can't be relied on to take less than about 4 ms, which is too long if the
+    // GPU is waiting for the next part of a step, which depends on the last. So then use messages instead)
+    let channel = new MessageChannel();
     let feed = () => {
         this.feeding = false;
-        if (!this.job || this.terminated) return;
-        if (this.pacer.ready() && this.pacer.advance(this.job)) this.job = null;
-        else feedLater();
+        if (this.advance(false)) feedLater();
     };
     let feedLater = () => {
         if (this.feeding) return;
         this.feeding = true;
-        setTimeout(feed, 1);
+        if (this.pacer.waiting && !GLU.handheld) channel.port2.postMessage(0);
+        else setTimeout(feed, 1);
     };
+    channel.port1.onmessage = feed;
     let frame = () => {
-        this.runFrame();
-        if (this.job) feedLater();
+        if (this.runFrame()) feedLater();
 
         // Browsers stop drawing pages which are hidden, but a recording should carry on
         if (document.hidden && this.recorder.active) VolumeIO.pause().then(frame);
@@ -532,32 +618,43 @@ Trinity.prototype.choose_quality = function()
     {
         this.benchmark = GLU.benchmark();
         while (level + 1 < GUI.resolutions.length && this.benchmark < GUI.resolutions[level + 1].fastest) level++;
-        if (GUI.small()) level = Math.min(level, 1);
+        if (GUI.small() || GLU.handheld) level = Math.min(level, 1);
     }
 
-    // If the page never got as far as running the simulation last time, it was probably too much
-    let attempted = Trinity.remember('attempt');
-    if (attempted !== null)
+    // If the browser stopped this page while it was running last time, it was probably too much
+    try { this.last_crash = JSON.parse(Trinity.remember('running')); } catch (e) {}
+    if (this.last_crash && this.last_crash.level >= 0)
     {
-        attempted = Math.min(GUI.resolutions.length - 1, Math.max(0, Number(attempted) || 0));
+        let { level: attempted, images, memory } = this.last_crash;
         level = Math.max(0, Math.min(level, attempted - 1));
-        setTimeout(() => this.notify(`Using a lower resolution, since "${GUI.resolutions[attempted].name}" did not work last time`), 500);
+        console.warn(`[Trinity] stopped last time after ${images} images at level ${attempted}, using ${memory} MB`);
+        let name = (GUI.resolutions[attempted] || {}).name;
+        if (attempted > level) setTimeout(() => this.notify(`Using a lower resolution, since "${name}" stopped working last time`), 500);
     }
     this.apply_quality(level);
+}
+
+/** Leave a note while running, which is removed when the page closes normally (see choose_quality) */
+Trinity.prototype.report = function(finished=false)
+{
+    let now = performance.now();
+    if (!finished && (document.hidden || now - (this.reported || -1.0e9) < 1000.0)) return;
+    this.reported = finished ? null : now;
+    Trinity.remember('running', finished ? null : JSON.stringify({ level: this.quality_level, images: this.images_timed || 0, memory: Math.round(GLU.allocatedBytes/1.0e6) }));
 }
 
 Trinity.prototype.apply_quality = function(level)
 {
     let { quality, detail, memory, shadows } = GUI.resolutions[level];
+    if (GLU.handheld) memory *= 0.5;
     this.quality_level = level;
     this.fast_shadows = shadows;
     this.solver.quality = quality;
     this.solver.detail_boost = detail/4;
     this.solver.memory_budget = memory*1.0e9;
     if (!this.automatic_quality) Trinity.remember('resolution', level);
-    Trinity.remember('attempt', level);
-    this.steps_to_confirm = 8;
     this.images_timed = 0;
+    this.renderer.workload = 1.0;
     this.step_time = 0.0;
 }
 
@@ -570,24 +667,39 @@ Trinity.prototype.set_quality_level = function(level, automatic=false)
     this.apply_quality(level);
     this.update_resolution_scale();
     this.solver.allocate();
-    this.compile();
+    this.start_compiling();
     this.restartSim();
     this.step_time = 0.0;
 }
 
-/** Called after each step. Once there have been a few, the resolution evidently works on this machine */
-Trinity.prototype.confirm_quality = function()
+/** The graphics driver gave up, which usually means that it ran out of memory, or took too long. Start again at a lower resolution */
+Trinity.prototype.context_lost = async function()
 {
-    if (this.steps_to_confirm > 0 && --this.steps_to_confirm == 0) Trinity.remember('attempt', null);
-}
-
-/** The graphics driver gave up, which usually means that it ran out of memory, or took too long */
-Trinity.prototype.context_lost = function()
-{
+    if (this.terminated) return;
     this.terminated = true;
-    Trinity.remember('attempt', null);
-    Trinity.remember('resolution', Math.max(0, this.quality_level - 1));
-    GLU.showFailure('The graphics card gave up', `It probably ran out of memory, or took too long over one step, at the "${GUI.resolutions[this.quality_level].name}" resolution. Reload the page to carry on at the next one down.`, true);
+    let level = this.quality_level;
+    let details = `${GUI.resolutions[level].name}, step ${this.solver.frame}, ${Math.round(GLU.allocatedBytes/1.0e6)} MB, ${Math.round(1000.0*(this.step_time || 0.0))} ms, ${this.graphics_card}`;
+    console.warn('[Trinity] the graphics card gave up:', details);
+    this.times_lost = (this.times_lost || 0) + 1;
+    if (this.times_lost > 3 || this.recorder.active)
+    {
+        this.report(true);
+        GLU.showFailure('The graphics card gave up', `It probably ran out of memory, or took too long over one step. (${details})`, true);
+        return;
+    }
+    this.notify('The graphics card gave up, so starting again at a lower resolution…');
+    let state = JSON.parse(JSON.stringify(this.get_state()));
+    await new Promise(resolve => setTimeout(resolve, 500));
+    await GLU.start('render-canvas');
+    Multigrid.kernels = null;
+    this.io.kernels = {};
+    this.cancel_job();
+    this.create_graphics();
+    this.automatic_quality = true;
+    this.apply_quality(Math.max(0, level - 1));
+    this.resize();
+    this.terminated = false;
+    this.load_state(state);
 }
 
 
@@ -622,8 +734,9 @@ Trinity.prototype.resize = function()
     this.render_canvas.style.objectFit = this.fixed_size ? 'contain' : 'fill';
     this.camera.aspect = width/height;
     this.update_projection();
-    this.renderer.resolution_scale = this.image_scale();
-    this.renderer.resize(width, height);
+    this.renderer.width = width;
+    this.renderer.height = height;
+    this.update_resolution_scale();
 }
 
 /** Scenes are framed for a wide window, so show more above and below in a tall one (such as a phone), rather than cutting off the sides */
@@ -641,15 +754,14 @@ Trinity.prototype.set_fixed_size = function(size)
     this.resize();
 }
 
-/** While something is moving, only draw as many pixels as can be done quickly. Once paused, use all of them */
-Trinity.prototype.image_scale = function()
+/** While something is moving, only draw as many pixels as can be done quickly (see Renderer.buildUp). Once paused, use all of them */
+Trinity.prototype.update_resolution_scale = function()
 {
-    if (this.solver.paused || this.fixed_size) return 1.0;
+    if (this.solver.paused || this.fixed_size) { this.renderer.setResolutionScale(1.0); return; }
     let pixels = this.render_canvas.width*this.render_canvas.height;
-    return Math.min(1.0/this.pixel_ratio, Math.sqrt(1.0e6*GUI.resolutions[Math.max(0, this.quality_level)].pixels/pixels));
+    let samples = Math.min(1.0/this.pixel_ratio, Math.sqrt(1.0e6*GUI.resolutions[Math.max(0, this.quality_level)].pixels/pixels));
+    this.renderer.setResolutionScale(samples, Math.min(1.0, Math.max(2.5*samples, 1.0/this.pixel_ratio), Math.sqrt(3.0e6/pixels)));
 }
-
-Trinity.prototype.update_resolution_scale = function() { this.renderer.setResolutionScale(this.image_scale()); }
 
 Trinity.prototype.handleEvent = function(event)
 {
@@ -657,6 +769,8 @@ Trinity.prototype.handleEvent = function(event)
     {
         case 'resize':  this.resize(); break;
         case 'keydown': this.onkeydown(event); break;
+        case 'pagehide': this.report(true); break;
+        case 'visibilitychange': if (document.hidden) this.report(true); break;
         case 'webglcontextlost': event.preventDefault(); this.context_lost(); break;
     }
 }

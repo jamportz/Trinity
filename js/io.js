@@ -80,7 +80,7 @@ VolumeIO.prototype.getKernel = function(name, source, options)
     let existing = this.kernels[name];
     if (existing && existing.source == source) return existing;
     let kernel = options.bricks ? new GLU.BrickKernel(name, source, options) : new GLU.Kernel(name, source, options);
-    if (!kernel.ok) throw new Error('could not compile ' + name);
+    if (!kernel.finish()) throw new Error('could not compile ' + name);
     kernel.source = source;
     if (existing) existing.dispose();
     return this.kernels[name] = kernel;
@@ -405,6 +405,7 @@ VolumeIO.prototype.resume = async function(data)
 VolumeIO.prototype.restore = async function(state)
 {
     let solver = trinity.getSolver();
+    await trinity.compiled();
     await VolumeIO.complete(solver.restoreJobs(state));
     trinity.follow_domain();
     trinity.getRenderer().resetLighting();
