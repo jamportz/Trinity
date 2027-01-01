@@ -166,19 +166,27 @@ BrickGrid.prototype.update = function()
     // Here, this includes the brick itself, and there is an extra layer of bricks all round
     let sy = nx + 2, sz = sy*(ny + 2);
     let covered = new Float32Array(sz*(nz + 2));
-    let depth = new Float32Array(covered.length);
+    let thickness = new Float32Array(covered.length);
     for (let k=0, n=0; k<nz; ++k)
     {
-        for (let i=0; i<nx+2; ++i) covered[(k + 1)*sz + i] = 1.0e6;
+        for (let i=0; i<nx+2; ++i) covered[(k + 1)*sz + i] = thickness[(k + 1)*sz + i] = 1.0e6;
         for (let j=0; j<ny; ++j)
             for (let i=0, m=(k + 1)*sz + (j + 1)*sy + 1; i<nx; ++i, ++n, ++m)
             {
                 let p = places[n];
                 codes[n] = readback[p];
-                depth[m] = -4.0*Math.log(1.0 - Math.min(readback[p + 1], 254.5)/255.0);
+                thickness[m] = -4.0*Math.log(1.0 - Math.min(readback[p + 1], 254.5)/255.0);
                 covered[m] = 1.0e6;
             }
     }
+
+    // The surface is full of holes, so only count what is at least one brick below it
+    let depth = new Float32Array(covered.length);
+    for (let k=0; k<nz; ++k)
+        for (let j=0; j<ny; ++j)
+            for (let i=0, m=(k + 1)*sz + (j + 1)*sy + 1; i<nx; ++i, ++m)
+                if (thickness[m] > 0.0)
+                    depth[m] = Math.min(thickness[m], thickness[m - 1], thickness[m + 1], thickness[m - sy], thickness[m + sy], thickness[m - sz], thickness[m + sz]);
     for (let pass=0; pass<2; ++pass)
     {
         for (let k=0; k<nz; ++k)

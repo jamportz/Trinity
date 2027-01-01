@@ -129,7 +129,7 @@ void main()
         vec3 outside = abs(previous)/range;
         float excess = max(1.0, max(outside.x, max(outside.y, outside.z)));
         result = mean + previous/excess;
-        count = min(abs(history.a), gas ? 2.5 : 8.0)/excess;
+        count = min(abs(history.a), gas ? 4.0 : 8.0)/excess;
         if (gas != (history.a < 0.0)) count *= 0.3;
     }
 

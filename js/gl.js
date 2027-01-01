@@ -980,7 +980,7 @@ ${store}    }
         this.holding = false;     // has it been told to wait?
         this.settling = false;    // are we waiting for the first use of a program to finish?
         this.finished = 0.0;      // when the last batch to be completed was
-        this.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+        this.timer = /[?&]untimed\b/.test(window.location.search) ? null : gl.getExtension('EXT_disjoint_timer_query_webgl2'); // (which not all browsers have)
         this.queries = [];        // measurements which have not arrived yet
     }
 

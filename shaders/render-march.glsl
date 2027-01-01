@@ -37,7 +37,8 @@ void main()
         float h = max(uStepSize*uVoxel, pixel*t0);
         float hLight = uL.x/float(uLightN.x);
         float offset = dither();
-        float t = t0;
+        float t = t0;                                                   // the last point to be looked up,
+        vec3 lastExtinction = vec3(0.0), lastSource = vec3(0.0);        // and what was there
         float dt = h*offset;
         vec3 poolSize = vec3(textureSize(look_sampler, 0));
         for (int n=ZERO; n<1024; ++n)
@@ -50,16 +51,17 @@ void main()
             {
                 t += 3.0*hLight;
                 dt = h*offset;
+                lastExtinction = lastSource = vec3(0.0);
                 continue;
             }
 
             // and fairly large ones through the thin gas inside a fireball, as long as its crust is not too close
             vec3 around = textureLod(extinction_sampler, uvw, 1.0).rgb;
-            dt *= clamp(0.06/max(1.0e-6, max(around.x, max(around.y, around.z))*h), 1.0, 4.0);
+            dt *= clamp(0.03/max(1.0e-6, max(around.x, max(around.y, around.z))*h), 1.0, 3.0);
             dt = min(dt, t1 - t);
 
             // Where is the gas which is now at the next point in the current state?
-            uvw = (pos + (t + offset*dt)*dir - uVolMin)/uL;
+            uvw = (pos + (t + dt)*dir - uVolMin)/uL;
             vec3 x = uvw*vec3(uN);
             if (uBehind > 0.0) x -= uBehind*textureLod(motion_sampler, uvw, 0.0).xyz;
             vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
@@ -81,13 +83,19 @@ void main()
                 evaluateCoarse(uvw, extinction, scattering, emission);
                 source = emission;
                 if (dot(scattering, vec3(1.0)) > 0.0)
-                    source += scattering*(phase*uSunLight*exp(-textureLod(shadow_sampler, uvw, 0.0).rgb) + uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb/(4.0*PI_));
+                    source += 0.7*scattering*(phase*uSunLight*exp(-textureLod(shadow_sampler, uvw, 0.0).rgb) + uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb/(4.0*PI_));
             }
             float density = max(extinction.x, max(extinction.y, extinction.z));
-            if (density + dot(source, vec3(1.0)) > 0.0)
+
+            // Assume that both vary linearly between the two points. (Otherwise thin sheets of smoke would be full of noise)
+            vec3 k = 0.5*(lastExtinction + extinction);
+            vec3 j = 0.5*(lastSource + source);
+            lastExtinction = extinction;
+            lastSource = source;
+            if (dot(k + j, vec3(1.0)) > 0.0)
             {
-                vec3 dTr = exp(-extinction*dt);
-                L += Tr*source*mix((1.0 - dTr)/max(extinction, vec3(1.0e-12)), vec3(dt), lessThan(extinction*dt, vec3(1.0e-4)));
+                vec3 dTr = exp(-k*dt);
+                L += Tr*j*mix((1.0 - dTr)/max(k, vec3(1.0e-12)), vec3(dt), lessThan(k*dt, vec3(1.0e-4)));
                 float w = dot(Tr*(1.0 - dTr), vec3(1.0)) + 1.0e-6;
                 meanDepth += w*t;
                 meanWeight += w;
