@@ -378,6 +378,7 @@ Block react(in ivec3 X)
             join(west,  X - ivec3(1, 0, 0), piece, velocity, moved);
             join(south, X + ivec3(0, 0, 1), piece, velocity, moved);
             join(north, X - ivec3(0, 0, 1), piece, velocity, moved);
+            if (velocity.w < 2.5) rubble = 1.0; // (hardly any of the piece is left around it)
             v = velocity.xyz/velocity.w + clamp(8.0*uStructureH*(moved/velocity.w - vec3(b.moved)), vec3(-3.0), vec3(3.0));
             middle = (vec3(piece) + 0.5)*uPieceSize + vec3(b.moved);
         }
@@ -441,6 +442,6 @@ void kernel(in ivec3 X, out vec4 state_out, out vec4 origin_out, out vec4 motion
         else b = move(X, b);
     }
     state_out = b.state;
-    origin_out = present(b) ? packMoved(b.moved) : vec4(0.0);
+    origin_out = present(b) ? packMoved(b.moved, loose(b) && b.motion.w > 0.5) : vec4(0.0);
     motion_out = b.motion;
 }

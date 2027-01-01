@@ -15,13 +15,49 @@ vec3 sideNormal(in vec3 dir, in vec3 crossing, in float t)
     return (crossing.x == t) ? vec3(-sign(dir.x), 0.0, 0.0) : (crossing.y == t) ? vec3(0.0, -sign(dir.y), 0.0) : vec3(0.0, 0.0, -sign(dir.z));
 }
 
+vec3 hash3(in ivec3 cell)
+{
+    uvec3 q = uvec3(cell + 70000)*1664525u + 1013904223u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    q ^= q >> 16u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    return vec3(q >> 8u)/16777216.0;
+}
+
+vec3 rotate(in vec3 v, in vec3 axis, in vec2 angle) { return v*angle.x + cross(axis, v)*angle.y + axis*dot(axis, v)*(1.0 - angle.x); }
+
+// Rubble is drawn as broken pieces at all angles, rather than as cubes. Does a ray hit the one in a voxel V, which it enters at a distance t? If so, this
+// updates the distance and the normal. (This is all in voxels. Each piece turns as it moves)
+bool hitRubble(in vec3 x, in vec3 dir, in ivec3 V, in int material, in ivec3 moved, inout float t, inout vec3 normal)
+{
+    vec3 random = hash3(V - moved);
+    vec3 axis = normalize(random - 0.5 + 1.0e-3);
+    float turned = 6.2832*fract(7.7*random.x + 3.3*random.y) + length(vec3(moved))*(0.4 + random.z);
+    vec2 angle = vec2(cos(turned), sin(turned));
+    vec3 size = ((material == WOOD)  ? vec3(0.50, 0.24, 0.09) :
+                 (material == GLASS) ? vec3(0.40, 0.36, 0.05) :
+                 (material == TREE)  ? vec3(0.45, 0.40, 0.36) : vec3(0.46, 0.37, 0.25))*(0.7 + 0.35*random.yzx);
+    vec3 p = rotate(x - vec3(V) - 0.5, axis, vec2(angle.x, -angle.y));
+    vec3 q = rotate(dir, axis, vec2(angle.x, -angle.y));
+    q += vec3(lessThan(abs(q), vec3(1.0e-6)))*1.0e-6;
+    vec3 lo = (-size - p)/q, hi = (size - p)/q;
+    vec3 near = min(lo, hi), far = max(lo, hi);
+    float hit = max(near.x, max(near.y, near.z));
+    if (hit < max(0.0, t - 0.5) || hit > min(far.x, min(far.y, far.z))) return false;
+    t = hit;
+    normal = rotate(sideNormal(q, near, hit), axis, angle);
+    return true;
+}
+
 #ifdef HAS_MODEL
-// How far (in meters) a block has moved from where it started
-vec3 displacement(in ivec3 X)
+vec4 originAt(in ivec3 X)
 {
     uvec4 tile = texelFetch(structure_table, X >> 3, 0);
-    return uStructureH*vec3(unpackMoved(texelFetch(origin_sampler, ivec3(tile.xyz)*8 + (X & 7), 0)));
+    return texelFetch(origin_sampler, ivec3(tile.xyz)*8 + (X & 7), 0);
 }
+
+// How far (in meters) a block has moved from where it started
+vec3 displacement(in ivec3 X) { return uStructureH*vec3(unpackMoved(originAt(X))); }
 
 ivec3 cellAt(in vec3 s) { return ivec3(floor(s/uStructureH + vec3(0.5, 0.0, 0.5)*vec3(uStructureN))); }
 vec3 cellCenter(in ivec3 X) { return (vec3(X) + 0.5 - vec3(0.5, 0.0, 0.5)*vec3(uStructureN))*uStructureH; }
@@ -156,15 +192,29 @@ bool traceStructure(in vec3 s, in vec3 dir, in float tmax, out float t, out ivec
                 brick = B;
                 corner = ivec3(texelFetch(structure_table, B, 0).xyz)*8;
             }
-            if (texelFetch(structure_sampler, corner + (V & 7), 0).r > 0.0)
+            vec4 state = texelFetch(structure_sampler, corner + (V & 7), 0);
+            if (state.r > 0.0)
             {
                 cell = V;
                 found = true;
+                bool rubble = (state.g >= 1.0);
+                ivec3 moved = ivec3(0);
             #ifdef HAS_MODEL
-                float hit = t*uStructureH;
-                found = refineSurface(s, dir, V, hit, normal);
-                if (found) t = hit/uStructureH;
+                if (rubble)
+                {
+                    vec4 origin = originAt(V);
+                    rubble = isRubble(origin);
+                    moved = unpackMoved(origin);
+                }
+                if (!rubble)
+                {
+                    float hit = t*uStructureH;
+                    found = refineSurface(s, dir, V, hit, normal);
+                    if (found) t = hit/uStructureH;
+                }
             #endif
+                float shade;
+                if (rubble) found = hitRubble(x, dir, V, describe(state.r, shade), moved, t, normal);
                 if (found) break;
             }
         }
@@ -186,14 +236,7 @@ const float LOT = 26.0;       // size of each lot, in meters
 const float TALLEST = 72.0;
 const mat2 STREETS = mat2(0.878, 0.479, -0.479, 0.878); // direction of the streets
 
-vec3 hash3(in ivec2 cell)
-{
-    uvec3 q = uvec3(ivec3(cell, cell.x - cell.y) + 70000)*1664525u + 1013904223u;
-    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
-    q ^= q >> 16u;
-    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
-    return vec3(q >> 8u)/16777216.0;
-}
+vec3 hash3(in ivec2 cell) { return hash3(ivec3(cell, cell.x - cell.y)); }
 
 // What covers the land, from the low resolution map (which carries on beyond its edges as its own mirror image)
 vec4 landCover(in vec2 xz)
@@ -451,7 +494,9 @@ Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 norm
     vec4 state = structureState(cell, stored);
     float shade;
     int material = describe(state.r, shade);
-    vec3 moved = displacement(cell);
+    vec4 origin = originAt(cell);
+    bool rubble = (state.g >= 1.0 && isRubble(origin));
+    vec3 moved = uStructureH*vec3(unpackMoved(origin));
     vec3 s = fromCenter(pos) - moved;
     ivec3 from = cellAt(s);
     float variation = hash2(vec2(from.xz)*0.71 + float(from.y)*3.17);
@@ -465,6 +510,7 @@ Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 norm
         float tone, fuel;
         float d = evaluateModel((n == 0) ? s - 0.02*uStructureH*normal : cellCenter(cell) - moved, actual, tone, fuel);
         if (n == 1) full = fuel;
+        else if (rubble) raw = (variation < 0.6); // (only some of its sides were on the outside)
         else if (d < -0.15*uStructureH) raw = true;
         else if (actual > 0) { material = actual; shade = tone; }
     }

@@ -16,11 +16,14 @@ ivec3 unpackMoved(in vec4 origin)
     return c.rgb + 256*(ivec3(c.a, c.a >> 2, c.a >> 4) & 3) - 512;
 }
 
-vec4 packMoved(in ivec3 moved)
+// Is it just a loose bit of rubble, rather than part of a larger piece? (This is stored along with that)
+bool isRubble(in vec4 origin) { return (int(origin.a*255.0 + 0.5) & 64) != 0; }
+
+vec4 packMoved(in ivec3 moved, in bool rubble)
 {
     ivec3 c = clamp(moved + 512, ivec3(0), ivec3(1023));
     ivec3 high = c >> 8;
-    return vec4(vec3(c & 255), float(high.x + 4*high.y + 16*high.z))/255.0;
+    return vec4(vec3(c & 255), float(high.x + 4*high.y + 16*high.z + (rubble ? 64 : 0)))/255.0;
 }
 
 // Returns the distance from the surface, and finds the material (see structure-common.glsl), its shade, and how much of it can burn

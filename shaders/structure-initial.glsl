@@ -10,7 +10,7 @@ void kernel(in ivec3 X, out vec4 state_out, out vec4 origin_out, out vec4 motion
     state_out = vec4(0.0);
     if (distance < OUTSIDE*uStructureH && material > 0)
         state_out = vec4((float(material*32) + clamp(floor(shade*31.0 + 0.5), 0.0, 31.0))/255.0, 0.0, 0.0, fuel);
-    origin_out = (state_out.r > 0.0) ? packMoved(ivec3(0)) : vec4(0.0);
+    origin_out = (state_out.r > 0.0) ? packMoved(ivec3(0), false) : vec4(0.0);
     motion_out = vec4(0.0);
 }
 #else
