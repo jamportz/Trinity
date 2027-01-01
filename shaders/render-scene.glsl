@@ -78,7 +78,7 @@ bool traceGround(in vec3 s, in vec3 dir, in float tmax, out float t)
         t = (hills.x - s.y)/dir.y;
     }
     float before = t;
-    for (int n=0; n<110; ++n)
+    for (int n=ZERO; n<110; ++n)
     {
         if (t >= tmax) return false;
         vec3 p = s + t*dir;
@@ -126,7 +126,7 @@ float cloudThickness(in vec2 xz, in float pixel)
     p += 0.9*vec2(noise2(0.8*p + 3.1), noise2(0.8*p + 17.9));
     float sum = 0.0;
     float amplitude = 0.5;
-    for (int n=0; n<7; ++n)
+    for (int n=ZERO; n<7; ++n)
     {
         sum += amplitude*mix(noise2(p), 0.5, smoothstep(0.3, 1.0, pixel/scale));
         p = mat2(1.62, 1.18, -1.18, 1.62)*p + 5.3;
@@ -169,7 +169,7 @@ bool traceCollider(in vec3 pos, in vec3 dir, in float t0, in float t1, out float
 {
     t = t0;
     float eps = 1.0e-4*length(uL);
-    for (int n=0; n<200; ++n)
+    for (int n=ZERO; n<200; ++n)
     {
         float d = colliderSDF(pos + t*dir);
         if (d < eps) return true;
@@ -213,7 +213,7 @@ Surface groundSurface(in vec3 pos, in float dist)
     float value = 0.0;
     vec2 slope = vec2(0.0);
     float amplitude = 1.0;
-    for (int n=0; n<9; ++n)
+    for (int n=ZERO; n<9; ++n)
     {
         float visible = smoothstep(1.0, 4.0, scale/pixel);
         if (visible <= 0.0) break;
@@ -299,7 +299,7 @@ vec3 addMountains(in vec3 L, in vec3 dir)
         float x = azimuth*(5.0 + 3.0*r) + 31.7*r + 4.0;
         float ridge = 0.0;
         float a = 0.5;
-        for (int n=0; n<7; ++n) { ridge += a*noise1(x); x = 2.17*x + 1.3; a *= 0.48; }
+        for (int n=ZERO; n<7; ++n) { ridge += a*noise1(x); x = 2.17*x + 1.3; a *= 0.48; }
         float height = (0.014 + 0.012*r)*smoothstep(0.25, 0.85, ridge) * (0.6 + 0.4*sin(azimuth*2.0 + 2.1*r));
         float cover = smoothstep(-edge, edge, height - dir.y);
         vec3 rock = uGroundColor*(uSunLight*max(0.1, 0.5*uSunDir.y) + PI_*skyRadiance(vec3(0.0, 1.0, 0.0)))/PI_*0.5;

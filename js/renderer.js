@@ -602,9 +602,10 @@ Renderer.prototype.buildUp = function(solver, view)
         image_sampler: this.images[0].textures[0], history_sampler: this.history[0].textures[0], exposure_sampler: this.exposure[0].textures[0],
         uAutoExposure: S.auto_exposure && this.exposure_age > 0, uExposure: S.exposure, uImageSize: this.image_size, uOutputSize: this.output_size, uKeep: this.history_valid,
         uOldPos: old.uCamPos, uOldDir: old.uCamDir, uOldX: old.uCamX, uOldY: old.uCamY, uOldTanHalfFov: old.uTanHalfFov,
-        V_sampler: solver.getVelocity(), uElapsed: this.history_valid ? Math.max(0.0, solver.time - old.uTime) : 0.0 });
+        uMoved: this.history_valid && solver.traced && solver.frame == this.history_frame + 1, back_sampler: solver.displacement[0], uOldVolMin: old.uVolMin, uOldDL: old.uDL });
     GLU.drawFullscreen();
     this.history.reverse();
+    this.history_frame = solver.frame;
     this.previous_view = view;
     this.history_valid = true;
 }

@@ -62,7 +62,7 @@ void main()
     vec3 depth = vec3(0.0);
     const int STEPS = 40;
     float t = 0.0;
-    for (int n=0; n<STEPS; ++n)
+    for (int n=ZERO; n<STEPS; ++n)
     {
         float s = float(n + 1)/float(STEPS);
         float tnext = tmax*s*s;

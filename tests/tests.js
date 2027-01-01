@@ -33,6 +33,7 @@ function makeSolver(N, settings, programs)
     Object.assign(solver.settings, { use_medium: false, vorticity_scale: 0.0, max_timesteps: 1.0e9 }, settings);
     solver.resize(N[0], N[1], N[2]);
     solver.compileShaders();
+    solver.finishShaders();
     return solver;
 }
 

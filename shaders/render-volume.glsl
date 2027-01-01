@@ -49,7 +49,7 @@ float shelter(in vec3 pos, in vec3 uvw, in float mean, in float xi)
     float depth = 0.0;
     float t = 0.0;
     float dt = 1.2*uVoxel;
-    for (int i=0; i<4; ++i)
+    for (int i=ZERO; i<4; ++i)
     {
         vec3 extinction, scattering, emission;
         evaluateMedium((pos + (t + xi*dt)*dir - uVolMin)/uL, extinction, scattering, emission);
@@ -81,9 +81,11 @@ void main()
         float pixel = 1.4*uTanHalfFov/uResolution.y; // (there is no point in steps which are much smaller than this, relative to the distance)
         float h = max(uStepSize*uVoxel, pixel*t0);
         float hLight = uL.x/float(uLightN.x);
+        bool building = (uJitter.x >= 0.0);
+        float offset = building ? dither() : rand();
         float t = t0;
-        float dt = h*rand();
-        for (int n=0; n<1024; ++n)
+        float dt = h*offset;
+        for (int n=ZERO; n<1024; ++n)
         {
             if (t >= t1) break;
 
@@ -92,12 +94,12 @@ void main()
             if (textureLod(extinction_sampler, uvw, 3.0).a < 1.0e-5)
             {
                 t += 3.0*hLight;
-                dt = h*rand();
+                dt = h*(building ? offset : rand());
                 continue;
             }
 
             dt = min(dt, t1 - t);
-            float xi = rand();
+            float xi = building ? offset : rand();
             vec3 p = pos + (t + xi*dt)*dir;
             uvw = (p - uVolMin)/uL;
             vec3 extinction, scattering, emission;

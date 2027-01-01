@@ -26,6 +26,14 @@ float rand()
     return float(w >> 8u)/16777216.0;
 }
 
+// A random number for this pixel which is as different as possible from those of its neighbors, and from the last few images. So the
+// noise cancels out when they are averaged (see "Next Generation Post Processing in Call of Duty: Advanced Warfare", Jimenez, 2014)
+float dither()
+{
+    vec2 p = floor(gl_FragCoord.xy) + 5.588238*float(uSampleIndex % 64);
+    return fract(52.9829189*fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
 // Direction of the ray through this pixel. It is jittered for antialiasing (in the same way by both passes)
 vec3 cameraRay()
 {

@@ -17,7 +17,7 @@ void kernel(in ivec3 X, out vec4 summary_out)
     float solid_ = 0.0;
     float dust = 0.0;
     float fire = 0.0;
-    for (int n=0; n<64; ++n)
+    for (int n=ZERO; n<64; ++n)
     {
         ivec3 p = corner + ivec3(n & 3, (n >> 2) & 3, n >> 4);
         vec4 state = texelFetch(structure_sampler, p, 0);

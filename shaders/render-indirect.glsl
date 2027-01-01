@@ -68,7 +68,7 @@ vec3 fireballLight(in vec3 pos, out vec3 axis, out float covers, out float apart
         t0 = max(t0, 0.0) + 0.5*h;
         t1 = min(t1, distance - radius);
         float dt = max(0.0, t1 - t0)/float(STEPS);
-        for (int n=0; n<STEPS; ++n)
+        for (int n=ZERO; n<STEPS; ++n)
         {
             float t = t0 + (float(n) + 0.5)*dt;
             depth += dt*textureLod(extinction_sampler, (pos + t*axis - uVolMin)/uL, log2(max(1.0, max(dt, 0.7*radius*t/distance)/h))).rgb;
@@ -98,7 +98,7 @@ vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start, i
     if (intersectBox(pos, dir, uVolMin, uVolMax, t0, t1))
     {
         float t = max(t0, 0.0) + start*h;
-        for (int n=0; n<24; ++n)
+        for (int n=ZERO; n<24; ++n)
         {
             float width = max(h, 2.0*aperture*t);
             float dt = min(0.75*width, t1 - t);

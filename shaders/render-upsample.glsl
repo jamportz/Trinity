@@ -6,7 +6,7 @@
 // agrees with the new samples nearby, it is brought into their range. (See "A Survey of Temporal Antialiasing Techniques", Yang, Liu & Salvi, 2020)
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
-layout(location = 0) out vec4 result_out; // the color, and how many samples went into it (up to a limit)
+layout(location = 0) out vec4 result_out; // the color, and how many samples went into it (up to a limit, and negative for gas)
 
 uniform sampler2D image_sampler;     // the new samples, and the distance to what they show (negative if that is gas)
 uniform sampler2D history_sampler;   // the previous result
@@ -29,15 +29,26 @@ uniform vec3  uOldX;
 uniform vec3  uOldY;
 uniform float uOldTanHalfFov;
 
-uniform sampler3D V_sampler;         // velocity of the gas
+uniform bool  uMoved;                // has the gas moved since then?
+uniform sampler3D back_sampler;      // how far, in voxels (see sim-trace.glsl)
 uniform vec3  uVolMin;
 uniform vec3  uL;
-uniform float uElapsed;              // time simulated since the previous result
+uniform ivec3 uN;
+uniform vec3  uOldVolMin;
+uniform float uOldDL;
 
-// Average in a space where the brightest samples do not count for more than what can be seen of them
+// Average in a space where the brightest samples do not count for more than what can be seen of them, and with the brightness separate from the hue
 float gain;
-vec3 squash(in vec3 c)   { return c/(1.0 + gain*max(c.r, max(c.g, c.b))); }
-vec3 unsquash(in vec3 c) { return c/max(1.0e-4, 1.0 - gain*max(c.r, max(c.g, c.b))); }
+vec3 squash(in vec3 c)
+{
+    c /= 1.0 + gain*max(c.r, max(c.g, c.b));
+    return vec3(0.25*(c.r + c.b) + 0.5*c.g, 0.5*(c.r - c.b), 0.5*c.g - 0.25*(c.r + c.b));
+}
+vec3 unsquash(in vec3 c)
+{
+    c = max(vec3(0.0), vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z));
+    return c/max(1.0e-4, 1.0 - gain*max(c.r, max(c.g, c.b)));
+}
 
 // Sharper than bilinear interpolation (this is a Catmull-Rom spline, without its corners, see "Filmic SMAA", Jimenez, 2016)
 vec4 sampleHistory(in vec2 x)
@@ -53,7 +64,7 @@ vec4 sampleHistory(in vec2 x)
     vec4 sum = textureLod(history_sampler, vec2(b.x, a.y), 0.0)*w12.x*w0.y + textureLod(history_sampler, vec2(a.x, b.y), 0.0)*w0.x*w12.y +
                textureLod(history_sampler, b, 0.0)*w12.x*w12.y + textureLod(history_sampler, vec2(c.x, b.y), 0.0)*w3.x*w12.y +
                textureLod(history_sampler, vec2(b.x, c.y), 0.0)*w12.x*w3.y;
-    return max(vec4(0.0), sum/(w12.x*(w0.y + w12.y + w3.y) + (w0.x + w3.x)*w12.y));
+    return vec4(max(vec3(0.0), sum.rgb/(w12.x*(w0.y + w12.y + w3.y) + (w0.x + w3.x)*w12.y)), texelFetch(history_sampler, ivec2(x), 0).a);
 }
 
 void main()
@@ -67,8 +78,10 @@ void main()
     vec2 p = gl_FragCoord.xy/ratio;
     ivec2 center = ivec2(floor(p - uJitter + 0.5));
     ivec2 last = ivec2(uImageSize) - 1;
+    float depth = texelFetch(image_sampler, clamp(center, ivec2(0), last), 0).a;
+    bool gas = (depth < 0.0);
     vec3 mean = vec3(0.0), square = vec3(0.0), close = vec3(0.0);
-    float total = 0.0, weight = 0.0, depth = 0.0;
+    float total = 0.0, weight = 0.0;
     for (int j=-1; j<=1; ++j)
         for (int i=-1; i<=1; ++i)
         {
@@ -81,12 +94,11 @@ void main()
             square += w*c*c;
             total += w;
 
-            // Only those which are really within this pixel, or nearly, are added to the result
-            d *= ratio;
+            // Only those which are really within this pixel, or nearly, are added to the result. (Gas is noisier, and not so sharp)
+            d *= gas ? min(ratio, vec2(1.3)) : ratio;
             w = exp(-2.0*dot(d, d));
             close += w*c;
             weight += w;
-            if (i == 0 && j == 0) depth = s.a;
         }
     mean /= total;
     vec3 deviation = sqrt(max(vec3(0.0), square/total - mean*mean));
@@ -95,7 +107,11 @@ void main()
     float aspect = uOutputSize.x/uOutputSize.y;
     vec2 ndc = 2.0*gl_FragCoord.xy/uOutputSize - 1.0;
     vec3 x = uCamPos + abs(depth)*normalize(uCamDir + uTanHalfFov*(ndc.x*aspect*uCamX + ndc.y*uCamY));
-    if (depth < 0.0) x -= uElapsed*textureLod(V_sampler, (x - uVolMin)/uL, 0.0).xyz;
+    if (gas && uMoved)
+    {
+        vec3 uvw = (x - uVolMin)/uL;
+        x = uOldVolMin + (uvw*vec3(uN) + textureLod(back_sampler, uvw, 0.0).xyz)*uOldDL;
+    }
     x -= uOldPos;
     float z = dot(x, uOldDir);
     vec2 before = (0.5 + 0.5*vec2(dot(x, uOldX)/aspect, dot(x, uOldY))/(max(z, 1.0e-6)*uOldTanHalfFov))*uOutputSize;
@@ -106,16 +122,18 @@ void main()
     {
         vec2 motion = before - gl_FragCoord.xy;
         vec4 history = (dot(motion, motion) < 0.01) ? texelFetch(history_sampler, ivec2(gl_FragCoord.xy), 0) : sampleHistory(before);
-        vec3 previous = squash(history.rgb);
-        vec3 range = 1.3*deviation + 0.004;
-        result = clamp(previous, mean - range, mean + range);
-        float changed = length(result - previous)/(length(range) + 0.02);
-        count = min(history.a, (depth < 0.0) ? 4.0 : 8.0)/(1.0 + 2.0*changed);
+        vec3 previous = squash(history.rgb) - mean;
+        vec3 range = deviation + 0.003;
+        vec3 outside = abs(previous)/range;
+        float excess = max(1.0, max(outside.x, max(outside.y, outside.z)));
+        result = mean + previous/excess;
+        count = min(abs(history.a), gas ? 2.5 : 8.0)/excess;
+        if (gas != (history.a < 0.0)) count *= 0.3;
     }
 
     // Until there are enough, make up the rest from further away
     float missing = max(0.0, 0.5 - count - weight);
     result = (result*count + close + mean*missing)/(count + weight + missing);
-    result_out = vec4(clamp(unsquash(result), vec3(0.0), vec3(6.0e4)), count + weight);
+    result_out = vec4(min(unsquash(result), vec3(6.0e4)), gas ? -count - weight : count + weight);
     if (any(isnan(result_out))) result_out = vec4(0.0);
 }

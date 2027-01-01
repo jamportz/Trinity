@@ -222,12 +222,13 @@ module.exports = function(options = {})
     {
         // Strip the comments, but keep their lines so that errors make sense
         let code = source.replace(/\/\*[\s\S]*?\*\//g, c => c.replace(/[^\n\\]/g, '')).replace(/\/\/.*$/gm, '').replace(/^\s*precision .*$/gm, '');
-        code = '#define floatSampler3D sampler3D\n#define fetchFloat(s, X) texelFetch(s, X, 0)\n' + preprocess(code);
+        code = '#define floatSampler3D sampler3D\n#define fetchFloat(s, X) texelFetch(s, X, 0)\n#define ZERO 0\n' + preprocess(code);
 
         // Uniforms become members of the class
         let uniforms = [];
         code = code.replace(/\buniform\s+(\w+)\s+(\w+)\s*;/g, (match, type, name) => {
             if (uniforms.some(u => u.name == name)) return '';
+            if (type == 'floatSampler3D') type = 'sampler3D';
             uniforms.push({ type: type, name: name });
             return `${type} ${name};`;
         });

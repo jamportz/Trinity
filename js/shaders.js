@@ -926,7 +926,7 @@ void kernel(in ivec3 X, out vec4 emission_out)
         float dt = 2.0*range*h/float(STEPS);
         vec3 L = vec3(0.0);
         vec3 Tr = vec3(1.0);
-        for (int n=0; n<STEPS; ++n)
+        for (int n=ZERO; n<STEPS; ++n)
         {
             vec3 p = uvw*uL + (float(n) + 0.5 - 0.5*float(STEPS))*dt*dir;
             vec3 k, s, e;
@@ -1084,39 +1084,41 @@ void main()
     vec2 facing = away/max(1.0e-6, distance);
     vec2 side = vec2(-facing.y, facing.x);
     bool screen = (distance > 0.3*uL.x);
-    if (screen)
+    const int WIDE = 6, HIGH = 4, COUNT = 16;
+    for (int n=ZERO; n<(screen ? COUNT + WIDE*HIGH : COUNT); ++n)
     {
-        const int WIDE = 6, HIGH = 4;
-        for (int j=0; j<HIGH; ++j)
-        for (int i=0; i<WIDE; ++i)
+        vec3 dir;
+        float aperture, weight;
+        if (n < COUNT)
         {
-            // (more closely spaced towards the middle)
-            float u = 2.0*(float(i) + uRandom.x)/float(WIDE) - 1.0;
-            vec2 q = vec2(0.5*u*sqrt(abs(u))*uL.x, (float(j) + uRandom.y)/float(HIGH)*uL.y);
+            // Cosine weighted directions, in a spiral
+            float u = (float(n) + uRandom.z)/float(COUNT);
+            float phi = 2.399963*float(n) + 2.0*PI_*uRandom.w;
+            dir = vec3(sqrt(u)*cos(phi), sqrt(max(1.0e-4, 1.0 - u)), sqrt(u)*sin(phi));
+            aperture = 0.4;
+            weight = PI_/float(COUNT);
+            if (screen)
+            {
+                float t = -distance/min(-1.0e-6, dot(dir.xz, facing));
+                bool covered = dot(dir.xz, facing) < 0.0 && t*dir.y < uL.y && t*abs(dot(dir.xz, side)) < 0.5*uL.x;
+                if (covered) weight = 0.0;
+            }
+        }
+        else
+        {
+            // Parts of the screen, which are more closely spaced towards the middle
+            int m = n - COUNT;
+            float u = 2.0*(float(m % WIDE) + uRandom.x)/float(WIDE) - 1.0;
+            vec2 q = vec2(0.5*u*sqrt(abs(u))*uL.x, (float(m / WIDE) + uRandom.y)/float(HIGH)*uL.y);
             float area = (0.75*sqrt(abs(u))*uL.x*2.0/float(WIDE))*(uL.y/float(HIGH));
             vec2 to = q.x*side - away;
-            vec3 dir = vec3(to.x, q.y, to.y);
+            dir = vec3(to.x, q.y, to.y);
             float d2 = dot(dir, dir);
             dir /= sqrt(d2);
-            float solidAngle = area*abs(dot(dir.xz, facing))/d2;
-            irradiance += solidAngle*dir.y*coneRadiance(pos, dir, 0.5*sqrt(area/d2), 0.5, 1.0 - apart);
+            aperture = 0.5*sqrt(area/d2);
+            weight = area*abs(dot(dir.xz, facing))/d2*dir.y;
         }
-    }
-
-    // The rest: cosine weighted directions, in a spiral
-    const int COUNT = 16;
-    for (int n=0; n<COUNT; ++n)
-    {
-        float u = (float(n) + uRandom.z)/float(COUNT);
-        float phi = 2.399963*float(n) + 2.0*PI_*uRandom.w;
-        vec3 dir = vec3(sqrt(u)*cos(phi), sqrt(max(1.0e-4, 1.0 - u)), sqrt(u)*sin(phi));
-        if (screen)
-        {
-            float t = -distance/min(-1.0e-6, dot(dir.xz, facing));
-            bool covered = dot(dir.xz, facing) < 0.0 && t*dir.y < uL.y && t*abs(dot(dir.xz, side)) < 0.5*uL.x;
-            if (covered) continue;
-        }
-        irradiance += PI_/float(COUNT)*coneRadiance(pos, dir, 0.4, 0.5, 1.0 - apart);
+        if (weight > 0.0) irradiance += weight*coneRadiance(pos, dir, aperture, 0.5, 1.0 - apart);
     }
 
     vec3 previous = texture(ground_sampler, vTexCoord).rgb;
@@ -1195,7 +1197,7 @@ vec3 fireballLight(in vec3 pos, out vec3 axis, out float covers, out float apart
         t0 = max(t0, 0.0) + 0.5*h;
         t1 = min(t1, distance - radius);
         float dt = max(0.0, t1 - t0)/float(STEPS);
-        for (int n=0; n<STEPS; ++n)
+        for (int n=ZERO; n<STEPS; ++n)
         {
             float t = t0 + (float(n) + 0.5)*dt;
             depth += dt*textureLod(extinction_sampler, (pos + t*axis - uVolMin)/uL, log2(max(1.0, max(dt, 0.7*radius*t/distance)/h))).rgb;
@@ -1225,7 +1227,7 @@ vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start, i
     if (intersectBox(pos, dir, uVolMin, uVolMax, t0, t1))
     {
         float t = max(t0, 0.0) + start*h;
-        for (int n=0; n<24; ++n)
+        for (int n=ZERO; n<24; ++n)
         {
             float width = max(h, 2.0*aperture*t);
             float dt = min(0.75*width, t1 - t);
@@ -1330,7 +1332,7 @@ void main()
     float dt = max(2.0*radius/float(STEPS), uVoxel);
     vec3 L = vec3(0.0);
     vec3 Tr = vec3(1.0);
-    for (int i=0; i<STEPS; ++i)
+    for (int i=ZERO; i<STEPS; ++i)
     {
         float t = (float(i) + start)*dt;
         if (t >= 2.0*radius) break;
@@ -1591,7 +1593,7 @@ bool traceGround(in vec3 s, in vec3 dir, in float tmax, out float t)
         t = (hills.x - s.y)/dir.y;
     }
     float before = t;
-    for (int n=0; n<110; ++n)
+    for (int n=ZERO; n<110; ++n)
     {
         if (t >= tmax) return false;
         vec3 p = s + t*dir;
@@ -1639,7 +1641,7 @@ float cloudThickness(in vec2 xz, in float pixel)
     p += 0.9*vec2(noise2(0.8*p + 3.1), noise2(0.8*p + 17.9));
     float sum = 0.0;
     float amplitude = 0.5;
-    for (int n=0; n<7; ++n)
+    for (int n=ZERO; n<7; ++n)
     {
         sum += amplitude*mix(noise2(p), 0.5, smoothstep(0.3, 1.0, pixel/scale));
         p = mat2(1.62, 1.18, -1.18, 1.62)*p + 5.3;
@@ -1682,7 +1684,7 @@ bool traceCollider(in vec3 pos, in vec3 dir, in float t0, in float t1, out float
 {
     t = t0;
     float eps = 1.0e-4*length(uL);
-    for (int n=0; n<200; ++n)
+    for (int n=ZERO; n<200; ++n)
     {
         float d = colliderSDF(pos + t*dir);
         if (d < eps) return true;
@@ -1726,7 +1728,7 @@ Surface groundSurface(in vec3 pos, in float dist)
     float value = 0.0;
     vec2 slope = vec2(0.0);
     float amplitude = 1.0;
-    for (int n=0; n<9; ++n)
+    for (int n=ZERO; n<9; ++n)
     {
         float visible = smoothstep(1.0, 4.0, scale/pixel);
         if (visible <= 0.0) break;
@@ -1812,7 +1814,7 @@ vec3 addMountains(in vec3 L, in vec3 dir)
         float x = azimuth*(5.0 + 3.0*r) + 31.7*r + 4.0;
         float ridge = 0.0;
         float a = 0.5;
-        for (int n=0; n<7; ++n) { ridge += a*noise1(x); x = 2.17*x + 1.3; a *= 0.48; }
+        for (int n=ZERO; n<7; ++n) { ridge += a*noise1(x); x = 2.17*x + 1.3; a *= 0.48; }
         float height = (0.014 + 0.012*r)*smoothstep(0.25, 0.85, ridge) * (0.6 + 0.4*sin(azimuth*2.0 + 2.1*r));
         float cover = smoothstep(-edge, edge, height - dir.y);
         vec3 rock = uGroundColor*(uSunLight*max(0.1, 0.5*uSunDir.y) + PI_*skyRadiance(vec3(0.0, 1.0, 0.0)))/PI_*0.5;
@@ -1890,7 +1892,7 @@ void kernel(in ivec3 X, out vec4 depth_out)
     vec3 depth = vec3(0.0);
     float beyond = 0.0;
     float t = 0.0;
-    for (int n=0; n<64; ++n)
+    for (int n=ZERO; n<64; ++n)
     {
         float dt = max(h, 0.12*t);
         float lod = log2(dt/h);
@@ -1971,7 +1973,7 @@ void main()
     vec3 depth = vec3(0.0);
     const int STEPS = 40;
     float t = 0.0;
-    for (int n=0; n<STEPS; ++n)
+    for (int n=ZERO; n<STEPS; ++n)
     {
         float s = float(n + 1)/float(STEPS);
         float tnext = tmax*s*s;
@@ -2055,7 +2057,7 @@ bool refineSurface(in vec3 s, in vec3 dir, in ivec3 V, inout float t, inout vec3
     if (modelDistance(s + a*dir) < ((a > 0.0) ? 0.0 : -0.1*h)) return true;
     const int STEPS = 9;
     float dt = (t + 1.8*h - a)/float(STEPS);
-    for (int n=0; n<STEPS; ++n)
+    for (int n=ZERO; n<STEPS; ++n)
     {
         float b = a + dt;
         if (modelDistance(s + b*dir) < 0.0)
@@ -2096,7 +2098,7 @@ bool traceStructure(in vec3 s, in vec3 dir, in float tmax, out float t, out ivec
     t = max(t, 0.0);
     ivec3 brick = ivec3(-1);
     ivec3 corner = ivec3(0);
-    for (int n=0; n<1100; ++n)
+    for (int n=ZERO; n<1100; ++n)
     {
         if (t >= t1) return false;
         vec3 p = x + (t + 2.0e-3)*dir;
@@ -2252,7 +2254,7 @@ vec3 skyIrradiance(in vec3 s, in vec3 normal, out float open)
     float angle = 1.5708*rand();
     vec3 sum = vec3(0.0);
     open = 0.0;
-    for (int n=0; n<5; ++n)
+    for (int n=ZERO; n<5; ++n)
     {
         float a = angle + 1.5708*float(n);
         vec3 dir = (n == 4) ? normal : normalize(normal + 1.15*(cos(a)*u + sin(a)*v));
@@ -2351,7 +2353,7 @@ float windows(in vec2 at, in float pixel, in int material, in float shade, out f
 float roofClutter(in vec2 xz, in float pixel, in float shade)
 {
     float result = 0.82 + 0.36*noise2(xz/4.0 + 90.0*shade);
-    for (int n=0; n<2; ++n)
+    for (int n=ZERO; n<2; ++n)
     {
         float size = (n == 0) ? 9.0 : 4.3;
         float visible = smoothstep(0.7, 0.2, pixel/size);
@@ -2383,7 +2385,7 @@ vec3 windowRadiance(in vec3 pos, in vec3 dir, in vec3 E, in vec3 facing, in Surf
     vec3 s = fromCenter(pos);
     float clear = (r.y < 0.0) ? 0.15 : 1.0;
     float t = 5.0*uStructureH;
-    for (int n=0; n<3; ++n)
+    for (int n=ZERO; n<3; ++n)
     {
         clear *= clamp(1.1 - 1.4*textureLod(summary_sampler, structureCoordinates(s + t*r), float(n)).r, 0.0, 1.0);
         t *= 2.3;
@@ -2551,7 +2553,7 @@ vec3 cityGround(in vec2 xz, in vec3 elsewhere, in float pixel, out float water)
     vec3 sum = vec3(0.0);
     float wet = 0.0;
     float road = 0.0;
-    for (int n=0; n<4; ++n)
+    for (int n=ZERO; n<4; ++n)
     {
         ivec2 o = ivec2(n & 1, n >> 1);
         ivec2 q = ivec2(i) + o;
@@ -2694,7 +2696,7 @@ void main()
 // agrees with the new samples nearby, it is brought into their range. (See "A Survey of Temporal Antialiasing Techniques", Yang, Liu & Salvi, 2020)
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
-layout(location = 0) out vec4 result_out; // the color, and how many samples went into it (up to a limit)
+layout(location = 0) out vec4 result_out; // the color, and how many samples went into it (up to a limit, and negative for gas)
 
 uniform sampler2D image_sampler;     // the new samples, and the distance to what they show (negative if that is gas)
 uniform sampler2D history_sampler;   // the previous result
@@ -2717,15 +2719,26 @@ uniform vec3  uOldX;
 uniform vec3  uOldY;
 uniform float uOldTanHalfFov;
 
-uniform sampler3D V_sampler;         // velocity of the gas
+uniform bool  uMoved;                // has the gas moved since then?
+uniform sampler3D back_sampler;      // how far, in voxels (see sim-trace.glsl)
 uniform vec3  uVolMin;
 uniform vec3  uL;
-uniform float uElapsed;              // time simulated since the previous result
+uniform ivec3 uN;
+uniform vec3  uOldVolMin;
+uniform float uOldDL;
 
-// Average in a space where the brightest samples do not count for more than what can be seen of them
+// Average in a space where the brightest samples do not count for more than what can be seen of them, and with the brightness separate from the hue
 float gain;
-vec3 squash(in vec3 c)   { return c/(1.0 + gain*max(c.r, max(c.g, c.b))); }
-vec3 unsquash(in vec3 c) { return c/max(1.0e-4, 1.0 - gain*max(c.r, max(c.g, c.b))); }
+vec3 squash(in vec3 c)
+{
+    c /= 1.0 + gain*max(c.r, max(c.g, c.b));
+    return vec3(0.25*(c.r + c.b) + 0.5*c.g, 0.5*(c.r - c.b), 0.5*c.g - 0.25*(c.r + c.b));
+}
+vec3 unsquash(in vec3 c)
+{
+    c = max(vec3(0.0), vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z));
+    return c/max(1.0e-4, 1.0 - gain*max(c.r, max(c.g, c.b)));
+}
 
 // Sharper than bilinear interpolation (this is a Catmull-Rom spline, without its corners, see "Filmic SMAA", Jimenez, 2016)
 vec4 sampleHistory(in vec2 x)
@@ -2741,7 +2754,7 @@ vec4 sampleHistory(in vec2 x)
     vec4 sum = textureLod(history_sampler, vec2(b.x, a.y), 0.0)*w12.x*w0.y + textureLod(history_sampler, vec2(a.x, b.y), 0.0)*w0.x*w12.y +
                textureLod(history_sampler, b, 0.0)*w12.x*w12.y + textureLod(history_sampler, vec2(c.x, b.y), 0.0)*w3.x*w12.y +
                textureLod(history_sampler, vec2(b.x, c.y), 0.0)*w12.x*w3.y;
-    return max(vec4(0.0), sum/(w12.x*(w0.y + w12.y + w3.y) + (w0.x + w3.x)*w12.y));
+    return vec4(max(vec3(0.0), sum.rgb/(w12.x*(w0.y + w12.y + w3.y) + (w0.x + w3.x)*w12.y)), texelFetch(history_sampler, ivec2(x), 0).a);
 }
 
 void main()
@@ -2755,8 +2768,10 @@ void main()
     vec2 p = gl_FragCoord.xy/ratio;
     ivec2 center = ivec2(floor(p - uJitter + 0.5));
     ivec2 last = ivec2(uImageSize) - 1;
+    float depth = texelFetch(image_sampler, clamp(center, ivec2(0), last), 0).a;
+    bool gas = (depth < 0.0);
     vec3 mean = vec3(0.0), square = vec3(0.0), close = vec3(0.0);
-    float total = 0.0, weight = 0.0, depth = 0.0;
+    float total = 0.0, weight = 0.0;
     for (int j=-1; j<=1; ++j)
         for (int i=-1; i<=1; ++i)
         {
@@ -2769,12 +2784,11 @@ void main()
             square += w*c*c;
             total += w;
 
-            // Only those which are really within this pixel, or nearly, are added to the result
-            d *= ratio;
+            // Only those which are really within this pixel, or nearly, are added to the result. (Gas is noisier, and not so sharp)
+            d *= gas ? min(ratio, vec2(1.3)) : ratio;
             w = exp(-2.0*dot(d, d));
             close += w*c;
             weight += w;
-            if (i == 0 && j == 0) depth = s.a;
         }
     mean /= total;
     vec3 deviation = sqrt(max(vec3(0.0), square/total - mean*mean));
@@ -2783,7 +2797,11 @@ void main()
     float aspect = uOutputSize.x/uOutputSize.y;
     vec2 ndc = 2.0*gl_FragCoord.xy/uOutputSize - 1.0;
     vec3 x = uCamPos + abs(depth)*normalize(uCamDir + uTanHalfFov*(ndc.x*aspect*uCamX + ndc.y*uCamY));
-    if (depth < 0.0) x -= uElapsed*textureLod(V_sampler, (x - uVolMin)/uL, 0.0).xyz;
+    if (gas && uMoved)
+    {
+        vec3 uvw = (x - uVolMin)/uL;
+        x = uOldVolMin + (uvw*vec3(uN) + textureLod(back_sampler, uvw, 0.0).xyz)*uOldDL;
+    }
     x -= uOldPos;
     float z = dot(x, uOldDir);
     vec2 before = (0.5 + 0.5*vec2(dot(x, uOldX)/aspect, dot(x, uOldY))/(max(z, 1.0e-6)*uOldTanHalfFov))*uOutputSize;
@@ -2794,17 +2812,19 @@ void main()
     {
         vec2 motion = before - gl_FragCoord.xy;
         vec4 history = (dot(motion, motion) < 0.01) ? texelFetch(history_sampler, ivec2(gl_FragCoord.xy), 0) : sampleHistory(before);
-        vec3 previous = squash(history.rgb);
-        vec3 range = 1.3*deviation + 0.004;
-        result = clamp(previous, mean - range, mean + range);
-        float changed = length(result - previous)/(length(range) + 0.02);
-        count = min(history.a, (depth < 0.0) ? 4.0 : 8.0)/(1.0 + 2.0*changed);
+        vec3 previous = squash(history.rgb) - mean;
+        vec3 range = deviation + 0.003;
+        vec3 outside = abs(previous)/range;
+        float excess = max(1.0, max(outside.x, max(outside.y, outside.z)));
+        result = mean + previous/excess;
+        count = min(abs(history.a), gas ? 2.5 : 8.0)/excess;
+        if (gas != (history.a < 0.0)) count *= 0.3;
     }
 
     // Until there are enough, make up the rest from further away
     float missing = max(0.0, 0.5 - count - weight);
     result = (result*count + close + mean*missing)/(count + weight + missing);
-    result_out = vec4(clamp(unsquash(result), vec3(0.0), vec3(6.0e4)), count + weight);
+    result_out = vec4(min(unsquash(result), vec3(6.0e4)), gas ? -count - weight : count + weight);
     if (any(isnan(result_out))) result_out = vec4(0.0);
 }
 `,
@@ -2836,6 +2856,14 @@ float rand()
     uint w = ((rngState >> ((rngState >> 28u) + 4u)) ^ rngState)*277803737u;
     w = (w >> 22u) ^ w;
     return float(w >> 8u)/16777216.0;
+}
+
+// A random number for this pixel which is as different as possible from those of its neighbors, and from the last few images. So the
+// noise cancels out when they are averaged (see "Next Generation Post Processing in Call of Duty: Advanced Warfare", Jimenez, 2014)
+float dither()
+{
+    vec2 p = floor(gl_FragCoord.xy) + 5.588238*float(uSampleIndex % 64);
+    return fract(52.9829189*fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
 // Direction of the ray through this pixel. It is jittered for antialiasing (in the same way by both passes)
@@ -2922,7 +2950,7 @@ float shelter(in vec3 pos, in vec3 uvw, in float mean, in float xi)
     float depth = 0.0;
     float t = 0.0;
     float dt = 1.2*uVoxel;
-    for (int i=0; i<4; ++i)
+    for (int i=ZERO; i<4; ++i)
     {
         vec3 extinction, scattering, emission;
         evaluateMedium((pos + (t + xi*dt)*dir - uVolMin)/uL, extinction, scattering, emission);
@@ -2954,9 +2982,11 @@ void main()
         float pixel = 1.4*uTanHalfFov/uResolution.y; // (there is no point in steps which are much smaller than this, relative to the distance)
         float h = max(uStepSize*uVoxel, pixel*t0);
         float hLight = uL.x/float(uLightN.x);
+        bool building = (uJitter.x >= 0.0);
+        float offset = building ? dither() : rand();
         float t = t0;
-        float dt = h*rand();
-        for (int n=0; n<1024; ++n)
+        float dt = h*offset;
+        for (int n=ZERO; n<1024; ++n)
         {
             if (t >= t1) break;
 
@@ -2965,12 +2995,12 @@ void main()
             if (textureLod(extinction_sampler, uvw, 3.0).a < 1.0e-5)
             {
                 t += 3.0*hLight;
-                dt = h*rand();
+                dt = h*(building ? offset : rand());
                 continue;
             }
 
             dt = min(dt, t1 - t);
-            float xi = rand();
+            float xi = building ? offset : rand();
             vec3 p = pos + (t + xi*dt)*dir;
             uvw = (p - uVolMin)/uL;
             vec3 extinction, scattering, emission;
@@ -3818,7 +3848,7 @@ float gradientNoise(in vec3 p, in int seed)
     vec3 f = p - i;
     vec3 u = f*f*f*(f*(f*6.0 - 15.0) + 10.0);
     float sum = 0.0;
-    for (int n=0; n<8; ++n)
+    for (int n=ZERO; n<8; ++n)
     {
         ivec3 o = ivec3(n & 1, (n >> 1) & 1, (n >> 2) & 1);
         vec3 w = mix(1.0 - u, u, vec3(o));
@@ -3858,7 +3888,7 @@ float escape(in vec3 x, in vec3 dir)
 {
     float depth = 0.0;
     float t = 0.0;
-    for (int n=0; n<9; ++n)
+    for (int n=ZERO; n<9; ++n)
     {
         float dt = max(1.0, 0.7*t);
         vec3 uvw = (x + (t + 0.5*dt)*dir)/vec3(uN);
@@ -3875,12 +3905,12 @@ void kernel(in ivec3 X, out vec4 openness_out)
     vec3 x = (vec3(X) + 0.5)*vec3(uN)/vec3(uOpennessN);
     const float c = 0.57735;
     float sum = 0.0;
-    for (int n=0; n<8; ++n)
-        sum += escape(x, c*(2.0*vec3(ivec3(n, n >> 1, n >> 2) & 1) - 1.0));
-    for (int n=0; n<3; ++n)
+    for (int n=ZERO; n<14; ++n)
     {
-        vec3 dir = vec3(equal(ivec3(n), ivec3(0, 1, 2)));
-        sum += escape(x, dir) + escape(x, -dir);
+        // towards the corners of a cube, then its faces
+        vec3 dir = c*(2.0*vec3(ivec3(n, n >> 1, n >> 2) & 1) - 1.0);
+        if (n >= 8) dir = vec3(equal(ivec3((n - 8) >> 1), ivec3(0, 1, 2)))*(((n & 1) == 0) ? 1.0 : -1.0);
+        sum += escape(x, dir);
     }
     openness_out = vec4(sum/14.0);
 }
@@ -4436,7 +4466,7 @@ Block bear(in ivec3 X, in Block b)
     float shares = ground ? 1.0 : 0.0;
     vec4 falling = vec4(0.0), torn = vec4(0.0); // (mean velocity of those nearby which have come loose, and of the ones from the same piece)
     ivec3 piece = pieceOf(X);
-    if (!ground) for (int n=0; n<5; ++n)
+    if (!ground) for (int n=ZERO; n<5; ++n)
     {
         ivec3 Y = (n < 4) ? X + beside(n) - UP : X - UP;
         Block c = fetchBlock(Y);
@@ -4453,7 +4483,7 @@ Block bear(in ivec3 X, in Block b)
     // The neighbors at the same level can help too. Those with nothing below them lean on whichever are closer to some support
     float load = weight(material)*uStructureH;
     vec4 sides = vec4(1.0e3);
-    for (int n=0; n<4; ++n)
+    for (int n=ZERO; n<4; ++n)
     {
         ivec3 Y = X + beside(n);
         Block c = fetchBlock(Y);
@@ -4470,7 +4500,7 @@ Block bear(in ivec3 X, in Block b)
     if (shares == 0.0) shares = -dot(vec4(lessThan(sides, vec4(far))), vec4(1.0));
 
     // The weight from above. (Blocks can also hang from those above them, if all else fails)
-    for (int n=0; n<5; ++n)
+    for (int n=ZERO; n<5; ++n)
     {
         ivec3 Y = (n < 4) ? X + beside(n) + UP : X + UP;
         Block c = fetchBlock(Y);
@@ -4522,7 +4552,7 @@ bool moves(in ivec3 X, out ivec3 to)
     ivec3 direction = (v > 0.0) ? uMove : -uMove;
     to = X + direction;
     ivec3 Y = X;
-    for (int n=0; n<12; ++n)
+    for (int n=ZERO; n<12; ++n)
     {
         Y += direction;
         if (Y.y < lowest(Y)) return false;
@@ -4546,7 +4576,7 @@ bool leaves(in ivec3 X, out ivec3 to)
 Block move(in ivec3 X, in Block b)
 {
     ivec3 to;
-    for (int side=0; side<2; ++side)
+    for (int side=ZERO; side<2; ++side)
     {
         ivec3 from = (side == 0) ? X - uMove : X + uMove;
         if (leaves(from, to) && to == X)
@@ -4750,7 +4780,7 @@ void kernel(in ivec3 X, out vec4 summary_out)
     float solid_ = 0.0;
     float dust = 0.0;
     float fire = 0.0;
-    for (int n=0; n<64; ++n)
+    for (int n=ZERO; n<64; ++n)
     {
         ivec3 p = corner + ivec3(n & 3, (n >> 2) & 3, n >> 4);
         vec4 state = texelFetch(structure_sampler, p, 0);
@@ -4890,7 +4920,7 @@ bool visible(in vec3 a, in vec3 b)
     float distance = length(d);
     d /= distance;
     float t = 6.0;
-    for (int n=0; n<48; ++n)
+    for (int n=ZERO; n<48; ++n)
     {
         if (t >= distance) break;
         vec3 x = a + t*d;

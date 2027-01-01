@@ -21,7 +21,7 @@ float gradientNoise(in vec3 p, in int seed)
     vec3 f = p - i;
     vec3 u = f*f*f*(f*(f*6.0 - 15.0) + 10.0);
     float sum = 0.0;
-    for (int n=0; n<8; ++n)
+    for (int n=ZERO; n<8; ++n)
     {
         ivec3 o = ivec3(n & 1, (n >> 1) & 1, (n >> 2) & 1);
         vec3 w = mix(1.0 - u, u, vec3(o));

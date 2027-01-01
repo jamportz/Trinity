@@ -876,6 +876,7 @@ Solver.prototype.stepBlast = function*(time, dt, domain)
     {
         let [back, forward] = this.displacement;
         yield* this.run('trace', [back, forward], { V_sampler: this.V[0], uDLold: this.domain.dL, uAnchor: domain.anchor });
+        this.traced = true;
         yield* this.run('advect-scalars', this.scalars(1), Object.assign({ back_sampler: back }, this.scalarUniforms(0)));
         yield* this.run('vorticity', [this.vorticity], { V_sampler: this.V[1] });
         yield* this.stepBricks(back, forward, time, dt);
@@ -1002,6 +1003,7 @@ Solver.prototype.stepJobs = function*()
     let time = this.time;
     let dt = this.timestepAt(time);
     this.haste = 1.0;
+    this.traced = false; // (do the textures in this.displacement describe the motion during this step?)
     if (this.blasting)
     {
         // Draw the blast more often if the steps would take a long time, so that it is smooth
@@ -1040,6 +1042,7 @@ Solver.prototype.stepFlow = function*(time, dt, domain)
     yield* this.updateBudget();
     let [back, forward] = this.displacement;
     yield* this.run('trace', [back, forward], { V_sampler: this.V[0], uDLold: this.domain.dL, uAnchor: domain.anchor });
+    this.traced = true;
     this.release(this.V[0]);
 
     // First stage of advection (0 -> 1)

@@ -152,7 +152,7 @@ Block bear(in ivec3 X, in Block b)
     float shares = ground ? 1.0 : 0.0;
     vec4 falling = vec4(0.0), torn = vec4(0.0); // (mean velocity of those nearby which have come loose, and of the ones from the same piece)
     ivec3 piece = pieceOf(X);
-    if (!ground) for (int n=0; n<5; ++n)
+    if (!ground) for (int n=ZERO; n<5; ++n)
     {
         ivec3 Y = (n < 4) ? X + beside(n) - UP : X - UP;
         Block c = fetchBlock(Y);
@@ -169,7 +169,7 @@ Block bear(in ivec3 X, in Block b)
     // The neighbors at the same level can help too. Those with nothing below them lean on whichever are closer to some support
     float load = weight(material)*uStructureH;
     vec4 sides = vec4(1.0e3);
-    for (int n=0; n<4; ++n)
+    for (int n=ZERO; n<4; ++n)
     {
         ivec3 Y = X + beside(n);
         Block c = fetchBlock(Y);
@@ -186,7 +186,7 @@ Block bear(in ivec3 X, in Block b)
     if (shares == 0.0) shares = -dot(vec4(lessThan(sides, vec4(far))), vec4(1.0));
 
     // The weight from above. (Blocks can also hang from those above them, if all else fails)
-    for (int n=0; n<5; ++n)
+    for (int n=ZERO; n<5; ++n)
     {
         ivec3 Y = (n < 4) ? X + beside(n) + UP : X + UP;
         Block c = fetchBlock(Y);
@@ -238,7 +238,7 @@ bool moves(in ivec3 X, out ivec3 to)
     ivec3 direction = (v > 0.0) ? uMove : -uMove;
     to = X + direction;
     ivec3 Y = X;
-    for (int n=0; n<12; ++n)
+    for (int n=ZERO; n<12; ++n)
     {
         Y += direction;
         if (Y.y < lowest(Y)) return false;
@@ -262,7 +262,7 @@ bool leaves(in ivec3 X, out ivec3 to)
 Block move(in ivec3 X, in Block b)
 {
     ivec3 to;
-    for (int side=0; side<2; ++side)
+    for (int side=ZERO; side<2; ++side)
     {
         ivec3 from = (side == 0) ? X - uMove : X + uMove;
         if (leaves(from, to) && to == X)

@@ -15,7 +15,7 @@ void kernel(in ivec3 X, out vec4 depth_out)
     vec3 depth = vec3(0.0);
     float beyond = 0.0;
     float t = 0.0;
-    for (int n=0; n<64; ++n)
+    for (int n=ZERO; n<64; ++n)
     {
         float dt = max(h, 0.12*t);
         float lod = log2(dt/h);

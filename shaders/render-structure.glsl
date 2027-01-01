@@ -53,7 +53,7 @@ bool refineSurface(in vec3 s, in vec3 dir, in ivec3 V, inout float t, inout vec3
     if (modelDistance(s + a*dir) < ((a > 0.0) ? 0.0 : -0.1*h)) return true;
     const int STEPS = 9;
     float dt = (t + 1.8*h - a)/float(STEPS);
-    for (int n=0; n<STEPS; ++n)
+    for (int n=ZERO; n<STEPS; ++n)
     {
         float b = a + dt;
         if (modelDistance(s + b*dir) < 0.0)
@@ -94,7 +94,7 @@ bool traceStructure(in vec3 s, in vec3 dir, in float tmax, out float t, out ivec
     t = max(t, 0.0);
     ivec3 brick = ivec3(-1);
     ivec3 corner = ivec3(0);
-    for (int n=0; n<1100; ++n)
+    for (int n=ZERO; n<1100; ++n)
     {
         if (t >= t1) return false;
         vec3 p = x + (t + 2.0e-3)*dir;
@@ -250,7 +250,7 @@ vec3 skyIrradiance(in vec3 s, in vec3 normal, out float open)
     float angle = 1.5708*rand();
     vec3 sum = vec3(0.0);
     open = 0.0;
-    for (int n=0; n<5; ++n)
+    for (int n=ZERO; n<5; ++n)
     {
         float a = angle + 1.5708*float(n);
         vec3 dir = (n == 4) ? normal : normalize(normal + 1.15*(cos(a)*u + sin(a)*v));
@@ -349,7 +349,7 @@ float windows(in vec2 at, in float pixel, in int material, in float shade, out f
 float roofClutter(in vec2 xz, in float pixel, in float shade)
 {
     float result = 0.82 + 0.36*noise2(xz/4.0 + 90.0*shade);
-    for (int n=0; n<2; ++n)
+    for (int n=ZERO; n<2; ++n)
     {
         float size = (n == 0) ? 9.0 : 4.3;
         float visible = smoothstep(0.7, 0.2, pixel/size);
@@ -381,7 +381,7 @@ vec3 windowRadiance(in vec3 pos, in vec3 dir, in vec3 E, in vec3 facing, in Surf
     vec3 s = fromCenter(pos);
     float clear = (r.y < 0.0) ? 0.15 : 1.0;
     float t = 5.0*uStructureH;
-    for (int n=0; n<3; ++n)
+    for (int n=ZERO; n<3; ++n)
     {
         clear *= clamp(1.1 - 1.4*textureLod(summary_sampler, structureCoordinates(s + t*r), float(n)).r, 0.0, 1.0);
         t *= 2.3;
@@ -549,7 +549,7 @@ vec3 cityGround(in vec2 xz, in vec3 elsewhere, in float pixel, out float water)
     vec3 sum = vec3(0.0);
     float wet = 0.0;
     float road = 0.0;
-    for (int n=0; n<4; ++n)
+    for (int n=ZERO; n<4; ++n)
     {
         ivec2 o = ivec2(n & 1, n >> 1);
         ivec2 q = ivec2(i) + o;

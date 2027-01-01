@@ -138,6 +138,7 @@ precision highp int;
 precision highp sampler2D;
 precision highp sampler3D;
 precision highp usampler3D;
+uniform int ZERO; // (this is never set. Starting a loop from it stops compilers from writing out every iteration, which takes some of them very long)
 `;
 
     ///////////////////////////////////////////////////
@@ -574,30 +575,43 @@ precision highp usampler3D;
         this.slab = Math.max(1, Math.min(Math.floor(GLU.maxTargets/fields), Math.floor(GLU.maxTargetBytes/(fields*bytes)), options.slab || 8));
 
         let bits = options.precise && !GLU.fullFloat;
-        let outputs = '';
-        let calls = '';
-        for (let k=0; k<this.slab; ++k)
-        {
-            let args = '', store = '';
-            for (let f=0; f<fields; ++f)
-            {
-                let n = k*fields + f;
-                outputs += bits ? `layout(location = ${n}) out uvec4 bits_${n};\nvec4 out_${n};\n` : `layout(location = ${n}) out vec4 out_${n};\n`;
-                args += `, out_${n}`;
-                if (bits) store += `    bits_${n} = floatBitsToUint(out_${n});\n`;
-            }
-            calls += `    kernel(ivec3(ij, uLayer + ${k})${args});\n${store}`;
-        }
+        let { outputs, zeros, results, store } = layeredOutputs(this.slab, fields, bits);
         let main = `
 uniform int uLayer;
+uniform int uLayers;
 ${outputs}
 void main()
 {
     ivec2 ij = ivec2(gl_FragCoord.xy);
     ${options.preamble || ''}
-${calls}}
+${zeros}    for (int layer=0; layer<uLayers; ++layer)
+    {
+        vec4 ${results};
+        kernel(ivec3(ij, uLayer + layer), ${results});
+${store}    }
+}
 `;
         this.program = new GLU.Program(name, source + main);
+    }
+
+    /** GLSL which declares the outputs for each of the fields in several layers, and stores those of one of them. (This calls the kernel in a loop,
+    *   because compiling as many copies of it as there are layers would take much longer) */
+    function layeredOutputs(slab, fields, bits=false)
+    {
+        let results = Array.from({length: fields}, (_, f) => `result_${f}`);
+        let code = { outputs: '', zeros: '', results: results.join(', '), store: '' };
+        for (let k=0; k<slab; ++k)
+        {
+            let assign = '';
+            results.forEach((result, f) => {
+                let n = k*fields + f;
+                code.outputs += `layout(location = ${n}) out ${bits ? 'uvec4' : 'vec4'} out_${n};\n`;
+                code.zeros += `    out_${n} = ${bits ? 'uvec4(0u)' : 'vec4(0.0)'};\n`;
+                assign += ` out_${n} = ${bits ? `floatBitsToUint(${result})` : result};`;
+            });
+            code.store += `        ${k ? 'else ' : ''}if (layer == ${k}) {${assign} }\n`;
+        }
+        return code;
     }
 
     /**
@@ -608,6 +622,7 @@ ${calls}}
     {
         let [w, h, d] = outputs[0].size;
         let program = this.program;
+        program.finish();
         let fbos = getLayeredTargets(outputs, this.slab);
         let layer = program.uniforms['uLayer'] ? program.uniforms['uLayer'].location : null;
         let begin = () => {
@@ -621,6 +636,7 @@ ${calls}}
         {
             gl.bindFramebuffer(gl.FRAMEBUFFER, fbos[n]);
             gl.uniform1i(layer, n*this.slab);
+            if (n == 0 || n == fbos.length - 1) program.set({ uLayers: Math.min(this.slab, d - n*this.slab) });
             gl.drawArrays(gl.TRIANGLES, 0, 3);
             pending += w*h*this.slab;
             if (pending > 1.0e6 && n+1 < fbos.length)
@@ -644,6 +660,7 @@ ${calls}}
     /** Calculate the mip levels of a texture, each from the previous one (which the kernel reads from source_sampler) */
     this.Kernel.prototype.mips = function(texture, uniforms)
     {
+        this.program.finish();
         let layer = this.program.uniforms['uLayer'] ? this.program.uniforms['uLayer'].location : null;
         for (let level=1; level<texture.levels; ++level)
         {
@@ -661,6 +678,7 @@ ${calls}}
             fbos.forEach((fbo, n) => {
                 gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
                 gl.uniform1i(layer, n*this.slab);
+                this.program.set({ uLayers: Math.min(this.slab, size[2] - n*this.slab) });
                 gl.drawArrays(gl.TRIANGLES, 0, 3);
             });
         }
@@ -801,22 +819,12 @@ void main()
         this.tile = brick + 2*border;
         let fields = options.fields || 1;
         this.slab = [8, 6, 4, 3, 2, 1].find(n => this.tile % n == 0 && n <= Math.min(Math.floor(GLU.maxTargets/fields), options.slab || 6));
-        let outputs = '';
-        let calls = '';
-        for (let k=0; k<this.slab; ++k)
-        {
-            let args = '';
-            for (let f=0; f<fields; ++f)
-            {
-                outputs += `layout(location = ${k*fields + f}) out vec4 out_${k*fields + f};\n`;
-                args += `, out_${k*fields + f}`;
-            }
-            calls += `    brickTexel = ivec3(ij, uLayer + ${k});\n    kernel(X + ivec3(0, 0, ${k})${args});\n`;
-        }
+        let { outputs, zeros, results, store } = layeredOutputs(this.slab, fields);
         let main = `
 ${/ivec3 brickTexel;/.test(source) ? '' : 'ivec3 brickTexel;'}
 uniform int uLayer;       // first layer of the slab, in the pool
 uniform int uTileLayer;   // the same relative to the tiles
+uniform int uLayers;
 flat in ivec2 vOrigin;
 flat in ivec3 vBrick;
 ${outputs}
@@ -825,7 +833,13 @@ void main()
     ivec2 ij = ivec2(gl_FragCoord.xy);
     ivec3 X = vBrick*${brick} + ivec3(ij - vOrigin, uTileLayer) - ${border};
     ${options.preamble || ''}
-${calls}}
+${zeros}    for (int layer=0; layer<uLayers; ++layer)
+    {
+        vec4 ${results};
+        brickTexel = ivec3(ij, uLayer + layer);
+        kernel(X + ivec3(0, 0, layer), ${results});
+${store}    }
+}
 `;
         this.program = new GLU.Program(name, source + main, BRICK_VERTEX_SHADER);
     }
@@ -839,7 +853,7 @@ ${calls}}
         let program = this.program;
         let begin = () => {
             program.bind().set(uniforms);
-            program.set({ uPoolTexels: pool.size, uTileSize: this.tile });
+            program.set({ uPoolTexels: pool.size, uTileSize: this.tile, uLayers: this.slab });
             gl.viewport(0, 0, pool.size[0], pool.size[1]);
             gl.bindVertexArray(tiles.vao);
             gl.bindBuffer(gl.ARRAY_BUFFER, tiles.instances);

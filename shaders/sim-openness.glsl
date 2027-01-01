@@ -12,7 +12,7 @@ float escape(in vec3 x, in vec3 dir)
 {
     float depth = 0.0;
     float t = 0.0;
-    for (int n=0; n<9; ++n)
+    for (int n=ZERO; n<9; ++n)
     {
         float dt = max(1.0, 0.7*t);
         vec3 uvw = (x + (t + 0.5*dt)*dir)/vec3(uN);
@@ -29,12 +29,12 @@ void kernel(in ivec3 X, out vec4 openness_out)
     vec3 x = (vec3(X) + 0.5)*vec3(uN)/vec3(uOpennessN);
     const float c = 0.57735;
     float sum = 0.0;
-    for (int n=0; n<8; ++n)
-        sum += escape(x, c*(2.0*vec3(ivec3(n, n >> 1, n >> 2) & 1) - 1.0));
-    for (int n=0; n<3; ++n)
+    for (int n=ZERO; n<14; ++n)
     {
-        vec3 dir = vec3(equal(ivec3(n), ivec3(0, 1, 2)));
-        sum += escape(x, dir) + escape(x, -dir);
+        // towards the corners of a cube, then its faces
+        vec3 dir = c*(2.0*vec3(ivec3(n, n >> 1, n >> 2) & 1) - 1.0);
+        if (n >= 8) dir = vec3(equal(ivec3((n - 8) >> 1), ivec3(0, 1, 2)))*(((n & 1) == 0) ? 1.0 : -1.0);
+        sum += escape(x, dir);
     }
     openness_out = vec4(sum/14.0);
 }

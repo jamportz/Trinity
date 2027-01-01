@@ -41,7 +41,7 @@ void main()
     float dt = max(2.0*radius/float(STEPS), uVoxel);
     vec3 L = vec3(0.0);
     vec3 Tr = vec3(1.0);
-    for (int i=0; i<STEPS; ++i)
+    for (int i=ZERO; i<STEPS; ++i)
     {
         float t = (float(i) + start)*dt;
         if (t >= 2.0*radius) break;

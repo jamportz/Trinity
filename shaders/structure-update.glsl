@@ -122,7 +122,7 @@ bool visible(in vec3 a, in vec3 b)
     float distance = length(d);
     d /= distance;
     float t = 6.0;
-    for (int n=0; n<48; ++n)
+    for (int n=ZERO; n<48; ++n)
     {
         if (t >= distance) break;
         vec3 x = a + t*d;

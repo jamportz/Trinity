@@ -37,7 +37,7 @@ void kernel(in ivec3 X, out vec4 emission_out)
         float dt = 2.0*range*h/float(STEPS);
         vec3 L = vec3(0.0);
         vec3 Tr = vec3(1.0);
-        for (int n=0; n<STEPS; ++n)
+        for (int n=ZERO; n<STEPS; ++n)
         {
             vec3 p = uvw*uL + (float(n) + 0.5 - 0.5*float(STEPS))*dt*dir;
             vec3 k, s, e;
