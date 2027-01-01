@@ -402,7 +402,7 @@ Solver.prototype.memoryNeeded = function(N)
     let perVoxel = 8*(3 + 2 + 3 + 3 + 1 + 4) + 12 + (this.settings.use_medium ? 48 : 0) // see allocate()
                  + 20*8/7                                                      // multigrid
                  + (this.usesBlast() ? 64 : 0)
-                 + 40;                                                         // lighting
+                 + 40*Math.pow(Math.min(1.0, 112.0/Math.max(...N)), 3);        // lighting (see Renderer.allocateLighting)
     return perVoxel*N[0]*N[1]*N[2];
 }
 

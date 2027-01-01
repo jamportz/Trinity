@@ -106,9 +106,11 @@ vec3 billows(in vec3 uvw, out float deep, out float near)
     vec3 c0 = (x + textureLod(offsets0_sampler, uvw, 0.0).xyz)/(8.0*uBillowSize) + uBillowShift0;
     vec3 c1 = (x + textureLod(offsets1_sampler, uvw, 0.0).xyz)/(8.0*uBillowSize) + uBillowShift1;
 
-    // (where the sets overlap, old billows sink as new ones swell up)
-    vec3 large = max(uBillowWeights.x*textureLod(billows_sampler, c0, 0.0).xyz, uBillowWeights.y*textureLod(billows_sampler, c1, 0.0).xyz);
-    vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, 0.0).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, 0.0).xyz);
+    // (where the sets overlap, old billows sink as new ones swell up. There is no point in details which are smaller than the voxels)
+    float lod = log2(16.0/(uBillowSize*float(uScale)));
+    vec3 large = max(uBillowWeights.x*textureLod(billows_sampler, c0, lod).xyz, uBillowWeights.y*textureLod(billows_sampler, c1, lod).xyz);
+    lod += log2(6.1);
+    vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, lod).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, lod).xyz);
     deep = dot(1.0 - large, vec3(0.50, 0.27, 0.14)) + dot(1.0 - small.xy, vec2(0.08, 0.04));
     vec3 shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize*surface.xyz/vec3(uN); // (on average, the surface stays where it was)
     deep *= surface.w*min(1.0, uBillowDepth);
@@ -1470,21 +1472,42 @@ void kernel(in ivec3 X, out vec4 look_out)
     look_out = vec4(0.0);
     vec3 x = (vec3(X) + 0.5)/float(uScale);
     vec3 uvw = x/vec3(uN);
+    if (textureLod(extinction_sampler, uvw, 2.0).a <= 0.0) return; // (there is nothing anywhere near here)
+
+    // Is this hidden from the camera by the rest of the cloud? Then there is no need for all the detail
+    vec3 pos = uVolMin + uvw*uL;
+    vec3 view = normalize(uCamPos - pos);
+    float h = uL.x/float(uLightN.x);
+    float cover = 0.0;
+    for (int n=ZERO; n<3; ++n)
+    {
+        float size = exp2(float(n));
+        cover += h*size*dot(textureLod(extinction_sampler, uvw + h*(1.5*size - 0.25)*view/uL, float(n)).rgb, vec3(1.0/3.0));
+    }
+    bool hidden = (cover > 7.0);
+
     vec3 extinction, scattering, emission;
-    evaluateMedium(uvw, extinction, scattering, emission);
+    if (hidden) evaluateFields(uvw, fineFields(uvw), extinction, scattering, emission);
+    else evaluateMedium(uvw, extinction, scattering, emission);
     if (dot(extinction + emission, vec3(1.0)) <= 0.0) return;
 
     vec3 source = emission;
     if (dot(scattering, vec3(1.0)) > 0.0)
     {
-        vec3 pos = uVolMin + uvw*uL;
         vec3 before = x + textureLod(back_sampler, uvw, 0.0).xyz;
-        float range;
-        float depth = depthTowards(before, uSunDir, uShadowSteps, 0.75, 1.8, range);
-        vec3 sunlight = uSunLight*exp(-depth)*sunTransmittance(pos + range*uSunDir);
-        vec3 fluence = uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb*exp(-1.5*crevice)*shelter(uvw, before);
-        float phase = phaseFunction(dot(normalize(pos - uCamPos), uSunDir), uAnisotropy);
-        source += scattering*(phase*sunlight + fluence/(4.0*PI_));
+        vec3 sunlight = uSunLight*sunTransmittance(pos);
+        vec3 fluence = uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb;
+        if (!hidden)
+        {
+            if (dot(sunlight, vec3(1.0)) > 0.01*dot(fluence, vec3(1.0)))
+            {
+                float range;
+                float depth = depthTowards(before, uSunDir, uShadowSteps, 0.75, 1.8, range);
+                sunlight = uSunLight*exp(-depth)*sunTransmittance(pos + range*uSunDir);
+            }
+            fluence *= exp(-1.5*crevice)*shelter(uvw, before);
+        }
+        source += scattering*(phaseFunction(-dot(view, uSunDir), uAnisotropy)*sunlight + fluence/(4.0*PI_));
     }
     look_out = vec4(min(uLookGain*uLookUnit*source, vec3(6.0e4)), min(uLookUnit*dot(extinction, vec3(1.0/3.0)), 6.0e4));
 }

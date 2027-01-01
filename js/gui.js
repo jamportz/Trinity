@@ -249,11 +249,11 @@ GUI.prototype.section = function(title, open=false)
 GUI.resolutions = [
     { name: 'Fastest',   quality: 0.4,  detail: 2, memory: 0.3, pixels: 0.3, shadows: 2 },
     { name: 'Fast',      quality: 0.6,  detail: 4, memory: 0.7, pixels: 0.4, shadows: 3, fastest: 4.0 },
-    { name: 'Medium',    quality: 0.8,  detail: 4, memory: 1.4, pixels: 0.5, shadows: 4, fastest: 2.0 },
-    { name: 'High',      quality: 1.0,  detail: 4, memory: 2.4, pixels: 0.7, shadows: 5, fastest: 1.2 },
-    { name: 'Very high', quality: 1.25, detail: 4, memory: 4.0, pixels: 1.0, shadows: 5 },
-    { name: 'Extreme',   quality: 1.6,  detail: 4, memory: 6.5, pixels: 1.5, shadows: 5 },
-    { name: 'Insane',    quality: 1.6,  detail: 8, memory: 9.0, pixels: 2.0, shadows: 5 }
+    { name: 'Medium',    quality: 1.0,  detail: 4, memory: 2.4, pixels: 0.8, shadows: 4, fastest: 2.0 },
+    { name: 'High',      quality: 1.4,  detail: 4, memory: 5.0, pixels: 1.2, shadows: 5, fastest: 1.2 },
+    { name: 'Very high', quality: 1.8,  detail: 4, memory: 8.0, pixels: 1.5, shadows: 5 },
+    { name: 'Extreme',   quality: 2.4,  detail: 4, memory: 14.0, pixels: 2.0, shadows: 5 },
+    { name: 'Insane',    quality: 2.4,  detail: 8, memory: 20.0, pixels: 2.0, shadows: 5 }
 ];
 
 GUI.SLOWEST = 0.35; // the longest time that each step should take, in seconds, before the resolution is lowered

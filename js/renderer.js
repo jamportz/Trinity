@@ -137,7 +137,7 @@ Renderer.prototype.compileShaders = function()
         'shadow':   [common, { slab: 8 }],
         'fluence':  [indirect, { slab: GLU.tiled ? 8 : 4 }]
     };
-    if (bricks) kernels['look'] = ['#define NEARBY\n' + indirect + user + bricks + billows + Shaders['render-medium'], { bricks: true, interior: true, preamble: 'init();' }];
+    if (bricks) kernels['look'] = ['#define NEARBY\n' + indirect + user + bricks + billows + Shaders['render-medium'], { bricks: true, interior: true, cost: 5, preamble: 'init();' }];
     for (const name in kernels)
     {
         let [prefix, kernelOptions] = kernels[name];

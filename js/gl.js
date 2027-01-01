@@ -569,12 +569,14 @@ uniform int ZERO; // (this is never set. Starting a loop from it stops compilers
     * @param {string} name     - identifies the kernel in error reports
     * @param {string} source   - GLSL
     * @param {object} [options] - {fields: number of 3D textures written, slab: max number of layers per draw call,
-    *                              preamble: statement to run once per fragment, precise: number of channels of the textures, if they have 32 bits}
+    *                              preamble: statement to run once per fragment, precise: number of channels of the textures, if they have 32 bits,
+    *                              cost: roughly how much longer each voxel takes than in most kernels}
     */
     this.Kernel = function(name, source, options={})
     {
         let fields = options.fields || 1;
         this.fields = fields;
+        this.cost = options.cost || 1;
         let bytes = options.precise ? 4*options.precise : 8;
         this.slab = Math.max(1, Math.min(Math.floor(GLU.maxTargets/fields), Math.floor(GLU.maxTargetBytes/(fields*bytes)), options.slab || 8));
 
@@ -642,7 +644,7 @@ ${store}    }
             gl.uniform1i(layer, n*this.slab);
             if (n == 0 || n == fbos.length - 1) program.set({ uLayers: Math.min(this.slab, d - n*this.slab) });
             gl.drawArrays(gl.TRIANGLES, 0, 3);
-            pending += w*h*this.slab;
+            pending += this.cost*w*h*this.slab;
             if (pending > 1.0e6 && n+1 < fbos.length)
             {
                 yield pending; // (anything may change the GL state here)
@@ -824,6 +826,7 @@ void main()
         let border = (options.border === undefined) ? 1 : options.border;
         this.tile = brick + 2*border;
         this.inset = options.interior ? border : 0;
+        this.cost = options.cost || 1;
         let fields = options.fields || 1;
         this.slab = [8, 6, 4, 3, 2, 1].find(n => this.tile % n == 0 && n <= Math.min(Math.floor(GLU.maxTargets/fields), options.slab || 6));
         let { outputs, zeros, results, store } = layeredOutputs(this.slab, fields);
@@ -869,7 +872,7 @@ ${store}    }
         };
         begin();
         let pending = 0;
-        const perTile = this.tile*this.tile*this.slab;
+        const perTile = this.cost*this.tile*this.tile*this.slab;
         for (let row=0; row<tiles.rows.length; ++row)
         {
             let {first, count} = tiles.rows[row];

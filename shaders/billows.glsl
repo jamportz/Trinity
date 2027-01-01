@@ -33,9 +33,11 @@ vec3 billows(in vec3 uvw, out float deep, out float near)
     vec3 c0 = (x + textureLod(offsets0_sampler, uvw, 0.0).xyz)/(8.0*uBillowSize) + uBillowShift0;
     vec3 c1 = (x + textureLod(offsets1_sampler, uvw, 0.0).xyz)/(8.0*uBillowSize) + uBillowShift1;
 
-    // (where the sets overlap, old billows sink as new ones swell up)
-    vec3 large = max(uBillowWeights.x*textureLod(billows_sampler, c0, 0.0).xyz, uBillowWeights.y*textureLod(billows_sampler, c1, 0.0).xyz);
-    vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, 0.0).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, 0.0).xyz);
+    // (where the sets overlap, old billows sink as new ones swell up. There is no point in details which are smaller than the voxels)
+    float lod = log2(16.0/(uBillowSize*float(uScale)));
+    vec3 large = max(uBillowWeights.x*textureLod(billows_sampler, c0, lod).xyz, uBillowWeights.y*textureLod(billows_sampler, c1, lod).xyz);
+    lod += log2(6.1);
+    vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, lod).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, lod).xyz);
     deep = dot(1.0 - large, vec3(0.50, 0.27, 0.14)) + dot(1.0 - small.xy, vec2(0.08, 0.04));
     vec3 shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize*surface.xyz/vec3(uN); // (on average, the surface stays where it was)
     deep *= surface.w*min(1.0, uBillowDepth);
