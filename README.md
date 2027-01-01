@@ -3,7 +3,7 @@
 [Trinity](https://jamportz.github.io/Trinity/) simulates explosions, fire, smoke and ink in 3D, in your browser. It solves the equations of gas dynamics on the graphics card through WebGL, draws the result with volumetric lighting, and lets you reprogram all of it while it runs.
 
 <a href='https://jamportz.github.io/Trinity/?preset=Trinity'><img src="./thumbs/trinity.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=City'><img src="./thumbs/city.jpg" width="49%"/></a>
-<a href='https://jamportz.github.io/Trinity/?preset=Fuel%20explosion'><img src="./thumbs/fuel-explosion.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=Moving%20fireball%20III'><img src="./thumbs/moving-fireball-iii.jpg" width="49%"/></a>
+<a href='https://jamportz.github.io/Trinity/?preset=Fuel%20explosion'><img src="./thumbs/fuel-explosion.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=Bikini%20Atoll'><img src="./thumbs/bikini-atoll.jpg" width="49%"/></a>
 
 There is also a [version for the command line](#on-the-cpu), which runs the same simulation on all the cores of a CPU, for sizes which do not fit on a graphics card.
 
@@ -12,11 +12,12 @@ There is also a [version for the command line](#on-the-cpu), which runs the same
 - **Nuclear explosions**, including the shock wave, in real units. The default scene is the Trinity test of July 1945, which the project is named after. Others to choose from are the bombs dropped on Hiroshima and Nagasaki, and tests up to the 50 megatons of the Tsar Bomba.
 - **Real cities**, built out of voxels from map data, on their real terrain: New York, London, Hong Kong, Paris, Tokyo, Shanghai, Chicago, San Francisco, Dubai, Sydney and Singapore, or any other by name. The blast knocks them down, covers them in dust and sets them on fire.
 - **Ordinary explosions**, as a starting point for making your own.
-- **Plumes, fireballs, dust devils, ink and vortex streets**: the scenes of the first version, now on the new solver.
+- **Weather and volcanoes**: a thunderstorm, a sandstorm rolling over Dubai, a tornado, and an eruption of Vesuvius.
+- **Things falling to bits**: a house next to a nuclear test, cooling towers, a petrol station, and a castle with a dragon. These are still being worked on.
 - **OpenVDB** import and export. Save a moment or a whole sequence to render in Arnold, Houdini, Blender and so on. Or open volumes made elsewhere, and set them in motion.
 - **Videos and sprite sheets**, recorded frame by frame, so they play smoothly however long each frame took.
 
-It needs a browser with WebGL2, and a reasonably fast graphics card for the higher resolutions. Choose the resolution under Settings. If the graphics driver gives up, reload the page and it carries on at a lower one.
+It needs a browser with WebGL2, and a reasonably fast graphics card for the higher resolutions. Choose the resolution under Settings. If the graphics driver gives up, the page starts again at a lower one. On an NVIDIA RTX 2080 Ti, Medium (a flow of 160 voxels a side, with smoke at 640) takes 20 to 50 timesteps per second, and draws 30 pictures in the same time. It uses 2.4 GB, and High uses 5.5 GB.
 
 ## How it works
 
@@ -29,12 +30,11 @@ The gas is stored on a grid of voxels, as 3D textures. WebGL2 can not write to t
 - **Advection** uses the MacCormack scheme ([Selle et al. 2008](https://doi.org/10.1007/s10915-007-9166-4)) along third order Runge-Kutta trajectories. Velocity is advected after being reflected by the pressure projection, which is second order accurate in time, so the flow keeps its energy ([Zehnder et al. 2018](https://doi.org/10.1145/3197517.3201324)).
 - **Smoke** can be stored at up to 8 times the resolution of the flow, on a [sparse grid of bricks](js/bricks.js). Memory goes first to the parts which can be seen. With a flow of 256³ and smoke at 8 times that, the effective resolution is 2048³.
 - **Billows** finer than that are added to the surface of dense smoke when it is drawn, or saved. They come from a [pattern](shaders/billows.glsl) which is carried along by the gas, so they are made up, but move as they should.
-- **Turbulence** smaller than the grid is made from noise, whose strength comes from that of the vortices which the grid can just resolve (in the spirit of [Kim et al. 2008](https://doi.org/10.1145/1360612.1360649)).
 - **The domain** can expand during the simulation, to follow a rising cloud.
 
 ### Explosions
 
-For the first second or so of a nuclear explosion, a [second solver](js/blast.js) handles the full equations of compressible gas dynamics, including the shock wave (MUSCL-Hancock with an HLLC Riemann solver). It starts when the shock has grown to 59 m (for 21 kilotons), from the similarity solution which G. I. Taylor used to work out the yield of the test from photographs. Once the pressure has evened out, the main solver takes over.
+For the first second or so of a nuclear explosion, a [second solver](js/blast.js) handles the full equations of compressible gas dynamics, including the shock wave (MUSCL-Hancock with an HLLC Riemann solver). It starts when the shock has grown to about 120 m (for 21 kilotons), from the similarity solution which G. I. Taylor used to work out the yield of the test from photographs. Once the pressure has evened out, the main solver takes over.
 
 Each explosion on the menu has its historical yield and height. Everything else follows from those, and from the air.
 
@@ -53,11 +53,21 @@ The blast and the buildings [act on each other](shaders/structure-update.glsl):
 - The heat of the flash starts fires, whose heat and smoke also go into the gas.
 - Explosions on the ground dig a crater, as large as the real ones did, and throw the soil into the cloud.
 
+Objects made for a scene, such as the house or the castle, are voxels too, but [come apart in pieces](shaders/structure-pieces.glsl). Each block carries the weight of those above it, and breaks if that is too much, if the wind is too strong, or if something hits it. Pieces have momentum, and break up further as they hit each other and the ground.
+
 This is meant to look and behave plausibly. It is not a tool for predicting damage or casualties. Strengths are typical values for each material, fire is speeded up, heights missing from the maps are guessed, and the shock wave goes around hills but straight through buildings.
 
 ### Drawing
 
-The volume is raymarched, lit by the sun, a physically based sky, and its own glow. Light scattered many times is found by tracing cones through a low resolution copy of the volume, one bounce per frame. That is too coarse to show a fireball through the cracks in its crust, so the light which that casts on its surroundings comes from looking at it from many directions at full resolution. The same model of the atmosphere gives the color of the sky and the haze in front of distant things.
+The volume is raymarched, lit by the sun, a physically based sky, and its own glow. While the simulation runs, the appearance of every voxel of the smoke is [worked out once per timestep](shaders/render-look.glsl): how much light it sends towards the camera, and how much it absorbs, including the billows and the shadows they cast. Then each picture only needs one lookup per point along a ray, and takes a few milliseconds. In between timesteps, the picture follows the gas on its way from one to the next. Once paused, it is drawn in full instead, and gets better for as long as you leave it.
+
+Light scattered many times is found by tracing cones through a low resolution copy of the volume, one bounce per frame. That is too coarse to show a fireball through the cracks in its crust, so the light which that casts on its surroundings comes from looking at it from many directions at full resolution. The same model of the atmosphere gives the color of the sky and the haze in front of distant things.
+
+### Keeping up
+
+Graphics drivers stop any page which keeps them busy for too long, and nothing else on the screen can move in the meantime. So each timestep is divided into many small parts, which are [handed out](js/gl.js) as fast as the graphics card gets through them, with the pictures in between. This learns how long each program takes from timers, or from how soon they finish.
+
+Looking something up far away in memory takes a graphics card much longer than calculating with it. So the bricks of smoke are stored in an order which keeps neighbors close together, and each has a copy of the layer of voxels all round it.
 
 ### Checks
 

@@ -163,6 +163,37 @@ vec3 addClouds(in vec3 L, in vec3 pos, in vec3 dir)
     return L + opacity*Tr*(cloud - L);
 }
 
+/////////////////////////////// stars ///////////////////////////////
+
+#ifdef HAS_STARS
+uniform float uStars;              // their brightness
+
+// There is one somewhere in each cell of a grid, on each face of a cube around the camera. The finer grids hold fainter stars
+vec3 starlight(in vec3 dir)
+{
+    vec3 a = abs(dir);
+    float largest = max(a.x, max(a.y, a.z));
+    int face = (a.x == largest) ? 0 : (a.y == largest) ? 1 : 2;
+    vec3 q = dir/largest;
+    vec2 uv = (face == 0) ? q.yz : (face == 1) ? q.zx : q.xy;
+    float side = (face == 0) ? q.x : (face == 1) ? q.y : q.z;
+    float spread = 1.5*uTanHalfFov/uResolution.y; // (about a pixel)
+    vec3 L = vec3(0.0);
+    for (int n=ZERO; n<4; ++n)
+    {
+        float cells = 12.0*exp2(1.4*float(n));
+        vec2 p = uv*cells;
+        vec2 cell = floor(p);
+        vec2 id = cell + 311.0*float(face) + 1700.0*side + 53.0*float(n);
+        vec2 center = cell + 0.15 + 0.7*vec2(hash2(id), hash2(id + 71.3));
+        float r = length(p - center)/(cells*spread);
+        vec3 color = mix(vec3(1.0, 0.70, 0.46), vec3(0.62, 0.78, 1.0), hash2(id + 5.1));
+        L += color*(0.05 + 3.0*pow(hash2(id + 13.7), 9.0))*exp2(-1.3*float(n))*exp(-r*r);
+    }
+    return uStars*L;
+}
+#endif
+
 /////////////////////////////// collider ///////////////////////////////
 
 float colliderSDF(in vec3 pos)
@@ -463,6 +494,9 @@ void main()
     else if (!uTransparent)
     {
         L = skyRadiance(dir);
+#ifdef HAS_STARS
+        L += starlight(dir);
+#endif
         if (uAtmosphere)
         {
             L = addClouds(L, pos, dir);

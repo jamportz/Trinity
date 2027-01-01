@@ -64,6 +64,7 @@ Renderer.defaultSettings = function()
 
         // Lighting
         sky: 'uniform',                 // or 'atmosphere'
+        stars: 0.0,                     // their brightness
         skyColor: [0.5, 0.5, 1.0],
         sunColor: [1.0, 1.0, 0.5],
         sunPower: 1.0,                  // log10
@@ -115,6 +116,7 @@ Renderer.programOptions = function()
     if (Solver.defines(code, 'vec3', 'emissionAt'))           options += '#define HAS_EMISSION_AT\n';
     if (Solver.defines(code, 'void', 'groundRemap'))          options += '#define HAS_GROUND_REMAP\n';
     if (Solver.defines(code, 'vec3', 'structureColor'))       options += '#define HAS_STRUCTURE_COLOR\n';
+    if (trinity.getRenderer().settings.stars > 0.0)           options += '#define HAS_STARS\n';
     return options;
 }
 
@@ -624,6 +626,7 @@ Renderer.prototype.renderJobs = function*(solver)
         uMountains: S.mountains && S.ground,
         uSea: S.sea,
         uBushes: S.bushes,
+        uStars: S.stars,
         soil_sampler: this.getSoil(),
         uCraterColor: S.craterColor,
         uTransparent: this.transparent,
