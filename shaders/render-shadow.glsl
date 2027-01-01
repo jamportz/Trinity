@@ -1,0 +1,27 @@
+// Optical depth between each voxel of the light grid and the sun.
+// The steps grow with distance, while sampling coarser mips to match, so that only a few dozen are needed.
+
+uniform ivec3 uLightN;
+uniform sampler3D extinction_sampler;
+
+void kernel(in ivec3 X, out vec4 depth_out)
+{
+    vec3 uvw = (vec3(X) + 0.5)/vec3(uLightN);
+    vec3 pos = uVolMin + uvw*uL;
+    float h = uL.x/float(uLightN.x);
+    float t0, t1;
+    intersectBox(pos, uSunDir, uVolMin, uVolMax, t0, t1);
+    vec3 depth = vec3(0.0);
+    float t = 0.0;
+    for (int n=0; n<64; ++n)
+    {
+        float dt = max(h, 0.12*t);
+        float lod = log2(dt/h);
+        dt = min(dt, t1 - t);
+        if (dt <= 0.0) break;
+        vec3 q = uvw + (t + 0.5*dt)*uSunDir/uL;
+        depth += dt*textureLod(extinction_sampler, q, lod).rgb;
+        t += dt;
+    }
+    depth_out = vec4(depth, 0.0);
+}

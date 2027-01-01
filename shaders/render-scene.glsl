@@ -1,0 +1,359 @@
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Draws everything apart from the gas: the sky, the ground, and any solid objects. The result includes the distance to them, so
+// that the next pass (render-volume) can draw the gas in front.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+layout(location = 0) out vec4 scene_out;   // radiance, and distance
+
+uniform bool  uMountains;
+uniform bool  uSea;                // is the ground water?
+uniform float uClouds;             // amount of cloud, high above
+
+uniform vec3  uCraterColor;
+uniform vec2  uHills;              // height of the highest ground, and the slope of the steepest
+
+uniform vec3  uColliderDiffuse;
+uniform vec3  uColliderSpec;
+uniform float uColliderRoughness;
+
+const float FAR_AWAY = 1.0e9;
+
+// Something which the camera can see
+struct Surface
+{
+    vec3 normal;
+    vec3 albedo;
+    vec3 emission;
+    float water;      // fraction covered by water
+    float window;     // fraction covered by glass
+    float pane;       // a random number for each pane of it
+    float polish;     // how much light it reflects, when seen face on
+    bool broken;
+};
+
+/////////////////////////////// random patterns ///////////////////////////////
+
+float hash1(in float x) { return fract(sin(x*127.1)*43758.5453); }
+
+float hash2(in vec2 p)
+{
+    vec3 q = fract(vec3(p.xyx)*0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y)*q.z);
+}
+
+float noise1(in float x)
+{
+    float i = floor(x);
+    float f = x - i;
+    return mix(hash1(i), hash1(i + 1.0), f*f*(3.0 - 2.0*f));
+}
+
+float noise2(in vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    f = f*f*(3.0 - 2.0*f);
+    return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+/////////////////////////////// shape of the ground ///////////////////////////////
+
+vec3 fromCenter(in vec3 pos) { return pos - uVolMin - vec3(0.5*uL.x, 0.0, 0.5*uL.z); }
+
+// Find where a ray reaches the ground, given its origin relative to the center of the floor
+bool traceGround(in vec3 s, in vec3 dir, in float tmax, out float t)
+{
+    vec2 hills = uHills;
+    if (uCrater.x > 0.0) hills = max(hills, vec2(hills.x + 0.25*uCrater.y, 2.5*uCrater.y/uCrater.x));
+    t = (dir.y < 0.0) ? -s.y/dir.y : 1.0e9;
+    if (hills.x <= 0.0) return t < tmax;
+
+    // The gap above the ground can not close faster than this, which allows for large steps. Overshoot slightly rather than take tiny ones, then go back
+    float closing = max(1.0e-4, hills.y*length(dir.xz) - dir.y);
+    t = 0.0;
+    if (s.y > hills.x)
+    {
+        if (dir.y >= 0.0) return false;
+        t = (hills.x - s.y)/dir.y;
+    }
+    float before = t;
+    for (int n=0; n<110; ++n)
+    {
+        if (t >= tmax) return false;
+        vec3 p = s + t*dir;
+        float gap = p.y - groundLevel(p.xz);
+        if (gap <= 0.0)
+        {
+            for (int i=0; i<7; ++i)
+            {
+                float middle = 0.5*(before + t);
+                vec3 q = s + middle*dir;
+                if (q.y > groundLevel(q.xz)) before = middle; else t = middle;
+            }
+            return true;
+        }
+        if (dir.y >= 0.0 && p.y > hills.x) return false;
+        before = t;
+        t += max(gap/closing, 3.0 + 0.012*t);
+    }
+    return dir.y < 0.0;
+}
+
+vec3 groundNormal(in vec2 xz, in float size)
+{
+    vec2 e = vec2(max(6.0, size), 0.0);
+    return normalize(vec3(groundLevel(xz - e.xy) - groundLevel(xz + e.xy), 2.0*e.x, groundLevel(xz - e.yx) - groundLevel(xz + e.yx)));
+}
+
+// Is the sun hidden behind a hill?
+bool behindHill(in vec3 s)
+{
+    float t;
+    return uHills.x > 20.0 && traceGround(s + vec3(0.0, 2.0, 0.0), uSunDir, 1.0e5, t);
+}
+
+/////////////////////////////// clouds ///////////////////////////////
+
+const float CLOUD_HEIGHT = 4500.0;
+
+// Thickness of a layer of broken cloud, drawn out into streaks by the wind. Detail smaller than the given size is left out
+float cloudThickness(in vec2 xz, in float pixel)
+{
+    if (uClouds <= 0.0) return 0.0;
+    float scale = 9000.0;
+    vec2 p = mat2(0.35, 0.94, -2.1, 0.78)*xz/scale;
+    p += 0.9*vec2(noise2(0.8*p + 3.1), noise2(0.8*p + 17.9));
+    float sum = 0.0;
+    float amplitude = 0.5;
+    for (int n=0; n<7; ++n)
+    {
+        sum += amplitude*mix(noise2(p), 0.5, smoothstep(0.3, 1.0, pixel/scale));
+        p = mat2(1.62, 1.18, -1.18, 1.62)*p + 5.3;
+        scale *= 0.5;
+        amplitude *= 0.53;
+    }
+    return 3.0*max(0.0, sum - 0.95 + 0.62*uClouds);
+}
+
+// Fraction of sunlight which gets through the clouds to a point below them
+float sunThroughClouds(in vec3 pos)
+{
+    if (uClouds <= 0.0 || uSunDir.y < 0.02) return 1.0;
+    return mix(1.0, exp(-2.5*cloudThickness(pos.xz + uSunDir.xz/uSunDir.y*(CLOUD_HEIGHT - pos.y), 100.0)), 0.85);
+}
+
+vec3 addClouds(in vec3 L, in vec3 pos, in vec3 dir)
+{
+    if (uClouds <= 0.0 || dir.y < 0.005 || pos.y > CLOUD_HEIGHT) return L;
+    float t = (CLOUD_HEIGHT - pos.y)/dir.y;
+    float thickness = cloudThickness(pos.xz + t*dir.xz, 2.0*t/dir.y*uTanHalfFov/uResolution.y);
+    float opacity = 1.0 - exp(-2.2*thickness);
+    float mu = dot(dir, uSunDir);
+    float forward = 0.36/pow(1.64 - 1.6*mu, 1.5); // (thin cloud is bright close to the sun)
+    vec3 sky = skyRadiance(vec3(0.0, 1.0, 0.0));
+    vec3 sun = uSunLight*vec3(1.0, 1.12, 1.35); // (up there, it has been through less of the atmosphere)
+    vec3 cloud = sun*((0.14 + 0.35*forward)*exp(-1.1*thickness) + 0.03) + 1.2*vec3(dot(sky, vec3(0.2126, 0.7152, 0.0722)));
+    vec3 Tr = airTransmittance(pos, dir, t);
+    return L + opacity*Tr*(cloud - L);
+}
+
+/////////////////////////////// collider ///////////////////////////////
+
+float colliderSDF(in vec3 pos)
+{
+    return collisionSDF(pos - uVolMin, uTime, uL, uDL);
+}
+
+bool traceCollider(in vec3 pos, in vec3 dir, in float t0, in float t1, out float t)
+{
+    t = t0;
+    float eps = 1.0e-4*length(uL);
+    for (int n=0; n<200; ++n)
+    {
+        float d = colliderSDF(pos + t*dir);
+        if (d < eps) return true;
+        t += d;
+        if (t > t1) return false;
+    }
+    return false;
+}
+
+vec3 colliderRadiance(in vec3 pos, in vec3 dir)
+{
+    vec2 e = vec2(1.0e-3*length(uL), 0.0);
+    vec3 N = normalize(vec3(colliderSDF(pos + e.xyy) - colliderSDF(pos - e.xyy),
+                            colliderSDF(pos + e.yxy) - colliderSDF(pos - e.yxy),
+                            colliderSDF(pos + e.yyx) - colliderSDF(pos - e.yyx)) + 1.0e-12);
+    vec3 origin = pos + 1.5*uDL*N;
+    vec3 Li = uSunLight*sunTransmittance(origin);
+    float t;
+    if (traceCollider(origin, uSunDir, 0.0, length(uL), t)) Li = vec3(0.0);
+    float cosine = max(0.0, dot(uSunDir, N));
+    vec3 R = reflect(-uSunDir, N);
+    vec3 specular = uColliderSpec*pow(max(0.0, -dot(R, dir)), 1.0/max(1.0e-3, uColliderRoughness));
+    vec3 ambient = textureLod(fluence_sampler, (origin - uVolMin)/uL, 0.0).rgb/4.0;
+    return uColliderDiffuse*(Li*cosine/PI_ + ambient/PI_) + specular*Li*step(0.0, cosine)/PI_;
+}
+
+#ifdef HAS_STRUCTURE
+//STRUCTURE
+#endif
+
+/////////////////////////////// ground ///////////////////////////////
+
+Surface groundSurface(in vec3 pos, in float dist)
+{
+    vec3 albedo = uGroundColor;
+    vec3 s = fromCenter(pos);
+
+    // Patches of soil and scrub, over a range of scales above the size of a pixel
+    float pixel = dist*dist*uTanHalfFov*2.0/uResolution.y/max(1.0, abs(uCamPos.y - uVolMin.y));
+    float scale = 1000.0*uDL;
+    float value = 0.0;
+    vec2 slope = vec2(0.0);
+    float amplitude = 1.0;
+    for (int n=0; n<9; ++n)
+    {
+        float visible = smoothstep(1.0, 4.0, scale/pixel);
+        if (visible <= 0.0) break;
+        vec2 q = pos.xz/scale + 17.3*float(n);
+        float a = noise2(q);
+        value += visible*amplitude*(a - 0.5);
+        slope += visible*vec2(noise2(q + vec2(0.1, 0.0)) - a, noise2(q + vec2(0.0, 0.1)) - a)*10.0*0.06;
+        amplitude *= 0.8;
+        scale *= 0.45;
+    }
+    float water = uSea ? 1.0 : 0.0;
+#ifdef HAS_STRUCTURE
+    albedo = cityGround(s.xz, albedo, pixel, water);
+    slope *= 0.1;
+    value *= 0.3;
+#endif
+    albedo *= clamp(1.0 + 0.45*value, 0.3, 1.8);
+#ifdef HAS_GROUND_REMAP
+    groundRemap(s, uTime, albedo);
+#endif
+    if (uCrater.x > 0.0)
+    {
+        // Bare earth, thrown out from the crater in rays
+        float r = length(s.xz)/uCrater.x;
+        float rays = 0.7 + 0.6*noise1(8.0*atan(s.z, s.x) + 30.0);
+        float covered = smoothstep(2.6*rays, 0.9, r);
+        albedo = mix(albedo, uCraterColor*(0.75 + 0.5*noise2(s.xz/(0.06*uCrater.x)) + 0.3*value), covered);
+        water *= 1.0 - covered;
+    }
+    vec3 N = normalize(groundNormal(s.xz, pixel) + vec3(-slope.x, 0.0, -slope.y));
+    return Surface(N, albedo, vec3(0.0), water, 0.0, 0.5, 0.0, false);
+}
+
+// The surface of a lake or the sea, which reflects the sky and the cloud
+vec3 waterRadiance(in vec3 pos, in vec3 dir, in vec3 E)
+{
+    // Waves are too small to see, but spread out the reflections, mostly vertically
+    vec2 slope = 0.05*vec2(rand() + rand() - 1.0, rand() + rand() - 1.0) + 0.02*vec2(noise2(pos.xz/90.0) - 0.5, noise2(pos.zx/90.0 + 31.7) - 0.5);
+    vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
+    vec3 R = reflect(dir, N);
+    R.y = max(abs(R.y), 0.01);
+    R = normalize(R);
+    float fresnel = 0.02 + 0.98*pow(1.0 - clamp(-dot(dir, N), 0.0, 1.0), 5.0);
+    vec3 glint = uSunLight*sunTransmittance(pos)*60.0*smoothstep(0.997, 0.9995, dot(R, uSunDir));
+    vec3 reflected = coneRadiance(pos, R, 0.03, 0.5) + glint;
+#ifdef HAS_STRUCTURE
+    // (buildings along the shore)
+    float t;
+    ivec3 cell;
+    vec3 normal;
+    if (R.y < 0.3 && traceStructure(fromCenter(pos), R, 400.0, t, cell, normal)) reflected = 0.25*skyRadiance(vec3(0.0, 1.0, 0.0));
+#endif
+    return fresnel*reflected + (1.0 - fresnel)*vec3(0.010, 0.030, 0.036)*E/PI_;
+}
+
+// Light leaving a surface towards the camera
+vec3 surfaceRadiance(in vec3 pos, in vec3 dir, in Surface surface)
+{
+    vec3 facing = vec3(0.0); // (the part of the light which comes straight from the fireball)
+#ifdef HAS_STRUCTURE
+    vec3 E = cityIrradiance(pos, surface.normal, facing);
+#else
+    vec3 E = uSunLight*max(0.0, dot(surface.normal, uSunDir))*sunTransmittance(pos)*sunThroughClouds(pos)*(behindHill(fromCenter(pos)) ? 0.0 : 1.0)
+           + textureLod(ground_sampler, groundToMap(pos.xz), 0.0).rgb;
+#endif
+    vec3 L = surface.albedo*E/PI_;
+#ifdef HAS_STRUCTURE
+    if (surface.window > 0.0) L = mix(L, windowRadiance(pos, dir, E, facing, surface), surface.window);
+#endif
+    if (surface.water > 0.0) L = mix(L, waterRadiance(pos, dir, E), surface.water);
+    return L + surface.emission;
+}
+
+// Ranges of distant mountains, as silhouettes which fade into the haze
+vec3 addMountains(in vec3 L, in vec3 dir)
+{
+    float azimuth = atan(dir.z, dir.x);
+    vec3 haze = horizonRadiance(dir);
+    float edge = 2.0*uTanHalfFov/uResolution.y; // (the height of a pixel)
+    for (int range=2; range>=0; --range)
+    {
+        float r = float(range);
+        float x = azimuth*(5.0 + 3.0*r) + 31.7*r + 4.0;
+        float ridge = 0.0;
+        float a = 0.5;
+        for (int n=0; n<7; ++n) { ridge += a*noise1(x); x = 2.17*x + 1.3; a *= 0.48; }
+        float height = (0.014 + 0.012*r)*smoothstep(0.25, 0.85, ridge) * (0.6 + 0.4*sin(azimuth*2.0 + 2.1*r));
+        float cover = smoothstep(-edge, edge, height - dir.y);
+        vec3 rock = uGroundColor*(uSunLight*max(0.1, 0.5*uSunDir.y) + PI_*skyRadiance(vec3(0.0, 1.0, 0.0)))/PI_*0.5;
+        L = mix(L, mix(rock, haze, 0.72 + 0.11*r), cover);
+    }
+    return L;
+}
+
+/////////////////////////////// main ///////////////////////////////
+
+void main()
+{
+    vec3 dir = cameraRay();
+    vec3 pos = uCamPos;
+    vec3 L = vec3(0.0);
+    float t = FAR_AWAY;
+    Surface surface;
+    bool solid = false;
+
+    float tg = FAR_AWAY;
+    bool ground = uGround && traceGround(fromCenter(pos), dir, 2.0e5, tg);
+    if (!ground) tg = (uGround && dir.y < 0.0) ? min(2.0e5, (uVolMin.y - pos.y)/dir.y) : FAR_AWAY;
+#ifdef HAS_STRUCTURE
+    solid = traceCity(pos, dir, tg, t, surface);
+#endif
+    if (!solid && tg < FAR_AWAY && !uTransparent)
+    {
+        solid = true;
+        t = tg;
+        surface = groundSurface(pos + t*dir, t);
+    }
+    float t0, t1, tc;
+    if (intersectBox(pos, dir, uVolMin, uVolMax, t0, t1) && traceCollider(pos, dir, max(t0, 0.0), min(t1, t), tc))
+    {
+        t = tc;
+        L = colliderRadiance(pos + t*dir, dir);
+    }
+    else if (solid) L = surfaceRadiance(pos + t*dir, dir, surface);
+
+    if (t < FAR_AWAY)
+    {
+        vec3 Tr = airTransmittance(pos, dir, t);
+        L = L*Tr + horizonRadiance(dir)*(1.0 - Tr);
+    }
+    else if (!uTransparent)
+    {
+        L = skyRadiance(dir);
+        if (uAtmosphere)
+        {
+            L = addClouds(L, pos, dir);
+            L += 400.0*uSunLight*smoothstep(0.999985, 0.999991, dot(dir, uSunDir))*exp(-6.0*cloudThickness(pos.xz + (CLOUD_HEIGHT - pos.y)/max(0.01, dir.y)*dir.xz, 10.0));
+        }
+        if (uMountains) L = addMountains(L, dir);
+    }
+    if (any(isnan(L))) L = vec3(0.0);
+    scene_out = vec4(clamp(L, vec3(0.0), vec3(6.0e4)), t);
+}

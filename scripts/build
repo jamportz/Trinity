@@ -1,79 +1,24 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
+"""
+Collects the GLSL sources in shaders/*.glsl into js/shaders.js, as a dictionary from file name to source code.
 
-import os, imp
+Run this after editing any of the shaders:  ./scripts/build
+(There is no other build step: index.html loads the JavaScript sources directly).
+"""
 
-abspath = os.path.abspath(__file__)
-dname = os.path.dirname(abspath)
-os.chdir(dname)
+import pathlib
 
-print ('******************\ncompile shaders into JS source ...')
-ShaderDir = '../shaders'
-src = "var Shaders = {\n\n"
-for f in os.listdir(ShaderDir):
+root = pathlib.Path(__file__).resolve().parent.parent
 
-    if f.find('.glsl') == -1: continue
-    name = f.replace('.glsl', '')
-    src += "'%s': `#version 300 es" % name
-    path = os.path.join(ShaderDir, f)
-    lines = open(path).read().strip().split('\n')
-    code = []
-    code.append('')
-    code.extend(lines)
+output = "// Generated from shaders/*.glsl by scripts/build (do not edit)\n\nvar Shaders = {\n\n"
+paths = sorted((root / 'shaders').glob('*.glsl'))
+for path in paths:
+    source = path.read_text().strip()
+    assert '`' not in source and '${' not in source and '\\\\' not in source, path.name + ': contains characters special to JavaScript'
+    # Backslashes (which continue multi-line macros) need escaping inside a JavaScript template literal
+    source = source.replace('\\', '\\\\')
+    output += "'%s': `\n%s\n`,\n\n" % (path.stem, source)
+output += "};\n"
 
-    for i, line in enumerate(code):
-        src += line.lstrip('\n') + '\n'
-        if i==len(code)-1:
-            src += "`,\n\n"
-
-src += "}"
-open("../js/shaders.js", 'w').write(src)
-
-print ('\n******************\nminify code into trinity.min.js ...')
-# Construct the command for Google Closure Compiler, to generate minified code
-jsDestPath = "../js/compiled/trinity.min.js"
-jsSources = [ 
-'../js/thirdparty/jquery-3.3.1.min.js',
-'../js/thirdparty/jquery-ui.min.js',
-'../js/thirdparty/jquery-ui.css.js',
-'../js/thirdparty/codemirror/codemirror.js',
-'../js/thirdparty/codemirror/panel.js',
-'../js/thirdparty/codemirror/buttons.js',
-'../js/thirdparty/codemirror/codemirror.css.js',
-'../js/thirdparty/codemirror/clike.js',
-'../js/thirdparty/gif.js/gif.js',
-'../js/thirdparty/gif.js/gif.worker.js',
-'../js/thirdparty/three/three.min.js',
-'../js/thirdparty/three/libs/stats.min.js',
-'../js/thirdparty/three/libs/dat.gui.min.js',
-'../js/thirdparty/three/controls/OrbitControls.js',
-'../js/gl.js',
-'../js/presets.js',
-'../js/gui.js',
-'../js/shaders.js',
-'../js/renderer.js',
-'../js/solver.js',
-'../js/trinity.js'
-]
-
-lib_files = ' '.join(jsSources)
-cmd = '''
-java -jar closure-compiler/compiler.jar --js %s  --js_output_file %s
-''' % (lib_files, jsDestPath)
-
-os.system(cmd)
-
-print ('\n******************\nbuild documentation via jsdoc2md ...')
-jsSources = [
-'../js/trinity.js',
-'../js/solver.js',
-'../js/renderer.js',
-'../js/gui.js',
-'../js/gl.js'
-]
-api_files = ' '.join(jsSources)
-cmd = '''
-jsdoc2md --template ../docs/API.hbs --files %s > ../docs/API.md''' % api_files
-os.system(cmd)
-
-
-
+(root / 'js' / 'shaders.js').write_text(output)
+print('Wrote %d shaders to js/shaders.js' % len(paths))

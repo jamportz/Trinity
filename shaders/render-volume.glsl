@@ -1,0 +1,145 @@
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Draws the gas: march a ray through the volume for each pixel, in front of what was drawn by render-scene.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+layout(location = 0) out vec4 radiance_out;
+
+uniform float uBlend;              // weight of this sample relative to those accumulated so far
+uniform sampler2D radiance_sampler;
+uniform sampler2D scene_sampler;   // the radiance of whatever is behind the gas, and its distance
+
+uniform float uVoxel;              // size of the finest voxels
+uniform float uStepSize;           // in units of that
+uniform int   uShadowSteps;        // number of extra samples towards the sun at full resolution
+uniform float uAnisotropy;
+uniform ivec3 uFluenceN;           // resolution of the table of indirect light
+
+// Fraction of sunlight reaching a point in the volume. Very close to it, sample the medium at full
+// resolution to resolve the self-shadowing of small features, beyond that use the table.
+vec3 sunlightAt(in vec3 pos, in float xi)
+{
+    vec3 depth = vec3(0.0);
+    float t = 0.0;
+    float dt = 0.75*uVoxel;
+    for (int n=0; n<uShadowSteps; ++n)
+    {
+        vec3 extinction, scattering, emission;
+        evaluateMedium((pos + (t + xi*dt)*uSunDir - uVolMin)/uL, extinction, scattering, emission);
+        depth += dt*extinction;
+        t += dt;
+        dt *= 1.8;
+    }
+    return exp(-depth)*sunTransmittance(pos + t*uSunDir);
+}
+
+float brightness(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
+
+// Indirect light reaching a point, relative to that in the table. The table is too coarse to contain the shading of small features, so look for
+// whatever is in the way close by, in the direction from which most of the light comes
+float shelter(in vec3 pos, in vec3 uvw, in float mean, in float xi)
+{
+    vec2 e = vec2(1.0, 0.0);
+    vec3 n = 1.0/vec3(uFluenceN);
+    vec3 change = vec3(brightness(uvw + e.xyy*n) - brightness(uvw - e.xyy*n), brightness(uvw + e.yxy*n) - brightness(uvw - e.yxy*n), brightness(uvw + e.yyx*n) - brightness(uvw - e.yyx*n));
+    float steepness = length(change);
+    float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
+    if (directed < 0.02) return 1.0;
+    vec3 dir = change/steepness;
+    float depth = 0.0;
+    float t = 0.0;
+    float dt = 1.2*uVoxel;
+    for (int i=0; i<4; ++i)
+    {
+        vec3 extinction, scattering, emission;
+        evaluateMedium((pos + (t + xi*dt)*dir - uVolMin)/uL, extinction, scattering, emission);
+        depth += dt*dot(extinction, vec3(1.0/3.0));
+        t += dt;
+        dt *= 2.0;
+    }
+    return mix(1.0, 0.15 + 1.6*exp(-0.35*depth), 0.8*directed);
+}
+
+void main()
+{
+    init();
+    vec3 dir = cameraRay();
+    vec3 pos = uCamPos;
+    vec4 behind = texelFetch(scene_sampler, ivec2(gl_FragCoord.xy), 0);
+
+    vec3 L = vec3(0.0);
+    vec3 Tr = vec3(1.0);
+    float meanDepth = 0.0;
+    float meanWeight = 0.0;
+    float t0, t1;
+    bool hit = intersectBox(pos, dir, uVolMin, uVolMax, t0, t1);
+    t0 = max(t0, 0.0);
+    t1 = min(t1, behind.a);
+    if (hit && t1 > t0)
+    {
+        float phase = phaseFunction(dot(dir, uSunDir), uAnisotropy);
+        float h = uStepSize*uVoxel;
+        float hLight = uL.x/float(uLightN.x);
+        float t = t0;
+        float dt = h*rand();
+        for (int n=0; n<1024; ++n)
+        {
+            if (t >= t1) break;
+
+            // Take large steps through empty space
+            vec3 uvw = (pos + t*dir - uVolMin)/uL;
+            if (textureLod(extinction_sampler, uvw, 3.0).a < 1.0e-5)
+            {
+                t += 3.0*hLight;
+                dt = h*rand();
+                continue;
+            }
+
+            dt = min(dt, t1 - t);
+            float xi = rand();
+            vec3 p = pos + (t + xi*dt)*dir;
+            uvw = (p - uVolMin)/uL;
+            vec3 extinction, scattering, emission;
+            evaluateMedium(uvw, extinction, scattering, emission);
+            float hidden = crevice;
+            float density = max(extinction.x, max(extinction.y, extinction.z));
+            if (density + dot(emission, vec3(1.0)) > 0.0)
+            {
+                vec3 source = emission;
+                if (density > 0.0)
+                {
+                    vec3 sunlight = uSunLight*sunlightAt(p, xi);
+                    vec3 fluence = uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb;
+                    if (uShadowSteps > 2) fluence *= exp(-1.5*hidden)*shelter(p, uvw, dot(fluence, vec3(1.0/3.0)), xi);
+                    source += scattering*(phase*sunlight + fluence/(4.0*PI_));
+                }
+                vec3 dTr = exp(-extinction*dt);
+                vec3 weight = Tr*mix((1.0 - dTr)/max(extinction, vec3(1.0e-12)), vec3(dt), lessThan(extinction*dt, vec3(1.0e-4)));
+                L += weight*source;
+                float w = dot(Tr*(1.0 - dTr), vec3(1.0)) + 1.0e-6;
+                meanDepth += w*t;
+                meanWeight += w;
+                Tr *= dTr;
+                if (max(Tr.x, max(Tr.y, Tr.z)) < 0.003) { Tr = vec3(0.0); break; }
+            }
+            t += dt;
+
+            // Take smaller steps through dense regions to resolve their surfaces, and larger ones once most of the light is blocked
+            dt = h*clamp(0.6/max(1.0e-6, density*h), 0.3, 1.0)*mix(3.0, 1.0, max(Tr.x, max(Tr.y, Tr.z)));
+        }
+    }
+
+    // Haze between the camera and the gas
+    vec3 opacity = 1.0 - Tr;
+    if (meanWeight > 0.0)
+    {
+        vec3 clear = airTransmittance(pos, dir, meanDepth/meanWeight);
+        L = L*clear + (1.0 - clear)*opacity*horizonRadiance(dir);
+    }
+    L += Tr*behind.rgb;
+
+    L = clamp(L, vec3(0.0), vec3(6.0e4));
+    if (any(isnan(L))) L = vec3(0.0);
+    float alpha = (uTransparent && behind.a > 1.0e8) ? dot(opacity, vec3(1.0/3.0)) : 1.0;
+    vec4 previous = texelFetch(radiance_sampler, ivec2(gl_FragCoord.xy), 0);
+    radiance_out = mix(previous, vec4(L, alpha), uBlend);
+}

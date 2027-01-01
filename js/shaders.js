@@ -1,1349 +1,4243 @@
+// Generated from shaders/*.glsl by scripts/build (do not edit)
+
 var Shaders = {
 
-'advect-fragment-shader': `#version 300 es
-precision highp float;
+'atmosphere': `
+#ifdef SI_UNITS
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// The undisturbed atmosphere, in scenes which use SI units. It cools steadily with height up to the stratosphere, and its pressure and
+// density fall by about a factor of three over each 9 km. These functions can also be used by the user's programs.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// Geometry
-uniform int Nx;
-uniform int Ny;
-uniform int Nz;
-uniform int Ncol;
-uniform int W;
-uniform int H;
-uniform vec3 L; // world-space extents of grid (also the upper right corner in world space)
-uniform float dL;
+uniform float uAirPressure;        // at the ground
+uniform float uAirTemperature;     // at the ground
+uniform float uLapseRate;          // the rate at which it cools with height
+uniform float uGravity;
 
-// Physics
-uniform float time;
-uniform float timestep;
-uniform float vorticity_scale;
+const float GAS_CONSTANT = 287.0;  // of air, in J/(kg K)
+const float HEAT_CAPACITY = 1004.5; // of air at constant pressure, in J/(kg K)
+const float STRATOSPHERE = 216.65; // temperature
 
-in vec2 v_texcoord;
-
-/////// input buffers ///////
-uniform sampler2D Vair_sampler;       // 0, vec3 air velocity field
-uniform sampler2D Pair_sampler;       // 1, float air pressure field
-uniform sampler2D Tair_sampler;       // 2, float air temperature field
-uniform sampler2D absorption_sampler; // 3, vec3 absorption field
-uniform sampler2D scattering_sampler; // 4, vec3 scattering field
-uniform sampler2D vorticity_sampler;  // 5, vec3 air vorticity field
-
-/////// output buffers ///////
-layout(location = 0) out vec4 Vair_output;
-layout(location = 1) out vec4 Pair_output;
-layout(location = 2) out vec4 Tair_output;
-layout(location = 3) out vec4 absorption_output;
-layout(location = 4) out vec4 scattering_output;
-
-/////////////////////// user-defined code ///////////////////////
-_USER_CODE_
-/////////////////////// user-defined code ///////////////////////
-
-vec3 mapFragToVs(in ivec2 frag)
+float airTemperature(in float height)
 {
-    // map fragment coord in [W, H] to continuous position of corresponding voxel center in voxel space
-    int iu = frag.x;
-    int iv = frag.y;
-    int row = int(floor(float(iv)/float(Nz)));
-    int col = int(floor(float(iu)/float(Nx)));
-    int i = iu - col*Nx;
-    int j = col + row*Ncol;
-    int k = iv - row*Nz;
-    return vec3(ivec3(i, j, k)) + vec3(0.5);
+    return max(uAirTemperature - uLapseRate*height, min(uAirTemperature, STRATOSPHERE));
 }
 
-ivec2 mapVsToFrag(in ivec3 vsP)
+float airPressure(in float height)
 {
-    // map integer voxel space coords to the corresponding fragment coords in [W, H]
-    int i = vsP.x;
-    int j = vsP.y;
-    int k = vsP.z;
-    int row = int(floor(float(j)/float(Ncol)));
-    int col = j - row*Ncol;
-    int iu = col*Nx + i;
-    int iv = row*Nz + k;
-    return ivec2(iu, iv);
+    float top = max(0.0, uAirTemperature - STRATOSPHERE)/max(1.0e-9, uLapseRate);
+    float pressure = uAirPressure*pow(airTemperature(min(height, top))/uAirTemperature, uGravity/(GAS_CONSTANT*max(1.0e-9, uLapseRate)));
+    return pressure*exp(-uGravity*max(0.0, height - top)/(GAS_CONSTANT*STRATOSPHERE));
 }
 
-vec2 slicetoUV(int j, vec3 vsP)
+float airDensity(in float height)
 {
-    // Given y-slice index j, and continuous voxel space xz-location,
-    // return corresponding continuous frag UV for interpolation within this slice
-    int row = int(floor(float(j)/float(Ncol)));
-    int col = j - row*Ncol;
-    vec2 uv_ll = vec2(float(col*Nx)/float(W), float(row*Nz)/float(H));
-    float du = vsP.x/float(W);
-    float dv = vsP.z/float(H);
-    return uv_ll + vec2(du, dv);
+    return airPressure(height)/(GAS_CONSTANT*airTemperature(height));
 }
 
-vec4 interp(in sampler2D S, in vec3 wsP)
+// Gas which rises (without exchanging any heat) expands as the pressure falls, by one over this factor
+float airCompression(in float height)
 {
-    vec3 vsP = wsP / dL;
-    float pY = vsP.y - 0.5;
-    int jlo = clamp(int(floor(pY)), 0, Ny-1); // lower j-slice
-    int jhi = clamp(         jlo+1, 0, Ny-1); // upper j-slice
-    float flo = float(jhi) - pY;              // lower j fraction
-    float fhi = 1.0 - flo;                    // upper j fraction
-    vec2 uv_lo = slicetoUV(jlo, vsP);
-    vec2 uv_hi = slicetoUV(jhi, vsP);
-    vec4 Slo = texture(S, uv_lo);
-    vec4 Shi = texture(S, uv_hi);
-    return flo*Slo + fhi*Shi;
+    return pow(airPressure(height)/uAirPressure, 1.0/1.4);
 }
 
-vec3 clampToBounds(in vec3 wsP)
+// Rate at which rising gas cools as it expands, relative to the undisturbed air around it, per meter.
+// The gas is hotter than the air by the given amount.
+float risingCools(in float height, in float excess)
 {
-    vec3 voxel = vec3(dL);
-    return clamp(wsP, voxel, L-voxel);
+    float ambient = airTemperature(height);
+    return uGravity/HEAT_CAPACITY*(1.0 + excess/ambient) - ((ambient > STRATOSPHERE) ? uLapseRate : 0.0);
 }
 
-vec3 back_advect(in vec3 wsP, in vec3 vX, float h)
+// Where gases mix, it is their density which averages out, rather than their temperature (so a little cold air is enough to quench hot gas, which
+// contains much less heat than the same volume of anything cooler). So instead of its temperature, what is stored for each voxel is its lightness,
+// i.e. 1 - density/(density of the air at the same height). These convert the fields to and from the form which the user's programs work with.
+vec4 unpackFields(in vec4 q, in float height)
 {
-    // RK4 integration for position wsP advected backwards through time h:
-    vec3 k1 = vX;
-    vec3 k2 = interp(Vair_sampler, clampToBounds(wsP - 0.5*h*k1)).xyz;
-    vec3 k3 = interp(Vair_sampler, clampToBounds(wsP - 0.5*h*k2)).xyz;
-    vec3 k4 = interp(Vair_sampler, clampToBounds(wsP -     h*k3)).xyz;
-    return clampToBounds(wsP - h*(k1 + 2.0*k2 + 2.0*k3 + k4)/6.0);
+    q.x = airTemperature(height)*q.x/max(1.0 - q.x, 0.002);
+    return q;
 }
 
-vec3 vorticityConfinementForce(ivec2 frag, in ivec3 vsPi)
+vec4 packFields(in vec4 T, in float height)
 {
-    int ix = vsPi.x;
-    int iy = vsPi.y;
-    int iz = vsPi.z;
-    ivec3 X_ip = ivec3(min(ix+1, Nx-1), iy, iz);
-    ivec3 X_in = ivec3(max(ix-1,    0), iy, iz);
-    ivec3 X_jp = ivec3(ix, min(iy+1, Ny-1), iz);
-    ivec3 X_jn = ivec3(ix, max(iy-1,    0), iz);
-    ivec3 X_kp = ivec3(ix, iy, min(iz+1, Nz-1));
-    ivec3 X_kn = ivec3(ix, iy, max(iz-1,    0));
-
-    // Take gradient of vorticity magnitude field
-    float omega_xp = length(texelFetch(vorticity_sampler, mapVsToFrag(X_ip), 0).rgb);
-    float omega_xn = length(texelFetch(vorticity_sampler, mapVsToFrag(X_in), 0).rgb);
-    float omega_yp = length(texelFetch(vorticity_sampler, mapVsToFrag(X_jp), 0).rgb);
-    float omega_yn = length(texelFetch(vorticity_sampler, mapVsToFrag(X_jn), 0).rgb);
-    float omega_zp = length(texelFetch(vorticity_sampler, mapVsToFrag(X_kp), 0).rgb);
-    float omega_zn = length(texelFetch(vorticity_sampler, mapVsToFrag(X_kn), 0).rgb);
-
-    vec3 eta = vec3(omega_xp - omega_xn, omega_yp - omega_yn, omega_zp - omega_zn);
-    vec3 N = eta / (length(eta) + 1.0e-6);
-    vec3 omega = texelFetch(vorticity_sampler, frag, 0).rgb;
-    return vorticity_scale * cross(N, omega);
+    T.x = T.x/max(1.0, airTemperature(height) + T.x);
+    return T;
 }
 
-bool isSolidCell(in ivec3 vsPi)
+#else
+vec4 unpackFields(in vec4 q, in float height) { return q; }
+vec4 packFields(in vec4 T, in float height) { return T; }
+#endif
+`,
+
+'billows': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Detail finer than the grid, on the surface of dense smoke.
+//
+// Smoke which is rising or mixing quickly is covered in billows at all scales. The simulation makes the large ones. The rest are added here, by cutting
+// creases into the surface, between the balls of a pattern which moves along with the gas (see sim-billows.glsl and sim-coordinates.glsl).
+// This is like the "pyroclastic" noise used in films. See also evaluateMedium, in render-medium.glsl.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+#define HAS_BILLOWS
+
+uniform sampler3D billows_sampler;
+uniform sampler3D surface_sampler;    // (see sim-surface.glsl)
+uniform sampler3D offsets0_sampler;
+uniform sampler3D offsets1_sampler;
+uniform vec2  uBillowWeights;         // of the two sets of coordinates
+uniform vec3  uBillowShift0;
+uniform vec3  uBillowShift1;
+uniform float uBillowSize;            // size of the largest, in voxels of the coarse grid
+uniform float uBillowDepth;           // depth of the creases relative to that
+uniform float uBillowContrast;        // how much the parts which stick out have cooled, as a fraction of their temperature
+
+// Given a point in texture coordinates, returns how far to shift it to find which smoke to put there. Also returns how
+// deep this is within a crease, from zero to about one, and whether there is a surface nearby.
+vec3 billows(in vec3 uvw, out float deep, out float near)
 {
-    vec3 vsP = vec3(float(vsPi.x)+0.5, float(vsPi.y)+0.5,float(vsPi.z)+0.5);
-    vec3 wsP = vsP*dL;
-    return collisionSDF(wsP, time, L, dL) < 0.0;
+    deep = 0.0;
+    near = 0.0;
+    vec4 surface = textureLod(surface_sampler, uvw, 0.0);
+    if (surface.w*uBillowDepth < 0.01) return vec3(0.0);
+    near = surface.w;
+
+    vec3 x = uvw*vec3(uN);
+    vec3 c0 = (x + textureLod(offsets0_sampler, uvw, 0.0).xyz)/(8.0*uBillowSize) + uBillowShift0;
+    vec3 c1 = (x + textureLod(offsets1_sampler, uvw, 0.0).xyz)/(8.0*uBillowSize) + uBillowShift1;
+
+    // (where the sets overlap, old billows sink as new ones swell up)
+    vec3 large = max(uBillowWeights.x*textureLod(billows_sampler, c0, 0.0).xyz, uBillowWeights.y*textureLod(billows_sampler, c1, 0.0).xyz);
+    vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, 0.0).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, 0.0).xyz);
+    deep = dot(1.0 - large, vec3(0.50, 0.27, 0.14)) + dot(1.0 - small.xy, vec2(0.08, 0.04));
+    vec3 shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize*surface.xyz/vec3(uN); // (on average, the surface stays where it was)
+    deep *= surface.w*min(1.0, uBillowDepth);
+    return shift;
+}
+`,
+
+'blast-common': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Compressible gas dynamics, used for the blast phase of explosions (see js/blast.js).
+//
+// The conserved quantities are stored at voxel centers, per unit volume, in two textures:
+//      U0 = (density, momentum)
+//      U1 = (total energy, density times each of the passive scalars T.gba)
+//
+// SI units are assumed (see atmosphere.glsl). Air is treated as an ideal gas with a ratio of specific heats of 1.4.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+const float GAMMA = 1.4;
+
+// Primitive variables: a = (density, velocity), b = (pressure, scalars)
+void toPrimitive(in vec4 U0, in vec4 U1, out vec4 a, out vec4 b)
+{
+    float rho = max(U0.x, 1.0e-4);
+    vec3 v = U0.yzw/rho;
+    float p = (GAMMA - 1.0)*(U1.x - 0.5*rho*dot(v, v));
+    a = vec4(rho, v);
+    b = vec4(max(p, 1.0), U1.yzw/rho);
 }
 
-void main()
+void toConserved(in vec4 a, in vec4 b, out vec4 U0, out vec4 U1)
 {
-    init();
+    U0 = vec4(a.x, a.x*a.yzw);
+    U1 = vec4(b.x/(GAMMA - 1.0) + 0.5*a.x*dot(a.yzw, a.yzw), a.x*b.yzw);
+}
+`,
 
-    // fragment range over [N*N, N] space
-    ivec2 frag = ivec2(gl_FragCoord.xy);
-    vec3 vsP = mapFragToVs(frag);
-    ivec3 vsPi = ivec3(floor(vsP));
+'blast-fields': `
+// Convert the state of the gas into the velocity and scalar fields, which are used for rendering,
+// and by the main solver when it takes over.
 
-    if (isSolidCell(vsPi))
+uniform sampler3D U0_sampler;
+uniform sampler3D U1_sampler;
+uniform bool uRemoveSound;   // give the state the gas would have once its pressure relaxed to that of the air
+
+// Velocity averaged over the surrounding voxels, which removes any ripples at the scale of the grid
+vec3 smoothVelocity(in ivec3 X)
+{
+    vec4 sum = vec4(0.0);
+    for (int k=-1; k<=1; ++k)
+    for (int j=-1; j<=1; ++j)
+    for (int i=-1; i<=1; ++i)
     {
-        Vair_output       = texelFetch(Vair_sampler, frag, 0);
-        Pair_output       = texelFetch(Pair_sampler, frag, 0);
-        Tair_output       = texelFetch(Tair_sampler, frag, 0);
-        absorption_output = texelFetch(absorption_sampler, frag, 0);
-        scattering_output = texelFetch(scattering_sampler, frag, 0);
+        ivec3 Y = X + ivec3(i, j, k);
+        if (any(lessThan(Y, ivec3(0))) || any(greaterThanEqual(Y, uN))) continue;
+        sum += (2.0 - abs(float(i)))*(2.0 - abs(float(j)))*(2.0 - abs(float(k)))*texelFetch(U0_sampler, Y, 0);
     }
-    else
+    return sum.yzw/max(sum.x, 1.0e-4);
+}
+
+void kernel(in ivec3 X, out vec4 V_out, out vec4 T_out)
+{
+    const ivec2 e = ivec2(1, 0);
+    vec4 a, b;
+    vec4 U0 = texelFetch(U0_sampler, X, 0);
+    toPrimitive(U0, texelFetch(U1_sampler, X, 0), a, b);
+    vec4 x0 = texelFetch(U0_sampler, max(X - e.xyy, 0), 0);
+    vec4 y0 = texelFetch(U0_sampler, max(X - e.yxy, 0), 0);
+    vec4 z0 = texelFetch(U0_sampler, max(X - e.yyx, 0), 0);
+    vec3 v = 0.5*(a.yzw + vec3(x0.y/x0.x, y0.z/y0.x, z0.w/z0.x));
+    if (uRemoveSound)
     {
-        // Apply semi-Lagrangian advection
-        vec3 v0 = texelFetch(Vair_sampler, frag, 0).xyz;
-        vec3 wsP = vsP*dL;
-        vec3 wsP_back = back_advect(wsP, v0, timestep);
-        vec3 v          = interp(Vair_sampler, wsP_back).rgb;
-        float P         = interp(Pair_sampler, wsP_back).r;
-        vec4 T          = interp(Tair_sampler, wsP_back);
-        vec3 absorption = interp(absorption_sampler, wsP_back).rgb;
-        vec3 scattering = interp(scattering_sampler, wsP_back).rgb;
-        vec3 medium = absorption + scattering;
-
-        // Apply external forces
-        v += timestep * externalForces(wsP, time, L, dL, v, P, T, medium);
-
-        // Apply vorticity confinement:
-        if (vorticity_scale > 0.0)
-            v += timestep * vorticityConfinementForce(frag, vsPi);
-
-        Vair_output       = vec4(v, 0.0);
-        Pair_output       = vec4(vec3(P), 0.0);
-        Tair_output       = T;
-        absorption_output = vec4(absorption, 0.0);
-        scattering_output = vec4(scattering, 0.0);
+        vec3 c = smoothVelocity(X);
+        v = 0.5*(c + vec3(smoothVelocity(X - e.xyy).x, smoothVelocity(X - e.yxy).y, smoothVelocity(X - e.yyx).z));
     }
+    v *= vec3(greaterThan(X + uOpenLo, ivec3(0))); // no flow through walls
+    V_out = toHalf(vec4(v, 0.0));
+
+    float height = (float(X.y) + 0.5)*uDL;
+    float temperature = b.x/(GAS_CONSTANT*a.x);
+    if (uRemoveSound) temperature *= pow(airPressure(height)/b.x, (GAMMA - 1.0)/GAMMA);
+    T_out = toHalf(packFields(vec4(temperature - airTemperature(height), b.yzw), height));
 }
 `,
 
-'advect-vertex-shader': `#version 300 es
-precision highp float;
+'blast-initial': `
+// State of the gas at the start of the blast, according to the user's "initial" program
 
-in vec3 Position;
-in vec2 TexCoord;
-
-out vec2 v_texcoord;
-
-void main() 
+void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 {
-    gl_Position = vec4(Position, 1.0);
-    v_texcoord = TexCoord;
-}
-`,
-
-'copy-fragment-shader': `#version 300 es
-precision highp float;
-
-/////// input buffers ///////
-uniform sampler2D Qin;
-
-/////// output buffers ///////
-layout(location = 0) out vec4 Qcopy;
-
-
-void main()
-{
-    ivec2 frag = ivec2(gl_FragCoord.xy);
-    Qcopy = texelFetch(Qin, frag, 0);
-}
-`,
-
-'copy-vertex-shader': `#version 300 es
-precision highp float;
-
-in vec3 Position;
-in vec2 TexCoord;
-
-void main() 
-{
-    gl_Position = vec4(Position, 1.0);
-}
-`,
-
-'div-fragment-shader': `#version 300 es
-precision highp float;
-
-// Geometry
-uniform int Nx;
-uniform int Ny;
-uniform int Nz;
-uniform int Ncol;
-uniform vec3 L; // world-space extents of grid (also the upper right corner in world space)
-uniform float dL;
-uniform float time;
-
-/////// input buffers ///////
-uniform sampler2D Vair_sampler; // 0, vec3 velocity field
-
-/////// output buffers ///////
-layout(location = 0) out vec4 divVair_output;
-
-/////////////////////// user-defined code ///////////////////////
-_USER_CODE_
-/////////////////////// user-defined code ///////////////////////
-
-vec3 mapFragToVs(in ivec2 frag)
-{
-    // map fragment coord in [W, H] to continuous position of corresponding voxel center in voxel space
-    int iu = frag.x;
-    int iv = frag.y;
-    int row = int(floor(float(iv)/float(Nz)));
-    int col = int(floor(float(iu)/float(Nx)));
-    int i = iu - col*Nx;
-    int j = col + row*Ncol;
-    int k = iv - row*Nz;
-    return vec3(ivec3(i, j, k)) + vec3(0.5);
-}
-
-ivec2 mapVsToFrag(in ivec3 vsP)
-{
-    // map integer voxel space coords to the corresponding fragment coords in [W, H]
-    int i = vsP.x;
-    int j = vsP.y;
-    int k = vsP.z;
-    int row = int(floor(float(j)/float(Ncol)));
-    int col = j - row*Ncol;
-    int iu = col*Nx + i;
-    int iv = row*Nz + k;
-    return ivec2(iu, iv);
-}
-
-bool isSolidCell(in ivec3 vsPi)
-{
-    vec3 vsP = vec3(float(vsPi.x)+0.5, float(vsPi.y)+0.5,float(vsPi.z)+0.5);
-    vec3 wsP = vsP*dL;
-    return collisionSDF(wsP, time, L, dL) < 0.0;
-}
-
-void main()
-{
-    init();
-
-    ivec2 frag = ivec2(gl_FragCoord.xy);
-    ivec3 vsX = ivec3(floor(mapFragToVs(frag)));
-    int ix = vsX.x;
-    int iy = vsX.y;
-    int iz = vsX.z;
-
-    // Apply Neumann boundary conditions at grid boundaries
-    ivec3 X_ip = ivec3(min(ix+1, Nx-1), iy, iz);
-    ivec3 X_in = ivec3(max(ix-1,    0), iy, iz);
-    ivec3 X_jp = ivec3(ix, min(iy+1, Ny-1), iz);
-    ivec3 X_jn = ivec3(ix, max(iy-1,    0), iz);
-    ivec3 X_kp = ivec3(ix, iy, min(iz+1, Nz-1));
-    ivec3 X_kn = ivec3(ix, iy, max(iz-1,    0));
-
-    float V_xp = texelFetch(Vair_sampler, mapVsToFrag(X_ip), 0).x;
-    float V_xn = texelFetch(Vair_sampler, mapVsToFrag(X_in), 0).x;
-    float V_yp = texelFetch(Vair_sampler, mapVsToFrag(X_jp), 0).y;
-    float V_yn = texelFetch(Vair_sampler, mapVsToFrag(X_jn), 0).y;
-    float V_zp = texelFetch(Vair_sampler, mapVsToFrag(X_kp), 0).z;
-    float V_zn = texelFetch(Vair_sampler, mapVsToFrag(X_kn), 0).z;
-
-    // Apply solid no-slip boundary conditions
-    if (isSolidCell(X_ip)) V_xp = 0.0;
-    if (isSolidCell(X_in)) V_xn = 0.0;
-    if (isSolidCell(X_jp)) V_yp = 0.0;
-    if (isSolidCell(X_jn)) V_yn = 0.0;
-    if (isSolidCell(X_kp)) V_zp = 0.0;
-    if (isSolidCell(X_kn)) V_zn = 0.0;
-
-    float divVair = 0.5 * ((V_xp - V_xn) + (V_yp - V_yn) + (V_zp - V_zn)) / dL;
-    divVair_output = vec4(divVair);
-}
-`,
-
-'div-vertex-shader': `#version 300 es
-precision highp float;
-
-in vec3 Position;
-in vec2 TexCoord;
-
-void main() 
-{
-    gl_Position = vec4(Position, 1.0);
-}
-`,
-
-'initial-fragment-shader': `#version 300 es
-precision highp float;
-
-// Geometry
-uniform int Nx;
-uniform int Ny;
-uniform int Nz;
-uniform int Ncol;
-uniform int W;
-uniform int H;
-uniform vec3 L; // world-space extents of grid (also the upper right corner in world space)
-uniform float dL;
-
-/////// output buffers ///////
-layout(location = 0) out vec4 Vair_output;
-layout(location = 1) out vec4 Pair_output;
-layout(location = 2) out vec4 Tair_output;
-layout(location = 3) out vec4 absorption_output;
-layout(location = 4) out vec4 scattering_output;
-
-/////////////////////// user-defined code ///////////////////////
-_USER_CODE_
-/////////////////////// user-defined code ///////////////////////
-
-vec3 mapFragToVs(in ivec2 frag)
-{
-    // map fragment coord in [W, H] to continuous position of corresponding voxel center in voxel space
-    int iu = frag.x;
-    int iv = frag.y;
-    int row = int(floor(float(iv)/float(Nz)));
-    int col = int(floor(float(iu)/float(Nx)));
-    int i = iu - col*Nx;
-    int j = col + row*Ncol;
-    int k = iv - row*Nz;
-    return vec3(ivec3(i, j, k)) + vec3(0.5);
-}
-
-void main()
-{
-    init();
-
-    // fragment range over [N*N, N] space
-    ivec2 frag = ivec2(gl_FragCoord.xy);
-    vec3 vsP = mapFragToVs(frag);
-    ivec3 vsPi = ivec3(floor(vsP));
-    vec3 wsP = vsP*dL;
-
+    vec3 wsP = (vec3(X) + 0.5)*uDL;
     vec3 v = vec3(0.0);
     vec4 T = vec4(0.0);
-    vec3 mediumDensity = vec3(0.0);
+    vec3 medium = vec3(0.0);
     vec3 mediumAlbedo = vec3(0.0);
-    initial_conditions(wsP, L, dL,
-                       v, T,
-                       mediumDensity, mediumAlbedo);
-
-    vec3 scattering = mediumDensity * mediumAlbedo;
-    vec3 absorption = mediumDensity - scattering;
-
-    Vair_output   = vec4(v, 0.0);
-    Pair_output   = vec4(0.0);
-    Tair_output   = T;
-    absorption_output = vec4(absorption, 0.0);
-    scattering_output = vec4(scattering, 0.0);
+    initial_conditions(wsP, uL, uDL, v, T, medium, mediumAlbedo);
+    float pressure = airPressure(wsP.y);
+    float density = airDensity(wsP.y);
+    initial_blast(wsP, uL, uDL, pressure, density, v, T);
+    toConserved(vec4(density, v), vec4(pressure, T.gba), U0_out, U1_out);
 }
 `,
 
-'initial-vertex-shader': `#version 300 es
-precision highp float;
+'blast-sources': `
+// Apply the user's "inject" program to the gas (e.g. loss of heat by radiation, and dust lifted from the ground), and buoyancy.
 
-in vec3 Position;
-in vec2 TexCoord;
+uniform sampler3D U0_sampler;
+uniform sampler3D U1_sampler;
 
-void main() 
+void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 {
-    gl_Position = vec4(Position, 1.0);
-}
-`,
-
-'inject-fragment-shader': `#version 300 es
-precision highp float;
-
-// Geometry
-uniform int Nx;
-uniform int Ny;
-uniform int Nz;
-uniform int Ncol;
-uniform int W;
-uniform int H;
-uniform vec3 L; // world-space extents of grid (also the upper right corner in world space)
-uniform float dL;
-
-// Physics
-uniform float time;
-uniform float timestep;
-
-/////// input buffers ///////
-uniform sampler2D Vair_sampler;       // 0, vec3 air velocity field
-uniform sampler2D Tair_sampler;       // 1, float air temperature field
-uniform sampler2D absorption_sampler; // 2, vec3 absorption field
-uniform sampler2D scattering_sampler; // 3, vec3 scattering field
-
-/////// output buffers ///////
-layout(location = 0) out vec4 Vair_output;
-layout(location = 1) out vec4 Tair_output;
-layout(location = 2) out vec4 absorption_output;
-layout(location = 3) out vec4 scattering_output;
-
-/////////////////////// user-defined code ///////////////////////
-_USER_CODE_
-/////////////////////// user-defined code ///////////////////////
-
-bool isSolidCell(in ivec3 vsPi)
-{
-    vec3 vsP = vec3(float(vsPi.x)+0.5, float(vsPi.y)+0.5,float(vsPi.z)+0.5);
-    vec3 wsP = vsP*dL;
-    return collisionSDF(wsP, time, L, dL) < 0.0;
-}
-
-vec3 mapFragToVs(in ivec2 frag)
-{
-    // map fragment coord in [W, H] to continuous position of corresponding voxel center in voxel space
-    int iu = frag.x;
-    int iv = frag.y;
-    int row = int(floor(float(iv)/float(Nz)));
-    int col = int(floor(float(iu)/float(Nx)));
-    int i = iu - col*Nx;
-    int j = col + row*Ncol;
-    int k = iv - row*Nz;
-    return vec3(ivec3(i, j, k)) + vec3(0.5);
-}
-
-void main()
-{
-    init();
-
-    // fragment range over [N*N, N] space
-    ivec2 frag = ivec2(gl_FragCoord.xy);
-    vec3 vsP = mapFragToVs(frag);
-    ivec3 vsPi = ivec3(floor(vsP));
-    vec3 wsP = vsP*dL;
-
-    if (isSolidCell(vsPi))
+    vec4 a, b;
+    toPrimitive(texelFetch(U0_sampler, X, 0), texelFetch(U1_sampler, X, 0), a, b);
+    vec3 wsP = (vec3(X) + 0.5)*uDL;
+    if (collisionSDF(wsP, uTime, uL, uDL) >= 0.0)
     {
-        Vair_output   = texelFetch(Vair_sampler, frag, 0);
-        Tair_output   = texelFetch(Tair_sampler, frag, 0);
-        absorption_output = texelFetch(absorption_sampler, frag, 0);
-        scattering_output = texelFetch(scattering_sampler, frag, 0);
-    }
-    else
-    {
-        // Get current velocity, temperature, and debris fields:
-        vec3 v = texelFetch(Vair_sampler, frag, 0).rgb;
-        vec4 T = texelFetch(Tair_sampler, frag, 0);
-        vec3 absorption = texelFetch(absorption_sampler, frag, 0).rgb;
-        vec3 scattering = texelFetch(scattering_sampler, frag, 0).rgb;
-
-        // Inject mass and modify temperature:
+        float ambient = airTemperature(wsP.y);
+        pressure_ratio = b.x/airPressure(wsP.y);
+        float temperature = b.x/(GAS_CONSTANT*a.x);
+        vec3 v = a.yzw;
+        vec4 T = vec4(temperature - ambient, b.yzw);
         vec3 vInflow      = vec3(0.0);
         vec4 Tinflow      = vec4(0.0);
         vec3 mediumInflow = vec3(0.0);
         vec3 mediumAlbedo = vec3(0.5);
+        inject(wsP, uTime, uL, uDL, v, vInflow, T, Tinflow, mediumInflow, mediumAlbedo);
+        v += uDt*vInflow;
+        T += uDt*Tinflow;
 
-        inject(wsP, time, L, dL,
-               v, vInflow,
-               T, Tinflow,
-               mediumInflow, mediumAlbedo);
+        // (relative to the undisturbed air, whose weight is supported by its pressure gradient)
+        v.y += uDt*uGravity*(airDensity(wsP.y)/a.x - 1.0);
 
-        v += vInflow * timestep;
-        T += Tinflow * timestep;
+        a.yzw = v;
+        b.x = a.x*GAS_CONSTANT*max(0.25*ambient, T.r + ambient);
+        b.yzw = max(T.gba, vec3(0.0));
+    }
+    toConserved(a, b, U0_out, U1_out);
+}
+`,
 
-        vec3 scatteringInflow = mediumAlbedo * mediumInflow;
-        vec3 absorptionInflow = mediumInflow - scatteringInflow;
-        absorption += absorptionInflow * timestep;
-        scattering += scatteringInflow * timestep;
+'blast-speed': `
+// For each row of voxels along z: the highest speed at which anything can travel, which limits the timestep, and the highest pressure relative
+// to the undisturbed air. (This is written to a 2D image, to be read back by the CPU)
 
-        Vair_output       = vec4(v, 0.0);
-        Tair_output       = T;
-        absorption_output = vec4(absorption, 0.0);
-        scattering_output = vec4(scattering, 0.0);
+uniform sampler3D U0_sampler;
+uniform sampler3D U1_sampler;
+layout(location = 0) out vec4 speed_out;
+
+void main()
+{
+    ivec2 ij = ivec2(gl_FragCoord.xy);
+    float speed = 0.0;
+    float pressure = 0.0;
+    for (int k=0; k<uN.z; ++k)
+    {
+        vec4 a, b;
+        toPrimitive(texelFetch(U0_sampler, ivec3(ij, k), 0), texelFetch(U1_sampler, ivec3(ij, k), 0), a, b);
+        vec3 v = abs(a.yzw);
+        speed = max(speed, max(v.x, max(v.y, v.z)) + sqrt(GAMMA*b.x/a.x));
+        pressure = max(pressure, b.x);
+    }
+    speed_out = vec4(speed, pressure - airPressure((float(ij.y) + 0.5)*uDL), 0.0, 1.0);
+}
+`,
+
+'blast-sweep': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Advance the Euler equations along one axis (AXIS) by one substep. This is a second order Godunov method: within each voxel
+// the state is reconstructed as a limited linear function, advanced by half a step (MUSCL-Hancock), and then
+// the jump at each face is resolved into waves with the HLLC approximate Riemann solver. Shocks stay sharp, and move at the right
+// speed, because mass, momentum and energy are conserved exactly. See "Riemann Solvers and Numerical Methods for Fluid Dynamics", Toro.
+//
+// The faces move as the domain expands, which is accounted for by solving in the frame of each face.
+//
+// Vertically, the pressure and density are reconstructed relative to those of the undisturbed atmosphere, whose weight is supported by its
+// pressure gradient. Otherwise the slight error in the balance of the two would make still air start to move.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D U0_sampler;
+uniform sampler3D U1_sampler;
+#ifdef HAS_COLLIDER
+uniform sampler3D aperture_sampler;
+#endif
+uniform float uH;            // voxel size before this substep
+uniform float uHnew;         // and after it
+uniform vec3  uAnchor;       // fixed point of the expansion, as a fraction of the domain
+
+#if AXIS == 0
+    #define E ivec3(1, 0, 0)
+    #define TO_AXIS(v) (v)
+    #define FROM_AXIS(v) (v)
+    #define ALONG(v) (v).x
+#elif AXIS == 1
+    #define E ivec3(0, 1, 0)
+    #define TO_AXIS(v) vec3(v).yzx
+    #define FROM_AXIS(v) vec3(v).zxy
+    #define ALONG(v) (v).y
+#else
+    #define E ivec3(0, 0, 1)
+    #define TO_AXIS(v) vec3(v).zxy
+    #define FROM_AXIS(v) vec3(v).yzx
+    #define ALONG(v) (v).z
+#endif
+
+const vec4 MIRROR = vec4(1.0, -1.0, 1.0, 1.0);
+
+#if AXIS == 1
+vec3 air;  // (temperature, pressure, lapse rate) of the undisturbed air at the center of the current voxel
+
+// Density and pressure of the undisturbed air, k voxels above the center of the current one. This is accurate to third order, so that
+// both neighbors of a face agree on the values there.
+vec2 background(in float k)
+{
+    float a = -uGravity*k*uH/(GAS_CONSTANT*air.x);
+    float b = -air.z*k*uH/air.x;
+    float pressure = air.y*(1.0 + a*(1.0 + 0.5*(a - b)*(1.0 + (a - 2.0*b)/3.0)));
+    return vec2(pressure/(GAS_CONSTANT*air.x*(1.0 + b)), pressure);
+}
+#else
+vec2 background(in float k) { return vec2(0.0); }
+#endif
+
+#ifdef AMBIENT_INFLOW
+// Passive scalars of the undisturbed gas beyond the sides of the domain
+vec3 outsideScalars(in ivec3 X)
+{
+    vec3 v = vec3(0.0);
+    vec4 T = vec4(0.0);
+    vec3 medium = vec3(0.0);
+    vec3 mediumAlbedo = vec3(0.0);
+    initial_conditions((vec3(X) + 0.5)*uH, vec3(uN)*uH, uH, v, T, medium, mediumAlbedo);
+    return T.gba;
+}
+#endif
+
+// State of voxel X + k E, with the velocity component along the axis first, and the density and pressure
+// relative to the background. Returns whether it is solid.
+bool fetchState(in ivec3 X, in int k, out vec4 a, out vec4 b)
+{
+    int n = ALONG(uN);
+    int i = ALONG(X) + k;
+    bool mirrored = false;
+    bool outside = false;
+    if (i < 0)  { if (ALONG(uOpenLo) == 1) { i = 0;     outside = true; } else { i = -1 - i;        mirrored = true; } }
+    if (i >= n) { if (ALONG(uOpenHi) == 1) { i = n - 1; outside = true; } else { i = 2*n - 1 - i;   mirrored = true; } }
+    ivec3 Y = X + (i - ALONG(X))*E;
+    toPrimitive(texelFetch(U0_sampler, Y, 0), texelFetch(U1_sampler, Y, 0), a, b);
+    a.yzw = TO_AXIS(a.yzw);
+#ifdef AMBIENT_INFLOW
+    if (outside) b.yzw = outsideScalars(X + k*E);
+#endif
+#if AXIS == 1
+    vec2 B = background(float(i - ALONG(X)));
+    a.x -= B.x;
+    b.x -= B.y;
+#endif
+    if (mirrored) a *= MIRROR;
+#ifdef HAS_COLLIDER
+    return texelFetch(aperture_sampler, Y, 0).w < 0.5;
+#else
+    return false;
+#endif
+}
+
+// Slope limiter (van Leer)
+vec4 limitedSlope(in vec4 left, in vec4 right)
+{
+    vec4 product = left*right;
+    return mix(vec4(0.0), 2.0*product/(left + right + vec4(equal(left + right, vec4(0.0)))), greaterThan(product, vec4(0.0)));
+}
+
+// Reconstruct the state at the faces of a voxel (which is k voxels from the current one) half way through the substep
+void reconstruct(in float k, in vec4 aL, in vec4 a, in vec4 aR, in vec4 bL, in vec4 b, in vec4 bR, in float c,
+                 out vec4 aMinus, out vec4 aPlus, out vec4 bMinus, out vec4 bPlus)
+{
+    vec2 B = background(k);
+    vec2 BMinus = background(k - 0.5);
+    vec2 BPlus = background(k + 0.5);
+    vec2 dB = BPlus - BMinus;
+    vec4 da = limitedSlope(a - aL, aR - a);
+    vec4 db = limitedSlope(b - bL, bR - b);
+    float u = a.y;
+    float rho = a.x + B.x;
+    vec4 at = vec4(u*(da.x + dB.x) + rho*da.y, u*da.y + db.x/rho, u*da.z, u*da.w);
+    vec4 bt = vec4(u*(db.x + dB.y) + GAMMA*(b.x + B.y)*da.y, u*db.yzw);
+    vec4 am = a - 0.5*c*at;
+    vec4 bm = b - 0.5*c*bt;
+    aMinus = am - 0.5*da; aPlus = am + 0.5*da;
+    bMinus = bm - 0.5*db; bPlus = bm + 0.5*db;
+    if (min(min(aMinus.x + BMinus.x, aPlus.x + BPlus.x), min(bMinus.x + BMinus.y, bPlus.x + BPlus.y)) <= 0.0) { aMinus = a; aPlus = a; bMinus = b; bPlus = b; }
+    aMinus.x += BMinus.x; aPlus.x += BPlus.x;
+    bMinus.x += BMinus.y; bPlus.x += BPlus.y;
+}
+
+// Flux through a face moving at speed w, where the pressure of the undisturbed air is p0
+void flux(in vec4 aL, in vec4 bL, in vec4 aR, in vec4 bR, in float w, in float p0, out vec4 F0, out vec4 F1)
+{
+    aL.y -= w;
+    aR.y -= w;
+    float rL = aL.x, rR = aR.x, uL_ = aL.y, uR_ = aR.y, pL = bL.x, pR = bR.x;
+    float cL = sqrt(GAMMA*pL/rL);
+    float cR = sqrt(GAMMA*pR/rR);
+
+    // Estimate the speeds of the outermost waves, and of the contact between the two gases
+    float pm = max(0.0, 0.5*(pL + pR) - 0.125*(uR_ - uL_)*(rL + rR)*(cL + cR));
+    float k = (GAMMA + 1.0)/(2.0*GAMMA);
+    float SL = uL_ - cL*((pm > pL) ? sqrt(1.0 + k*(pm/pL - 1.0)) : 1.0);
+    float SR = uR_ + cR*((pm > pR) ? sqrt(1.0 + k*(pm/pR - 1.0)) : 1.0);
+    float SM = (pR - pL + rL*uL_*(SL - uL_) - rR*uR_*(SR - uR_))/(rL*(SL - uL_) - rR*(SR - uR_));
+
+    vec4 UL0, UL1, UR0, UR1;
+    toConserved(aL, bL, UL0, UL1);
+    toConserved(aR, bR, UR0, UR1);
+    vec4 FL0 = uL_*UL0 + vec4(0.0, pL, 0.0, 0.0);
+    vec4 FL1 = uL_*UL1 + vec4(uL_*pL, 0.0, 0.0, 0.0);
+    vec4 FR0 = uR_*UR0 + vec4(0.0, pR, 0.0, 0.0);
+    vec4 FR1 = uR_*UR1 + vec4(uR_*pR, 0.0, 0.0, 0.0);
+    if      (SL >= 0.0) { F0 = FL0; F1 = FL1; }
+    else if (SR <= 0.0) { F0 = FR0; F1 = FR1; }
+    else
+    {
+        float kL = rL*(SL - uL_)/(SL - SM);
+        float kR = rR*(SR - uR_)/(SR - SM);
+        vec4 SL0 = kL*vec4(1.0, SM, aL.zw);
+        vec4 SL1 = kL*vec4(UL1.x/rL + (SM - uL_)*(SM + pL/(rL*(SL - uL_))), bL.yzw);
+        vec4 SR0 = kR*vec4(1.0, SM, aR.zw);
+        vec4 SR1 = kR*vec4(UR1.x/rR + (SM - uR_)*(SM + pR/(rR*(SR - uR_))), bR.yzw);
+
+        // Reducing the dissipation of sound where there is little flow through the face prevents strong shocks which are aligned
+        // with the grid from growing spurious bumps: "A shock-stable modification of the HLLC Riemann
+        // solver with reduced numerical dissipation", Fleischmann, Adami & Adams (2020)
+        float mach = max(abs(uL_)/cL, abs(uR_)/cR);
+        // (but some is needed to stop neighboring voxels from oscillating)
+        float f = max(0.25, sin(min(1.0, mach/0.1)*1.5707963));
+
+        // A little mixing across the boundary between hot and cold gas keeps its instabilities resolved by the grid
+        float mixing = max(abs(SM), 0.06*min(cL, cR));
+        F0 = 0.5*(FL0 + FR0 + f*SL*(SL0 - UL0) + mixing*(SL0 - SR0) + f*SR*(SR0 - UR0));
+        F1 = 0.5*(FL1 + FR1 + f*SL*(SL1 - UL1) + mixing*(SL1 - SR1) + f*SR*(SR1 - UR1));
+    }
+
+    // Back to the frame of the undisturbed air
+    F1.x += w*F0.y + 0.5*w*w*F0.x;
+    F0.y += w*F0.x - p0;
+}
+
+void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
+{
+#if AXIS == 1
+    float height = (float(X.y) + 0.5)*uH;
+    air = vec3(airTemperature(height), airPressure(height), (airTemperature(height) > STRATOSPHERE) ? uLapseRate : 0.0);
+#endif
+    vec4 a[5];
+    vec4 b[5];
+    bool solid[5];
+    solid[0] = fetchState(X, -2, a[0], b[0]);
+    solid[1] = fetchState(X, -1, a[1], b[1]);
+    solid[2] = fetchState(X,  0, a[2], b[2]);
+    solid[3] = fetchState(X,  1, a[3], b[3]);
+    solid[4] = fetchState(X,  2, a[4], b[4]);
+
+    // Gas bounces off solid voxels
+    if (solid[3]) { a[3] = MIRROR*a[2]; b[3] = b[2]; a[4] = MIRROR*a[1]; b[4] = b[1]; }
+    else if (solid[4]) { a[4] = MIRROR*a[3]; b[4] = b[3]; }
+    if (solid[1]) { a[1] = MIRROR*a[2]; b[1] = b[2]; a[0] = MIRROR*a[3]; b[0] = b[3]; }
+    else if (solid[0]) { a[0] = MIRROR*a[1]; b[0] = b[1]; }
+
+    float c = uDt/uH;
+    vec4 am1, ap1, bm1, bp1, am2, ap2, bm2, bp2, am3, ap3, bm3, bp3;
+    reconstruct(-1.0, a[0], a[1], a[2], b[0], b[1], b[2], c, am1, ap1, bm1, bp1);
+    reconstruct( 0.0, a[1], a[2], a[3], b[1], b[2], b[3], c, am2, ap2, bm2, bp2);
+    reconstruct( 1.0, a[2], a[3], a[4], b[2], b[3], b[4], c, am3, ap3, bm3, bp3);
+
+    // Speed of the faces, as the domain expands
+    float hubble = (uHnew - uH)/uDt;
+    float position = float(ALONG(X)) - ALONG(uAnchor)*float(ALONG(uN));
+    vec4 FL0, FL1, FR0, FR1;
+    vec2 BL = background(-0.5);
+    vec2 BR = background(0.5);
+    flux(ap1, bp1, am2, bm2, hubble*position, BL.y, FL0, FL1);
+    flux(ap2, bp2, am3, bm3, hubble*(position + 1.0), BR.y, FR0, FR1);
+
+    vec4 U0, U1;
+    vec2 B = background(0.0);
+    a[2].x += B.x;
+    b[2].x += B.y;
+    toConserved(a[2], b[2], U0, U1);
+    if (!solid[2])
+    {
+        U0 = (uH*U0 - uDt*(FR0 - FL0))/uHnew;
+        U1 = (uH*U1 - uDt*(FR1 - FL1))/uHnew;
+
+        // (the work done against gravity, apart from that due to buoyancy, see blast-sources.glsl)
+        U1.x += uDt*0.5*(am2.y + ap2.y)*(BR.y - BL.y)/uHnew;
+
+        // Guard against negative pressure
+        float kinetic = 0.5*dot(U0.yzw, U0.yzw)/max(U0.x, 1.0e-4);
+        U1.x = max(U1.x, kinetic + 0.02*min(uAirPressure, max(b[2].x, 1.0))/(GAMMA - 1.0));
+    }
+    U0.yzw = FROM_AXIS(U0.yzw);
+    U0_out = U0;
+    U1_out = U1;
+}
+`,
+
+'bricks': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Access to the sparse high resolution grid (see js/bricks.js).
+//
+// The fine grid has uScale times the resolution of the velocity grid, and is divided into bricks of 16^3 voxels. Only those
+// containing something visible are stored, each as a tile of 18^3 texels in a "pool" texture. The extra layer of
+// voxels all round duplicates the edges of the neighboring bricks, so that trilinear filtering works within each tile.
+// The table gives the position of each brick in the pool (or zero in the last channel if it is not stored).
+//
+// Anywhere else, lookups fall back to the coarse version of the field.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+const int BRICK = 16;
+const int TILE = 18;
+
+uniform int uScale;
+
+ivec3 brickTexel; // (in kernels which update bricks: the texel being written)
+
+uvec4 findBrick(in usampler3D table, in ivec3 brick)
+{
+    return texelFetch(table, clamp(brick, ivec3(0), textureSize(table, 0) - 1), 0);
+}
+
+// Interpolated value at any point, given in units of coarse voxels
+vec4 sampleBricks(in sampler3D pool, in usampler3D table, in sampler3D coarse, in vec3 x)
+{
+    vec3 X = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
+    ivec3 brick = min(ivec3(X)/BRICK, uN*uScale/BRICK - 1);
+    uvec4 tile = findBrick(table, brick);
+    if (tile.a == 0u) return textureLod(coarse, x/vec3(uN), 0.0);
+    vec3 texel = vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + X;
+    return textureLod(pool, texel/vec3(textureSize(pool, 0)), 0.0);
+}
+
+// Value at the center of a voxel of the fine grid
+vec4 fetchBricks(in sampler3D pool, in usampler3D table, in sampler3D coarse, in ivec3 X)
+{
+    ivec3 Y = clamp(X, ivec3(0), uN*uScale - 1);
+    ivec3 brick = Y/BRICK;
+    uvec4 tile = findBrick(table, brick);
+    if (tile.a == 0u) return textureLod(coarse, (vec3(Y) + 0.5)/vec3(uN*uScale), 0.0);
+    return texelFetch(pool, ivec3(tile.xyz)*TILE + 1 - brick*BRICK + Y, 0);
+}
+`,
+
+'export-medium': `
+// The optical properties of the gas in each voxel, in the form in which they are usually stored in files
+
+void kernel(in ivec3 X, out vec4 medium_out)
+{
+    vec3 extinction, scattering, emission;
+    evaluateMedium((vec3(X) + 0.5)/vec3(uN*uExportScale), extinction, scattering, emission);
+    float density = dot(extinction, vec3(1.0/3.0));
+    medium_out = vec4(density, scattering/max(extinction, vec3(1.0e-9)));
+}
+`,
+
+'export-velocity': `
+// Velocity at the center of each voxel
+
+uniform sampler3D V_sampler;
+
+void kernel(in ivec3 X, out vec4 V_out)
+{
+    V_out = vec4(sampleVelocity(V_sampler, vec3(X) + 0.5), 0.0);
+}
+`,
+
+'ground': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// The shape of the ground. It is flat at the floor of the domain, except in cities with hills, and where an explosion has made a crater.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform vec2 uCrater;               // radius and depth, in meters
+#ifdef HAS_STRUCTURE
+uniform sampler3D terrain_sampler;  // height of the ground (one layer deep)
+uniform float uTerrainWidth;        // of the area which it covers, in meters
+#endif
+
+// Height of the ground, given a position relative to the center of the floor. (This can also be used by the user's programs)
+float groundLevel(in vec2 xz)
+{
+    float level = 0.0;
+#ifdef HAS_STRUCTURE
+    vec2 uv = xz/uTerrainWidth;
+    level = textureLod(terrain_sampler, vec3(uv + 0.5, 0.5), 0.0).r*smoothstep(0.5, 0.45, max(abs(uv.x), abs(uv.y)));
+#endif
+    if (uCrater.x > 0.0)
+    {
+        // A bowl, surrounded by a low rim of whatever was thrown out of it
+        float r = length(xz)/uCrater.x;
+        level += uCrater.y*((r < 1.0) ? 1.25*r*r - 1.0 : 0.25/(r*r*r*r));
+    }
+    return level;
+}
+`,
+
+'mg-coarsen': `
+// Coefficients of the next coarser level: the average over the (up to four) fine faces which make up each coarse face
+
+uniform sampler3D C_sampler;  // coefficients of the finer level
+uniform ivec3 uFineN;         // resolution of the finer level
+uniform ivec3 uRatio;         // coarsening ratio (1 or 2) per axis
+
+vec3 fetchC(in ivec3 X) { return texelFetch(C_sampler, min(X, uFineN - 1), 0).xyz; }
+
+void kernel(in ivec3 X, out vec4 C_out)
+{
+    ivec3 F = X*uRatio;
+    ivec3 d = uRatio - 1;
+    vec3 c00 = fetchC(F);
+    float x = c00.x + fetchC(F + ivec3(0, d.y, 0)).x + fetchC(F + ivec3(0, 0, d.z)).x + fetchC(F + ivec3(0, d.y, d.z)).x;
+    float y = c00.y + fetchC(F + ivec3(d.x, 0, 0)).y + fetchC(F + ivec3(0, 0, d.z)).y + fetchC(F + ivec3(d.x, 0, d.z)).y;
+    float z = c00.z + fetchC(F + ivec3(d.x, 0, 0)).z + fetchC(F + ivec3(0, d.y, 0)).z + fetchC(F + ivec3(d.x, d.y, 0)).z;
+    C_out = vec4(0.25*vec3(x, y, z), 0.0);
+}
+`,
+
+'mg-common': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Shared by the multigrid kernels, which solve for the pressure p in
+//
+//      sum over faces f of  C_f (p_neighbor - p)  =  r
+//
+// where C_f are the coefficients on the voxel faces (see sim-coefficients.glsl), and r is the divergence.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform ivec3 uN;            // resolution of this level
+uniform vec3  uWeight;       // geometric weight of the interior faces of this level, per axis: (h_finest/h)^2
+uniform vec3  uWeightLo;     // the same for the faces on the sides of the domain (zero for walls)
+uniform vec3  uWeightHi;
+uniform ivec3 uOutsideLo;    // number of layers of voxels on each side which represent the outside, where p = 0
+uniform ivec3 uOutsideHi;    // (this is one on the open sides of the finest level)
+uniform float uLeak;         // tiny extra diagonal term, which makes the problem well-posed in a sealed box
+
+bool isOutside(in ivec3 X)
+{
+    return any(lessThan(X, uOutsideLo)) || any(greaterThanEqual(X, uN - uOutsideHi));
+}
+
+// Coefficients coupling voxel X to its six neighbors
+void stencil(in sampler3D C, in ivec3 X, out vec3 lo, out vec3 hi)
+{
+    const ivec2 e = ivec2(1, 0);
+    bvec3 first = equal(X, ivec3(0));
+    bvec3 last  = equal(X, uN - 1);
+    vec3 c = texelFetch(C, X, 0).xyz;
+    lo = c*mix(uWeight, uWeightLo, first);
+    hi = vec3(last.x ? c.x*uWeightHi.x : texelFetch(C, X + e.xyy, 0).x*uWeight.x,
+              last.y ? c.y*uWeightHi.y : texelFetch(C, X + e.yxy, 0).y*uWeight.y,
+              last.z ? c.z*uWeightHi.z : texelFetch(C, X + e.yyx, 0).z*uWeight.z);
+}
+
+// Sum over faces of C_f p_neighbor (with p = 0 beyond the sides of the domain)
+float neighborSum(in sampler3D P, in ivec3 X, in vec3 lo, in vec3 hi)
+{
+    const ivec2 e = ivec2(1, 0);
+    float s = 0.0;
+    if (X.x > 0)      s += lo.x*texelFetch(P, X - e.xyy, 0).x;
+    if (X.y > 0)      s += lo.y*texelFetch(P, X - e.yxy, 0).x;
+    if (X.z > 0)      s += lo.z*texelFetch(P, X - e.yyx, 0).x;
+    if (X.x < uN.x-1) s += hi.x*texelFetch(P, X + e.xyy, 0).x;
+    if (X.y < uN.y-1) s += hi.y*texelFetch(P, X + e.yxy, 0).x;
+    if (X.z < uN.z-1) s += hi.z*texelFetch(P, X + e.yyx, 0).x;
+    return s;
+}
+`,
+
+'mg-prolong': `
+// Add the (trilinearly interpolated) solution of the next coarser level as a correction to this one
+
+uniform sampler3D P_sampler;        // current solution of this level
+uniform sampler3D C_sampler;
+uniform sampler3D coarse_sampler;   // solution of the coarser level
+uniform ivec3 uCoarseN;
+uniform ivec3 uRatio;
+uniform vec3 uMirrorLo;             // factors which extrapolate the coarse solution past the sides of the domain:
+uniform vec3 uMirrorHi;             // 1 at walls (zero gradient), negative at open sides (so p passes through zero)
+
+void kernel(in ivec3 X, out vec4 P_out)
+{
+    P_out = vec4(0.0);
+    if (isOutside(X)) return;
+    vec3 lo, hi;
+    stencil(C_sampler, X, lo, hi);
+    if (dot(lo + hi, vec3(1.0)) < 1.0e-6) return;
+
+    vec3 c = (vec3(X) + 0.5)/vec3(uRatio) - 0.5;
+    ivec3 a = ivec3(floor(c));
+    vec3 f = c - vec3(a);
+    float sum = 0.0;
+    for (int n=0; n<8; ++n)
+    {
+        ivec3 o = ivec3(n & 1, (n >> 1) & 1, (n >> 2) & 1);
+        vec3 w = mix(1.0 - f, f, vec3(o));
+        ivec3 q = a + o;
+        vec3 m = mix(vec3(1.0), uMirrorLo, lessThan(q, ivec3(0))) * mix(vec3(1.0), uMirrorHi, greaterThanEqual(q, uCoarseN));
+        sum += w.x*w.y*w.z * m.x*m.y*m.z * texelFetch(coarse_sampler, clamp(q, ivec3(0), uCoarseN - 1), 0).x;
+    }
+    P_out = vec4(texelFetch(P_sampler, X, 0).x + sum);
+}
+`,
+
+'mg-restrict': `
+// Average the residual error of the finer level, to form the right hand side of the next coarser level.
+// (Here the mg-common.glsl uniforms describe the finer level).
+
+uniform sampler3D P_sampler;
+uniform sampler3D C_sampler;
+uniform sampler3D R_sampler;
+uniform ivec3 uRatio;
+
+float residual(in ivec3 X)
+{
+    if (any(greaterThanEqual(X, uN)) || isOutside(X)) return 0.0;
+    vec3 lo, hi;
+    stencil(C_sampler, X, lo, hi);
+    float diagonal = dot(lo + hi, vec3(1.0));
+    if (diagonal < 1.0e-6) return 0.0;
+    diagonal += uLeak;
+    return texelFetch(R_sampler, X, 0).x - (neighborSum(P_sampler, X, lo, hi) - diagonal*texelFetch(P_sampler, X, 0).x);
+}
+
+void kernel(in ivec3 X, out vec4 R_out)
+{
+    ivec3 F = X*uRatio;
+    float sum = 0.0;
+    for (int k=0; k<uRatio.z; ++k)
+    for (int j=0; j<uRatio.y; ++j)
+    for (int i=0; i<uRatio.x; ++i)
+        sum += residual(F + ivec3(i, j, k));
+    R_out = vec4(sum/float(uRatio.x*uRatio.y*uRatio.z));
+}
+`,
+
+'mg-smooth': `
+// One relaxation sweep. This is Jacobi iteration, but over a cycle of sweeps the weight uOmega takes the values which
+// make the overall error reduction a Chebyshev polynomial, optimal for damping the high frequency errors which
+// the coarser levels cannot see. (On a GPU which can't update in place this beats red-black Gauss-Seidel).
+
+uniform sampler3D P_sampler;
+uniform sampler3D C_sampler;
+uniform sampler3D R_sampler;
+uniform float uOmega;
+uniform float uGuess;  // scale applied to the current p (zero means start from scratch)
+
+void kernel(in ivec3 X, out vec4 P_out)
+{
+    P_out = vec4(0.0);
+    if (isOutside(X)) return;
+    vec3 lo, hi;
+    stencil(C_sampler, X, lo, hi);
+    float diagonal = dot(lo + hi, vec3(1.0));
+    if (diagonal < 1.0e-6) return; // (completely enclosed by solid)
+    diagonal += uLeak;
+    float r = texelFetch(R_sampler, X, 0).x;
+    if (uGuess == 0.0)
+        P_out = vec4(-uOmega*r/diagonal);
+    else
+    {
+        float p = texelFetch(P_sampler, X, 0).x;
+        float s = neighborSum(P_sampler, X, lo, hi);
+        P_out = vec4(mix(uGuess*p, (uGuess*s - r)/diagonal, uOmega));
     }
 }
 `,
 
-'inject-vertex-shader': `#version 300 es
-precision highp float;
-
-in vec3 Position;
-in vec2 TexCoord;
-
-void main() 
-{
-    gl_Position = vec4(Position, 1.0);
-}
-`,
-
-'line-fragment-shader': `#version 300 es
-precision highp float;
-
-out vec4 outputColor;
-uniform vec4 color;
-
-void main() 
-{
-	outputColor = color;
-}
-`,
-
-'line-vertex-shader': `#version 300 es
-precision highp float;
-
-uniform mat4 u_projectionMatrix;
-uniform mat4 u_modelViewMatrix;
-
-in vec3 Position;
-
-void main()
-{
-	gl_Position = u_projectionMatrix * u_modelViewMatrix * vec4(Position, 1.0);
-}
-`,
-
-'project-fragment-shader': `#version 300 es
-precision highp float;
-
-// Geometry
-uniform int Nx;
-uniform int Ny;
-uniform int Nz;
-uniform int Ncol;
-uniform vec3 L; // world-space extents of grid (also the upper right corner in world space)
-uniform float dL;
-
-// Physics
-uniform float time;
-uniform float timestep;
-uniform float expansion;
-
-/////// input buffers ///////
-uniform sampler2D Pair_sampler;    // 0, float pressure field
-uniform sampler2D Tair_sampler;    // 1, float temperature field
-uniform sampler2D divVair_sampler; // 2, float divergence field
-
-/////// output buffers ///////
-layout(location = 0) out vec4 Pair_output;
-
-/////////////////////// user-defined code ///////////////////////
-_USER_CODE_
-/////////////////////// user-defined code ///////////////////////
-
-vec3 mapFragToVs(in ivec2 frag)
-{
-    // map fragment coord in [W, H] to continuous position of corresponding voxel center in voxel space
-    int iu = frag.x;
-    int iv = frag.y;
-    int row = int(floor(float(iv)/float(Nz)));
-    int col = int(floor(float(iu)/float(Nx)));
-    int i = iu - col*Nx;
-    int j = col + row*Ncol;
-    int k = iv - row*Nz;
-    return vec3(ivec3(i, j, k)) + vec3(0.5);
-}
-
-ivec2 mapVsToFrag(in ivec3 vsP)
-{
-    // map integer voxel space coords to the corresponding fragment coords in [W, H]
-    int i = vsP.x;
-    int j = vsP.y;
-    int k = vsP.z;
-    int row = int(floor(float(j)/float(Ncol)));
-    int col = j - row*Ncol;
-    int iu = col*Nx + i;
-    int iv = row*Nz + k;
-    return ivec2(iu, iv);
-}
-
-bool isSolidCell(in ivec3 vsPi)
-{
-    vec3 vsP = vec3(float(vsPi.x)+0.5, float(vsPi.y)+0.5,float(vsPi.z)+0.5);
-    vec3 wsP = vsP*dL;
-    return collisionSDF(wsP, time, L, dL) < 0.0;
-}
-
-void main()
-{
-    init();
-
-    ivec2 frag = ivec2(gl_FragCoord.xy);
-    ivec3 vsX = ivec3(floor(mapFragToVs(frag)));
-    int ix = vsX.x;
-    int iy = vsX.y;
-    int iz = vsX.z;
-
-    // Apply Neumann boundary conditions at grid boundaries
-    ivec3 X_ip = ivec3(min(ix+1, Nx-1), iy, iz);
-    ivec3 X_in = ivec3(max(ix-1,    0), iy, iz);
-    ivec3 X_jp = ivec3(ix, min(iy+1, Ny-1), iz);
-    ivec3 X_jn = ivec3(ix, max(iy-1,    0), iz);
-    ivec3 X_kp = ivec3(ix, iy, min(iz+1, Nz-1));
-    ivec3 X_kn = ivec3(ix, iy, max(iz-1,    0));
-
-    // Get air pressure, temperature and velocity divergence at voxel
-    float P     = texelFetch(Pair_sampler, frag, 0).x;
-    float T     = texelFetch(Tair_sampler, frag, 0).x;
-    float div_v = texelFetch(divVair_sampler, frag, 0).x;
-
-    // Introduce local expansion due to heated fluid
-    div_v -= timestep * expansion * T;
-
-    // Get pressure values at local stencil
-    float P_xp = texelFetch(Pair_sampler, mapVsToFrag(X_ip), 0).r;
-    float P_xn = texelFetch(Pair_sampler, mapVsToFrag(X_in), 0).r;
-    float P_yp = texelFetch(Pair_sampler, mapVsToFrag(X_jp), 0).r;
-    float P_yn = texelFetch(Pair_sampler, mapVsToFrag(X_jn), 0).r;
-    float P_zp = texelFetch(Pair_sampler, mapVsToFrag(X_kp), 0).r;
-    float P_zn = texelFetch(Pair_sampler, mapVsToFrag(X_kn), 0).r;
-
-    // Apply pressure Neumann boundary-condition for solid cells:
-    if (isSolidCell(X_ip)) P_xp = P;
-    if (isSolidCell(X_in)) P_xn = P;
-    if (isSolidCell(X_jp)) P_yp = P;
-    if (isSolidCell(X_jn)) P_yn = P;
-    if (isSolidCell(X_kp)) P_zp = P;
-    if (isSolidCell(X_kn)) P_zn = P;
-
-    // Thus compute Jacobi-relaxation solution of Poisson equation:
-    //   Laplacian[p] = Divergence[v]
-    float avgp = (P_xp + P_xn + P_yp + P_yn + P_zp + P_zn) / 6.0;
-
-    // For the pressure projection formula, see:
-    //  - "Fast Fluid Dynamics Simulation on the GPU", Harris
-    //  - "Real-Time Simulation and Rendering of 3D Fluids", Crane et. al
-    //  - Numerical Recipes 19.5.5, extended to 3d
-    float P_relax = avgp - dL*dL*div_v/6.0;
-
-    Pair_output = vec4(P_relax);
-}
-`,
-
-'project-vertex-shader': `#version 300 es
-precision highp float;
-
-in vec3 Position;
-in vec2 TexCoord;
-
-void main() 
-{
-    gl_Position = vec4(Position, 1.0);
-}
-`,
-
-'tonemap-fragment-shader': `#version 300 es
-precision highp float;
-
-uniform sampler2D Radiance;
-in vec2 vTexCoord;
-
-uniform float exposure;
-uniform float invGamma;
-uniform float saturation;
-
-out vec4 g_outputColor;
-
-float toneMap(float L)
-{
-  return L / (1.0 + L);
-}
-
-void main()
-{
-    vec3 RGB = texture(Radiance, vTexCoord).rgb;
-
-    // apply gamma correction to convert linear RGB to sRGB
-    RGB = pow(RGB, vec3(invGamma));
-
-    // deal with out-of-gamut RGB.
-    float delta = -min(0.0, min(min(RGB.r, RGB.g), RGB.b));
-    RGB.r += delta;
-    RGB.g += delta;
-    RGB.b += delta;
-
-    // apply tonemapping
-    RGB *= pow(2.0, exposure);
-    float R = RGB.r;
-    float G = RGB.g;
-    float B = RGB.b;
-    R = toneMap(R);
-    G = toneMap(G);
-    B = toneMap(B);
-
-    // apply saturation
-    float mean = (R + G + B)/3.0;
-    float dR = R - mean;
-    float dG = G - mean;
-    float dB = B - mean;
-    R = mean + sign(dR)*pow(abs(dR), 1.0/saturation);
-    G = mean + sign(dG)*pow(abs(dG), 1.0/saturation);
-    B = mean + sign(dB)*pow(abs(dB), 1.0/saturation);
-
-    g_outputColor = vec4(vec3(R,G,B), 1.0);
-}
-`,
-
-'tonemap-vertex-shader': `#version 300 es
-precision highp float;
-
-in vec3 Position;
-in vec2 TexCoord;
-out vec2 vTexCoord;
-
-void main() 
-{
-    gl_Position = vec4(Position, 1.0);
-    vTexCoord = TexCoord;
-}
-`,
-
-'update-fragment-shader': `#version 300 es
-precision highp float;
-
-// Geometry
-uniform int Nx;
-uniform int Ny;
-uniform int Nz;
-uniform int Ncol;
-uniform vec3 L; // world-space extents of grid (also the upper right corner in world space)
-uniform float dL;
-
-// Physics
-uniform float time;
-uniform float timestep;
-
-/////// input buffers ///////
-uniform sampler2D Vair_sampler; // 0, vec3 velocity field
-uniform sampler2D Pair_sampler; // 1, float pressure field
-
-/////// output buffers ///////
-layout(location = 0) out vec4 Vair_output;
-
-/////////////////////// user-defined code ///////////////////////
-_USER_CODE_
-/////////////////////// user-defined code ///////////////////////
-
-
-vec3 mapFragToVs(in ivec2 frag)
-{
-    // map fragment coord in [W, H] to continuous position of corresponding voxel center in voxel space
-    int iu = frag.x;
-    int iv = frag.y;
-    int row = int(floor(float(iv)/float(Nz)));
-    int col = int(floor(float(iu)/float(Nx)));
-    int i = iu - col*Nx;
-    int j = col + row*Ncol;
-    int k = iv - row*Nz;
-    return vec3(ivec3(i, j, k)) + vec3(0.5);
-}
-
-ivec2 mapVsToFrag(in ivec3 vsP)
-{
-    // map integer voxel space coords to the corresponding fragment coords in [W, H]
-    int i = vsP.x;
-    int j = vsP.y;
-    int k = vsP.z;
-    int row = int(floor(float(j)/float(Ncol)));
-    int col = j - row*Ncol;
-    int iu = col*Nx + i;
-    int iv = row*Nz + k;
-    return ivec2(iu, iv);
-}
-
-bool isSolidCell(in ivec3 vsPi)
-{
-    vec3 vsP = vec3(float(vsPi.x)+0.5, float(vsPi.y)+0.5,float(vsPi.z)+0.5);
-    vec3 wsP = vsP*dL;
-    return collisionSDF(wsP, time, L, dL) < 0.0;
-}
-
-void main()
-{
-    init();
-
-    // Setup local stencil:
-    ivec2 frag = ivec2(gl_FragCoord.xy);
-    ivec3 vsXi = ivec3(floor(mapFragToVs(frag)));
-    int ix = vsXi.x;
-    int iy = vsXi.y;
-    int iz = vsXi.z;
-
-    // Apply Neumann boundary conditions at grid boundaries
-    ivec3 X_ip = ivec3(min(ix+1, Nx-1), iy, iz);
-    ivec3 X_in = ivec3(max(ix-1,    0), iy, iz);
-    ivec3 X_jp = ivec3(ix, min(iy+1, Ny-1), iz);
-    ivec3 X_jn = ivec3(ix, max(iy-1,    0), iz);
-    ivec3 X_kp = ivec3(ix, iy, min(iz+1, Nz-1));
-    ivec3 X_kn = ivec3(ix, iy, max(iz-1,    0));
-
-    // air velocity at voxel
-    vec3 v = texelFetch(Vair_sampler, frag, 0).rgb;
-
-    // Get pressure values at local stencil
-    float  P   = texelFetch(Pair_sampler, frag, 0).r;
-    float P_xp = texelFetch(Pair_sampler, mapVsToFrag(X_ip), 0).r;
-    float P_xn = texelFetch(Pair_sampler, mapVsToFrag(X_in), 0).r;
-    float P_yp = texelFetch(Pair_sampler, mapVsToFrag(X_jp), 0).r;
-    float P_yn = texelFetch(Pair_sampler, mapVsToFrag(X_jn), 0).r;
-    float P_zp = texelFetch(Pair_sampler, mapVsToFrag(X_kp), 0).r;
-    float P_zn = texelFetch(Pair_sampler, mapVsToFrag(X_kn), 0).r;
-
-    // Apply pressure Neumann boundary-condition for solid cells:
-    vec3 vMask = vec3(1.0, 1.0, 1.0);
-    if (isSolidCell(X_ip)) { P_xp = P; vMask.x = 0.0; }
-    if (isSolidCell(X_in)) { P_xn = P; vMask.x = 0.0; }
-    if (isSolidCell(X_jp)) { P_yp = P; vMask.y = 0.0; }
-    if (isSolidCell(X_jn)) { P_yn = P; vMask.y = 0.0; }
-    if (isSolidCell(X_kp)) { P_zp = P; vMask.z = 0.0; }
-    if (isSolidCell(X_kn)) { P_zn = P; vMask.z = 0.0; }
-
-    // Update air velocity accordingly (see "Real-Time Simulation and Rendering of 3D Fluids", Crane et. al)
-    vec3 gradp = 0.5*vec3(P_xp - P_xn, P_yp - P_yn, P_zp - P_zn)/dL;
-    vec3 vnew = v - gradp;
-    vnew = vMask*vnew;
-
-    Vair_output = vec4(vnew, 0.0);
-}
-`,
-
-'update-vertex-shader': `#version 300 es
-precision highp float;
-
-in vec3 Position;
-in vec2 TexCoord;
-
-void main() 
-{
-    gl_Position = vec4(Position, 1.0);
-}
-`,
-
-'volume-fragment-shader': `#version 300 es
-precision highp float;
+'render-bloom-down': `
+// Halve the resolution of an image, with a filter wide enough not to shimmer:
+//   "Next Generation Post Processing in Call of Duty: Advanced Warfare", Jimenez (2014)
 
 in vec2 vTexCoord;
+layout(location = 0) out vec4 color_out;
+uniform sampler2D image_sampler;
 
-// Camera
-uniform vec2 resolution;
-uniform vec3 camPos;
-uniform vec3 camDir;
-uniform vec3 camX;
-uniform vec3 camY;
-uniform float camFovy; // degrees
-uniform float camAspect;
-uniform vec3 volMin;
-uniform vec3 volMax;
-uniform vec3 volCenter;
-
-// Geometry
-uniform int Nx;
-uniform int Ny;
-uniform int Nz;
-uniform int Ncol;
-uniform int W;
-uniform int H;
-uniform vec3 L; // world-space extents of grid (also the upper right corner in world space)
-uniform float dL;
-uniform int Nraymarch;
-
-// Physics
-uniform float time;
-uniform float extinctionScale;
-uniform float emissionScale;
-uniform float anisotropy;
-
-// Lighting
-uniform vec3 skyColor;
-uniform vec3 sunColor;
-uniform float sunPower;
-uniform vec3 sunDir;
-uniform vec3 colliderDiffuse;
-uniform vec3 colliderSpec;
-uniform float colliderRoughness;
-
-// Progressive rendering
-uniform int spp;
-
-// Tonemapping
-uniform float exposure;
-uniform float invGamma;
-
-/////// input buffers ///////
-uniform sampler2D Radiance;           // 0 (last frame radiance)
-uniform sampler2D RngData;            // 1 (last frame rng seed)
-uniform sampler2D absorption_sampler; // 2, vec3 absorption field
-uniform sampler2D scattering_sampler; // 3, vec3 scattering field
-uniform sampler2D Tair_sampler;       // 4, float temperature field
-
-/////// output buffers ///////
-layout(location = 0) out vec4 gbuf_rad;
-layout(location = 1) out vec4 gbuf_rng;
-
-/////////////////////// user-defined code ///////////////////////
-_USER_CODE_
-/////////////////////// user-defined code ///////////////////////
-
-#define sort2(a,b) { vec3 tmp=min(a,b); b=a+b-tmp; a=tmp; }
-#define DENOM_EPSILON 1.0e-7
-
-/// GLSL floating point pseudorandom number generator, from
-/// "Implementing a Photorealistic Rendering System using GLSL", Toshiya Hachisuka
-/// http://arxiv.org/pdf/1505.06022.pdf
-float rand(inout vec4 rnd)
+void main()
 {
-    const vec4 q = vec4(   1225.0,    1585.0,    2457.0,    2098.0);
-    const vec4 r = vec4(   1112.0,     367.0,      92.0,     265.0);
-    const vec4 a = vec4(   3423.0,    2646.0,    1707.0,    1999.0);
-    const vec4 m = vec4(4194287.0, 4194277.0, 4194191.0, 4194167.0);
-    vec4 beta = floor(rnd/q);
-    vec4 p = a*(rnd - beta*q) - beta*r;
-    beta = (1.0 - sign(p))*0.5*m;
-    rnd = p + beta;
-    return fract(dot(rnd/m, vec4(1.0, -1.0, 1.0, -1.0)));
+    vec2 e = 1.0/vec2(textureSize(image_sampler, 0));
+    #define S(x, y) texture(image_sampler, vTexCoord + vec2(x, y)*e)
+    vec4 inner = S(-1, -1) + S(1, -1) + S(-1, 1) + S(1, 1);
+    vec4 cross = S(0, -2) + S(-2, 0) + S(2, 0) + S(0, 2);
+    vec4 corner = S(-2, -2) + S(2, -2) + S(-2, 2) + S(2, 2);
+    color_out = 0.125*inner + 0.0625*cross + 0.03125*corner + 0.125*S(0, 0);
+}
+`,
+
+'render-bloom-up': `
+// Blend a level of the bloom pyramid with the (already blended) next coarser one, upsampled with a tent filter
+
+in vec2 vTexCoord;
+layout(location = 0) out vec4 color_out;
+uniform sampler2D image_sampler;
+uniform sampler2D coarse_sampler;
+uniform float uSpread;
+
+void main()
+{
+    vec2 e = 1.0/vec2(textureSize(coarse_sampler, 0));
+    #define S(x, y) texture(coarse_sampler, vTexCoord + vec2(x, y)*e)
+    vec4 coarse = (4.0*S(0, 0) + 2.0*(S(-1, 0) + S(1, 0) + S(0, -1) + S(0, 1)) + S(-1, -1) + S(1, -1) + S(-1, 1) + S(1, 1))/16.0;
+    color_out = mix(texture(image_sampler, vTexCoord), coarse, uSpread);
+}
+`,
+
+'render-common': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Shared by all the rendering passes: the geometry of the volume, and the environment which lights it.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform vec3  uVolMin;       // world-space bounds of the volume
+uniform vec3  uVolMax;
+uniform vec3  uL;            // world-space extents of the volume
+uniform float uDL;           // voxel size of the velocity grid
+uniform ivec3 uN;            // resolution of the velocity grid
+uniform float uTime;
+
+uniform vec3  uSunDir;       // direction towards the sun
+uniform vec3  uSunLight;     // irradiance of the sun at the ground (on a surface facing it)
+uniform vec3  uSkyColor;     // radiance of the sky, if it is uniform, otherwise a scale factor
+uniform bool  uAtmosphere;   // is the sky that of a physical atmosphere?
+uniform sampler2D sky_sampler;
+
+uniform bool  uGround;       // is there a ground plane, at the floor of the volume?
+uniform vec3  uGroundColor;
+
+const float PI_ = 3.141592653589793;
+const float FAINT = 1.0e-5;  // (see render-emission.glsl)
+
+// The light of the fireball is tabulated by direction, on an octahedron which is unfolded so that the lower half is in the middle
+const float FIREBALL_RADIUS = 1.7;  // of the part which is taken into account, relative to the root mean square
+
+vec2 directionToMap(in vec3 dir)
+{
+    dir /= abs(dir.x) + abs(dir.y) + abs(dir.z);
+    vec2 f = (dir.y > 0.0) ? (1.0 - abs(dir.zx))*vec2(dir.x < 0.0 ? -1.0 : 1.0, dir.z < 0.0 ? -1.0 : 1.0) : dir.xz;
+    return 0.5 + 0.5*f;
 }
 
-bool boundsIntersect( in vec3 rayPos, in vec3 rayDir, in vec3 bbMin, in vec3 bbMax,
-                      inout float t0, inout float t1 )
+vec3 mapToDirection(in vec2 uv)
 {
-    vec3 dX = vec3(1.0f/rayDir.x, 1.0f/rayDir.y, 1.0f/rayDir.z);
-    vec3 lo = (bbMin - rayPos) * dX;
-    vec3 hi = (bbMax - rayPos) * dX;
-    sort2(lo, hi);
-    bool hit = !( lo.x>hi.y || lo.y>hi.x || lo.x>hi.z || lo.z>hi.x || lo.y>hi.z || lo.z>hi.y );
-    t0 = max(max(lo.x, lo.y), lo.z);
-    t1 = min(min(hi.x, hi.y), hi.z);
-    return hit;
+    vec2 f = 2.0*uv - 1.0;
+    float y = abs(f.x) + abs(f.y) - 1.0;
+    if (y > 0.0) f = (1.0 - abs(f.yx))*vec2(f.x < 0.0 ? -1.0 : 1.0, f.y < 0.0 ? -1.0 : 1.0);
+    return normalize(vec3(f.x, y, f.y));
 }
 
-float shadowHit(in vec3 rayPos, in vec3 rayDir, in vec3 bbMin, in vec3 bbMax)
+// The sky is tabulated by azimuth relative to the sun, and elevation (with more resolution near the horizon)
+vec3 skyRadiance(in vec3 dir)
 {
-    // (get first hit assuming rayPos is interior to the AABB)
-    vec3 dX = vec3(1.0f/rayDir.x, 1.0f/rayDir.y, 1.0f/rayDir.z);
-    vec3 lo = (bbMin - rayPos) * dX;
-    vec3 hi = (bbMax - rayPos) * dX;
-    sort2(lo, hi);
-    return min(min(hi.x, hi.y), hi.z);
+    if (!uAtmosphere) return uSkyColor;
+    vec2 a = dir.xz;
+    vec2 b = uSunDir.xz;
+    float c = clamp(dot(a, b)/max(1.0e-6, length(a)*length(b)), -1.0, 1.0);
+    vec2 uv = vec2(acos(c)/PI_, sqrt(asin(clamp(dir.y, 0.0, 1.0))/(0.5*PI_)));
+    return uSkyColor*textureLod(sky_sampler, uv, 0.0).rgb;
 }
 
-void constructPrimaryRay(in vec2 frag,
-                         inout vec3 rayPos, inout vec3 rayDir)
+// Distances along a ray at which it enters and leaves a box
+bool intersectBox(in vec3 pos, in vec3 dir, in vec3 lo, in vec3 hi, out float t0, out float t1)
 {
-    // Compute world ray direction for given (possibly jittered) fragment
-    vec2 ndc = -1.0 + 2.0*(frag/resolution.xy);
-    float fh = tan(0.5*radians(camFovy)); // frustum height
-    float fw = camAspect*fh;
-    vec3 s = -fw*ndc.x*camX + fh*ndc.y*camY;
-    rayDir = normalize(camDir + s);
-    rayPos = camPos;
+    vec3 inv = 1.0/(dir + vec3(equal(dir, vec3(0.0)))*1.0e-12);
+    vec3 a = (lo - pos)*inv;
+    vec3 b = (hi - pos)*inv;
+    vec3 tmin = min(a, b);
+    vec3 tmax = max(a, b);
+    t0 = max(max(tmin.x, tmin.y), tmin.z);
+    t1 = min(min(tmax.x, tmax.y), tmax.z);
+    return t1 > max(t0, 0.0);
+}
+`,
+
+'render-emission': `
+// Tabulate the light given out by the gas on the light grid.
+//
+// A fireball is mostly hidden by a crust of cooler smoke, which is too thin for this grid to resolve. Averaging the two together, or with the
+// hot gas further inside, would make it light up its surroundings far too strongly. So
+//   - close to the surface of any dense cloud, look at it from outside at full resolution to find out how bright it really is,
+//   - and leave out whatever is hidden deep inside. The last channel contains the optical depth per voxel of the rest, as needed
+//     to recover the average brightness of what is visible from the mips of this texture (see coneRadiance).
+
+uniform ivec3 uLightN;
+uniform sampler3D extinction_sampler;
+
+// Extinction in the given direction, a little way from the voxel
+float extinctionTowards(in vec3 uvw, in vec3 dir)
+{
+    return dot(textureLod(extinction_sampler, uvw + 1.5*dir/vec3(uLightN), 1.0).rgb, vec3(1.0/3.0));
 }
 
-vec2 slicetoUV(int j, vec3 vsP)
+void kernel(in ivec3 X, out vec4 emission_out)
 {
-    // Given y-slice index j, and continuous voxel space xz-location,
-    // return corresponding continuous frag UV for interpolation within this slice
-    int row = int(floor(float(j)/float(Ncol)));
-    int col = j - row*Ncol;
-    vec2 uv_ll = vec2(float(col*Nx)/float(W), float(row*Nz)/float(H));
-    float du = vsP.x/float(W);
-    float dv = vsP.z/float(H);
-    return uv_ll + vec2(du, dv);
-}
+    vec3 uvw = (vec3(X) + 0.5)/vec3(uLightN);
+    vec3 extinction, scattering, emission;
+    evaluateCoarse(uvw, extinction, scattering, emission);
 
-vec4 interp(in sampler2D S, in vec3 wsP)
-{
-    vec3 vsP = wsP / dL;
-    float pY = vsP.y - 0.5;
-    int jlo = clamp(int(floor(pY)), 0, Ny-1); // lower j-slice
-    int jhi = clamp(         jlo+1, 0, Ny-1); // upper j-slice
-    float flo = float(jhi) - pY;              // lower j fraction
-    float fhi = 1.0 - flo;                    // upper j fraction
-    vec2 uv_lo = slicetoUV(jlo, vsP);
-    vec2 uv_hi = slicetoUV(jhi, vsP);
-    vec4 Slo = texture(S, uv_lo);
-    vec4 Shi = texture(S, uv_hi);
-    return flo*Slo + fhi*Shi;
-}
+    float h = uL.x/float(uLightN.x);
+    vec3 above = vec3(extinctionTowards(uvw, vec3(1.0, 0.0, 0.0)), extinctionTowards(uvw, vec3(0.0, 1.0, 0.0)), extinctionTowards(uvw, vec3(0.0, 0.0, 1.0)));
+    vec3 below = vec3(extinctionTowards(uvw, vec3(-1.0, 0.0, 0.0)), extinctionTowards(uvw, vec3(0.0, -1.0, 0.0)), extinctionTowards(uvw, vec3(0.0, 0.0, -1.0)));
+    vec3 least = min(above, below);
+    float visible = exp(-2.5*h*min(least.x, min(least.y, least.z)));
 
-vec3 clampToBounds(in vec3 wsP)
-{
-    vec3 voxel = vec3(dL);
-    return clamp(wsP, voxel, L-voxel);
-}
-
-ivec2 mapVsToFrag(in ivec3 vsP)
-{
-    // map integer voxel space coords to the corresponding fragment coords
-    int i = vsP.x;
-    int j = vsP.y;
-    int k = vsP.z;
-    int ui = Nx*j + i;
-    int vi = k;
-    return ivec2(ui, vi);
-}
-
-vec3 sun_transmittance(in vec3 pW, float stepSize, vec4 rnd)
-{
-    vec3 Tr = vec3(1.0); // transmittance
-    float t = shadowHit(pW, sunDir, volMin, volMax);
-    float xi = rand(rnd);
-    int numSteps = int(ceil(t/stepSize+xi));
-    for (int n=0; n<256; ++n)
+    vec3 steepness = 2.0*h*(above - below);
+    float surface = smoothstep(0.3, 1.0, length(steepness));
+    if (surface > 0.0 && dot(emission, vec3(1.0)) > 0.0)
     {
-        if (n>=numSteps) break;
-        float dt;
-        float tmid;
-        if (numSteps==1)
+        const int STEPS = 24;
+        const float range = 3.0; // in voxels, on each side
+        vec3 dir = normalize(steepness);
+        float dt = 2.0*range*h/float(STEPS);
+        vec3 L = vec3(0.0);
+        vec3 Tr = vec3(1.0);
+        for (int n=0; n<STEPS; ++n)
         {
-            dt = t;
-            tmid = dt*xi;
+            vec3 p = uvw*uL + (float(n) + 0.5 - 0.5*float(STEPS))*dt*dir;
+            vec3 k, s, e;
+            evaluateMedium(p/uL, k, s, e);
+            vec3 dTr = exp(-k*dt);
+            L += Tr*e*mix((1.0 - dTr)/max(k, vec3(1.0e-12)), vec3(dt), lessThan(k*dt, vec3(1.0e-4)));
+            Tr *= dTr;
+            if (max(Tr.x, max(Tr.y, Tr.z)) < 0.01) break;
         }
-        else
-        {
-            float tmin = (float(n) - xi)*stepSize;
-            float tmax = min(tmin + stepSize, t);
-            tmin = max(0.0, tmin);
-            dt = tmax - tmin;
-            tmid = 0.5*(tmin+tmax);
-        }
-        vec3 pMarch = pW + tmid*sunDir;
-        vec3 wsP = pMarch - volMin; // transform pMarch into simulation domain:
-        vec3 absorption = interp(absorption_sampler, clampToBounds(wsP)).rgb;
-        vec3 scattering = interp(scattering_sampler, clampToBounds(wsP)).rgb;
-        vec3 sigma_t = (absorption + scattering) * extinctionScale;
-        Tr *= exp(-sigma_t*dt); // transmittance over step
+        emission = mix(emission, extinction*L/max(1.0 - Tr, vec3(1.0e-3)), surface);
     }
-    return Tr;
-}
 
-float _sdBox(vec3 pW, vec3 bmin, vec3 bmax)
-{
-    vec3 d = abs(pW-0.5*(bmin+bmax)) - 0.5*(bmax-bmin);
-    return min(max(d.x,max(d.y,d.z)),0.0) + length(max(d,0.0));
+    float depth = h*dot(extinction, vec3(1.0/3.0)) + FAINT;
+    emission_out = visible*vec4(min(emission, vec3(6.0e4)), depth);
 }
+`,
 
-float _collisionSDF(vec3 wsP)
-{
-    float s = _sdBox(wsP, volMin, volMax);
-    return max(s, collisionSDF(wsP, time, L, dL));
-}
+'render-exposure': `
+// Automatic exposure: adapts over time to a mixture of the average brightness of the image, and that of its brightest parts
 
-bool traceSDF(in vec3 start, in vec3 dir, float tend, float lengthScale, inout float t)
+layout(location = 0) out vec4 exposure_out;
+uniform sampler2D image_sampler;     // a very low resolution version of the image
+uniform sampler2D exposure_sampler;  // previous state
+uniform float uAdaptation;           // fraction to move towards the target this frame
+uniform float uHighlights;           // weight given to the brightest parts
+
+void main()
 {
-    float minMarch = 1.0e-3 * lengthScale;
-    const float HUGE_VAL = 1.0e20;
-    vec3 pW = start;
-    vec3 wsP = pW - volMin;
-    float sdf = _collisionSDF(wsP);
-    float InitialSign = sign(sdf);
-    t = InitialSign * sdf;
-    if (t>=tend) return false;
-    for (int n=0; n<256; n++)
+    ivec2 size = textureSize(image_sampler, 0);
+    float sumLog = 0.0;
+    float sumSquare = 0.0;
+    for (int j=0; j<size.y; ++j)
+    for (int i=0; i<size.x; ++i)
     {
-        vec3 pW = start + t*dir;
-        wsP = pW - volMin;
-        sdf = abs(_collisionSDF(wsP));
-        if (sdf<minMarch)
+        float Y = max(1.0e-6, dot(texelFetch(image_sampler, ivec2(i, j), 0).rgb, vec3(0.2126, 0.7152, 0.0722)));
+        sumLog += log(Y);
+        sumSquare += Y*Y;
+    }
+    float n = float(size.x*size.y);
+    float target = mix(sumLog/n, 0.5*log(sumSquare/n), uHighlights);
+    float previous = texelFetch(exposure_sampler, ivec2(0), 0).x;
+    exposure_out = vec4(mix(previous, target, uAdaptation), 0.0, 0.0, 1.0);
+}
+`,
+
+'render-fireball': `
+// Find the center of the light given out by the gas, and its size (the root mean square distance from there), from a low resolution mip of its emission
+
+uniform sampler3D emission_sampler;
+uniform int  uLevel;
+uniform vec3 uVolMin;
+uniform vec3 uL;
+uniform vec3 uDefault;       // where to assume that it is if there is none
+
+layout(location = 0) out vec4 center_out;
+
+void main()
+{
+    ivec3 N = textureSize(emission_sampler, uLevel);
+    vec4 sum = vec4(0.0, 0.0, 0.0, 1.0e-9); // (relative to the default)
+    float spread = 0.0;
+    for (int k=0; k<N.z; ++k)
+    for (int j=0; j<N.y; ++j)
+    for (int i=0; i<N.x; ++i)
+    {
+        vec3 emission = texelFetch(emission_sampler, ivec3(i, j, k), uLevel).rgb;
+        float w = dot(emission, vec3(0.2126, 0.7152, 0.0722));
+        vec3 x = uVolMin + (vec3(i, j, k) + 0.5)/vec3(N)*uL - uDefault;
+        sum += w*vec4(x, 1.0);
+        spread += w*dot(x, x);
+    }
+    vec3 center = sum.xyz/sum.w;
+    center_out = vec4(center + uDefault, sqrt(max(0.0, spread/sum.w - dot(center, center))));
+}
+`,
+
+'render-fluence': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Update the indirect fluence, i.e. the light arriving from all directions, at each voxel of a coarse grid.
+//
+// The gas scatters the fluence found in the previous frame, so that each frame adds a further bounce of light, and over several
+// frames this converges to the full multiple scattering solution (known in astrophysics as lambda iteration).
+// The cones are rotated randomly each frame, and the results blended over time.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform ivec3 uFluenceN;
+uniform mat3  uRotation;
+uniform float uBlend;
+uniform int   uCones;        // number of directions to look in
+
+// Change of the extinction between the neighbors on either side in the given direction
+float change(in vec3 uvw, in vec3 offset)
+{
+    vec3 o = offset/vec3(uFluenceN);
+    return dot(textureLod(extinction_sampler, uvw + o, 1.0).rgb - textureLod(extinction_sampler, uvw - o, 1.0).rgb, vec3(1.0/3.0));
+}
+
+void kernel(in ivec3 X, out vec4 fluence_out)
+{
+    vec3 uvw = (vec3(X) + 0.5)/vec3(uFluenceN);
+    vec3 pos = uVolMin + uvw*uL;
+
+    // This grid is too coarse to resolve how the light falls off below the surface of a dense cloud. Only the surface itself can be seen,
+    // so find the light there instead
+    float h = uL.x/float(uFluenceN.x);
+    vec3 steepness = h*vec3(change(uvw, vec3(1.0, 0.0, 0.0)), change(uvw, vec3(0.0, 1.0, 0.0)), change(uvw, vec3(0.0, 0.0, 1.0)));
+    pos -= h*steepness*smoothstep(0.5, 2.0, length(steepness))/max(1.0e-6, length(steepness));
+
+    // From far away, the light of a fireball comes from a small part of the view, which could often fall between a few wide cones. That would look like
+    // beams sweeping around at random. So that part is found separately
+    vec3 axis;
+    float covers, apart;
+    vec3 fluence = fireballLight(pos, axis, covers, apart);
+
+    float cosine = 1.0 - 2.0/float(uCones); // of the half-angle of a cone which covers its share of the sphere
+    float aperture = 0.75*sqrt(1.0 - cosine*cosine)/cosine;
+    float overlaps = covers*cosine - sqrt((1.0 - covers*covers)*(1.0 - cosine*cosine));
+    for (int n=0; n<uCones; ++n)
+    {
+        // spread evenly over a sphere, along a spiral, in random orientation
+        float y = 1.0 - (2.0*float(n) + 1.0)/float(uCones);
+        float phi = 2.399963*float(n);
+        vec3 dir = uRotation*vec3(sqrt(1.0 - y*y)*cos(phi), y, sqrt(1.0 - y*y)*sin(phi));
+        fluence += 4.0*PI_/float(uCones)*coneRadiance(pos, dir, aperture, 0.5, (dot(dir, axis) > overlaps) ? 1.0 - apart : 1.0);
+    }
+    vec3 previous = textureLod(fluence_sampler, uvw, 0.0).rgb;
+
+    // Blend over time to hide the noise, but follow quickly if the light is fading away
+    float fading = smoothstep(0.8, 0.5, dot(fluence, vec3(1.0))/max(dot(previous, vec3(1.0)), 1.0e-9));
+    fluence_out = vec4(min(mix(previous, fluence, max(uBlend, 0.9*fading)), vec3(6.0e4)), 0.0);
+}
+`,
+
+'render-ground': `
+// Update the map of the indirect irradiance of the ground: light from the sky, hot gas, and sunlight scattered by the gas.
+
+uniform vec4 uRandom;
+uniform float uBlend;
+
+in vec2 vTexCoord;
+layout(location = 0) out vec4 irradiance_out;
+
+void main()
+{
+    vec2 xz = mapToGround(vTexCoord);
+    vec3 pos = vec3(xz.x, uVolMin.y + 1.0e-3*uL.y, xz.y);
+    vec3 axis;
+    float covers, apart;
+    vec3 irradiance = fireballLight(pos, axis, covers, apart)*max(0.0, axis.y);
+
+    // Unless this is right below the cloud, divide up the sky: a screen standing in the middle of the volume and facing this point
+    // covers most of the cloud, which is often far brighter than anything else
+    vec2 away = pos.xz - 0.5*(uVolMin.xz + uVolMax.xz);
+    float distance = length(away);
+    vec2 facing = away/max(1.0e-6, distance);
+    vec2 side = vec2(-facing.y, facing.x);
+    bool screen = (distance > 0.3*uL.x);
+    if (screen)
+    {
+        const int WIDE = 6, HIGH = 4;
+        for (int j=0; j<HIGH; ++j)
+        for (int i=0; i<WIDE; ++i)
+        {
+            // (more closely spaced towards the middle)
+            float u = 2.0*(float(i) + uRandom.x)/float(WIDE) - 1.0;
+            vec2 q = vec2(0.5*u*sqrt(abs(u))*uL.x, (float(j) + uRandom.y)/float(HIGH)*uL.y);
+            float area = (0.75*sqrt(abs(u))*uL.x*2.0/float(WIDE))*(uL.y/float(HIGH));
+            vec2 to = q.x*side - away;
+            vec3 dir = vec3(to.x, q.y, to.y);
+            float d2 = dot(dir, dir);
+            dir /= sqrt(d2);
+            float solidAngle = area*abs(dot(dir.xz, facing))/d2;
+            irradiance += solidAngle*dir.y*coneRadiance(pos, dir, 0.5*sqrt(area/d2), 0.5, 1.0 - apart);
+        }
+    }
+
+    // The rest: cosine weighted directions, in a spiral
+    const int COUNT = 16;
+    for (int n=0; n<COUNT; ++n)
+    {
+        float u = (float(n) + uRandom.z)/float(COUNT);
+        float phi = 2.399963*float(n) + 2.0*PI_*uRandom.w;
+        vec3 dir = vec3(sqrt(u)*cos(phi), sqrt(max(1.0e-4, 1.0 - u)), sqrt(u)*sin(phi));
+        if (screen)
+        {
+            float t = -distance/min(-1.0e-6, dot(dir.xz, facing));
+            bool covered = dot(dir.xz, facing) < 0.0 && t*dir.y < uL.y && t*abs(dot(dir.xz, side)) < 0.5*uL.x;
+            if (covered) continue;
+        }
+        irradiance += PI_/float(COUNT)*coneRadiance(pos, dir, 0.4, 0.5, 1.0 - apart);
+    }
+
+    vec3 previous = texture(ground_sampler, vTexCoord).rgb;
+    irradiance_out = vec4(clamp(mix(previous, irradiance, uBlend), vec3(0.0), vec3(6.0e4)), 1.0);
+}
+`,
+
+'render-indirect': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Indirect light arriving at a point inside or outside the volume: light emitted by hot gas, scattered by the gas any number of
+// times, or from the sky or ground. This is estimated by marching cones through the mip-mapped optical properties.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform ivec3 uLightN;
+uniform sampler3D extinction_sampler;
+uniform sampler3D scatter_sampler;
+uniform sampler3D emission_sampler;
+uniform sampler3D shadow_sampler;    // optical depth towards the sun
+uniform sampler3D fluence_sampler;   // indirect light found in the previous iteration
+uniform sampler2D ground_sampler;    // irradiance of the ground found in the previous iteration
+uniform sampler2D fireball_sampler;  // center of the light given out by the gas, and its size (see render-fireball.glsl)
+uniform sampler2D intensity_sampler; // how bright that looks from each direction (see render-intensity.glsl)
+uniform float uGroundRange;
+uniform float uMultipleScattering;
+
+// The irradiance of the ground is tabulated on a square centered on the volume. Distances are compressed so
+// that it covers the whole plane, with most of the resolution close to the volume.
+vec2 groundToMap(in vec2 xz)
+{
+    vec2 r = (xz - 0.5*(uVolMin.xz + uVolMax.xz))/uGroundRange;
+    return 0.5 + 0.5*r/(1.0 + max(abs(r.x), abs(r.y)));
+}
+
+vec2 mapToGround(in vec2 uv)
+{
+    vec2 m = 2.0*uv - 1.0;
+    return 0.5*(uVolMin.xz + uVolMax.xz) + uGroundRange*m/max(1.0e-3, 1.0 - max(abs(m.x), abs(m.y)));
+}
+
+// Fraction of sunlight reaching any point, inside or outside the volume
+vec3 sunTransmittance(in vec3 pos)
+{
+    float t0, t1;
+    if (!intersectBox(pos, uSunDir, uVolMin, uVolMax, t0, t1)) return vec3(1.0);
+    vec3 uvw = (pos + max(t0, 0.0)*uSunDir - uVolMin)/uL;
+    return exp(-textureLod(shadow_sampler, uvw, 0.0).rgb);
+}
+
+// Light leaving the ground (which is a diffuse reflector)
+vec3 groundRadiance(in vec3 pos, in vec3 albedo)
+{
+    vec3 E = uSunLight*max(0.0, uSunDir.y)*sunTransmittance(pos) + textureLod(ground_sampler, groundToMap(pos.xz), 0.0).rgb;
+    return albedo*E/PI_;
+}
+
+// Light which comes straight from the fireball to a point well outside it, as the irradiance of a surface facing it. Also returns the direction it comes
+// from, the cosine of half the angle which it covers, and a factor which falls to zero closer to the fireball (where the light comes from all around)
+vec3 fireballLight(in vec3 pos, out vec3 axis, out float covers, out float apart)
+{
+    vec4 fireball = texelFetch(fireball_sampler, ivec2(0), 0);
+    axis = fireball.xyz - pos;
+    float distance = length(axis);
+    axis /= max(1.0e-6, distance);
+    float radius = FIREBALL_RADIUS*fireball.w;
+    covers = distance/max(1.0e-6, sqrt(distance*distance + radius*radius));
+    apart = (fireball.w > 0.0) ? smoothstep(1.0, 1.5, distance/fireball.w) : 0.0;
+    if (apart <= 0.0) return vec3(0.0);
+
+    // Some of it is blocked by whatever is in the way
+    vec3 depth = vec3(0.0);
+    float t0, t1;
+    if (intersectBox(pos, axis, uVolMin, uVolMax, t0, t1))
+    {
+        const int STEPS = 10;
+        float h = uL.x/float(uLightN.x);
+        t0 = max(t0, 0.0) + 0.5*h;
+        t1 = min(t1, distance - radius);
+        float dt = max(0.0, t1 - t0)/float(STEPS);
+        for (int n=0; n<STEPS; ++n)
+        {
+            float t = t0 + (float(n) + 0.5)*dt;
+            depth += dt*textureLod(extinction_sampler, (pos + t*axis - uVolMin)/uL, log2(max(1.0, max(dt, 0.7*radius*t/distance)/h))).rgb;
+        }
+    }
+    return apart*2.0*PI_*(1.0 - covers)*textureLod(intensity_sampler, directionToMap(-axis), 0.0).rgb*exp(-depth);
+}
+
+// Average radiance arriving at a point from within a cone of directions, with the given tangent of its half-angle. The light from the gas (but not
+// from whatever is behind it) is multiplied by the last argument
+vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start, in float brightness)
+{
+    float h = uL.x/float(uLightN.x);
+    vec3 L = vec3(0.0);
+    vec3 Tr = vec3(1.0);
+    float t0, t1;
+    if (intersectBox(pos, dir, uVolMin, uVolMax, t0, t1))
+    {
+        float t = max(t0, 0.0) + start*h;
+        for (int n=0; n<24; ++n)
+        {
+            float width = max(h, 2.0*aperture*t);
+            float dt = min(0.75*width, t1 - t);
+            if (dt <= 0.0 || max(Tr.x, max(Tr.y, Tr.z)) < 0.01) break;
+            vec3 uvw = (pos + (t + 0.5*dt)*dir - uVolMin)/uL;
+            float lod = log2(width/h);
+            vec3 extinction = textureLod(extinction_sampler, uvw, lod).rgb;
+            vec4 glow       = textureLod(emission_sampler,   uvw, lod);
+            vec4 scattered  = textureLod(scatter_sampler,    uvw, lod);
+            float mean      = dot(extinction, vec3(1.0/3.0));
+            vec3 emission   = glow.rgb*(h*mean + FAINT)/max(glow.a, 1.0e-7);
+            vec3 scattering = scattered.rgb*mean/max(scattered.a, 1.0e-7);
+            vec3 sunlight   = uSunLight*exp(-textureLod(shadow_sampler, uvw, 0.0).rgb);
+            vec3 fluence    = textureLod(fluence_sampler, uvw, 0.0).rgb;
+            vec3 source = brightness*(emission + scattering*(sunlight + uMultipleScattering*fluence)/(4.0*PI_));
+            vec3 dTr = exp(-extinction*dt);
+            L += Tr*source*mix((1.0 - dTr)/max(extinction, vec3(1.0e-12)), vec3(dt), lessThan(extinction*dt, vec3(1.0e-4)));
+            Tr *= dTr;
+            t += dt;
+        }
+    }
+    if (dir.y < 0.0 && uGround)
+    {
+        vec3 hit = pos + dir*(uVolMin.y - pos.y)/min(dir.y, -1.0e-4);
+        L += Tr*groundRadiance(hit, uGroundColor);
+    }
+    else if (!uGround || dir.y >= 0.0)
+        L += Tr*skyRadiance(dir.y < 0.0 ? vec3(dir.x, 0.0, dir.z) : dir);
+    return L;
+}
+
+vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start) { return coneRadiance(pos, dir, aperture, start, 1.0); }
+`,
+
+'render-intensity': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// How bright the fireball looks from each direction, far away. It is often hidden by smoke, except for some cracks which are too narrow for
+// the light grid to resolve, so look at it from outside at full resolution. The result is the average radiance of a disc around
+// its center, and is averaged over time.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler2D previous_sampler;
+uniform sampler3D shadow_sampler;    // (see render-indirect.glsl for these)
+uniform sampler3D fluence_sampler;
+uniform float uMultipleScattering;
+uniform sampler2D fireball_sampler;  // (see render-fireball.glsl)
+uniform vec4  uRandom;
+uniform float uBlend;
+
+in vec2 vTexCoord;
+layout(location = 0) out vec4 intensity_out;
+
+void main()
+{
+    init();
+    const int RAYS = 32, STEPS = 96;
+    vec4 fireball = texelFetch(fireball_sampler, ivec2(0), 0);
+    float radius = FIREBALL_RADIUS*fireball.w;
+    vec3 dir = mapToDirection(vTexCoord);
+    vec3 u = normalize((abs(dir.y) > 0.9) ? vec3(0.0, -dir.z, dir.y) : vec3(dir.z, 0.0, -dir.x));
+    vec3 v = cross(dir, u);
+    float dt = 2.0*radius/float(STEPS);
+    vec3 L = vec3(0.0);
+    for (int n=0; n<((radius > 0.0) ? RAYS : 0); ++n)
+    {
+        // spread evenly over the disc
+        float r = radius*sqrt((float(n) + uRandom.x)/float(RAYS));
+        float phi = 2.399963*float(n) + 2.0*PI_*uRandom.y;
+        vec3 pos = fireball.xyz + radius*dir + r*(cos(phi)*u + sin(phi)*v);
+        float start = fract(uRandom.z + 0.618034*float(n));
+        vec3 Tr = vec3(1.0);
+        for (int i=0; i<STEPS; ++i)
+        {
+            vec3 uvw = (pos - (float(i) + start)*dt*dir - uVolMin)/uL;
+            if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) continue;
+            vec3 extinction, scattering, emission;
+            evaluateMedium(uvw, extinction, scattering, emission);
+            vec3 dTr = exp(-extinction*dt);
+            vec3 light = uSunLight*exp(-textureLod(shadow_sampler, uvw, 0.0).rgb) + uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb;
+            L += Tr*(emission + scattering*light/(4.0*PI_))*mix((1.0 - dTr)/max(extinction, vec3(1.0e-12)), vec3(dt), lessThan(extinction*dt, vec3(1.0e-4)));
+            Tr *= dTr;
+            if (max(Tr.x, max(Tr.y, Tr.z)) < 0.01) break;
+        }
+    }
+    L /= float(RAYS);
+    vec3 previous = texelFetch(previous_sampler, ivec2(gl_FragCoord.xy), 0).rgb;
+    intensity_out = vec4(clamp(mix(previous, L, uBlend), vec3(0.0), vec3(6.0e4)), 1.0);
+}
+`,
+
+'render-lines-vertex': `
+// The edges of a box
+precision highp float;
+uniform mat4 uProjection;
+uniform mat4 uView;
+uniform vec3 uVolMin;
+uniform vec3 uVolMax;
+
+void main()
+{
+    // 12 edges: 4 parallel to each axis
+    int edge = gl_VertexID/2;
+    int axis = edge/4;
+    vec3 c = vec3(0.0);
+    c[axis] = float(gl_VertexID & 1);
+    c[(axis + 1)%3] = float(edge & 1);
+    c[(axis + 2)%3] = float((edge >> 1) & 1);
+    gl_Position = uProjection*uView*vec4(mix(uVolMin, uVolMax, c), 1.0);
+}
+`,
+
+'render-lines': `
+layout(location = 0) out vec4 color_out;
+uniform vec4 uColor;
+
+void main()
+{
+    color_out = uColor;
+}
+`,
+
+'render-medium': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Optical properties of the gas, as specified by the user's "render" program.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D T_sampler;
+#ifdef HAS_BRICKS
+uniform sampler3D pool_sampler;
+uniform usampler3D table_sampler;
+#endif
+#ifdef HAS_MEDIUM
+uniform sampler3D absorption_sampler;
+uniform sampler3D scattering_sampler;
+#endif
+uniform float uExtinctionScale;
+uniform float uEmissionScale;
+
+// Evaluate the extinction, scattering and emission coefficients (per unit length), given the stored fields at a point with the given texture coordinates
+void evaluateFields(in vec3 uvw, in vec4 stored, out vec3 extinction, out vec3 scattering, out vec3 emission)
+{
+    vec4 T = unpackFields(stored, uvw.y*uL.y);
+    vec3 medium = vec3(0.0);
+    vec3 mediumAlbedo = vec3(0.0);
+#ifdef HAS_MEDIUM
+    vec3 s = textureLod(scattering_sampler, uvw, 0.0).rgb;
+    medium = textureLod(absorption_sampler, uvw, 0.0).rgb + s;
+    mediumAlbedo = s/max(medium, vec3(1.0e-7));
+#endif
+#ifdef HAS_MEDIUM_FROM_FIELDS
+    mediumFromFields(uvw*uL, uTime, uL, uDL, T, medium, mediumAlbedo);
+#endif
+    mediumRemap(medium, mediumAlbedo);
+    extinction = uExtinctionScale*max(medium, vec3(0.0));
+    scattering = extinction*clamp(mediumAlbedo, 0.0, 1.0);
+    emission = uEmissionScale*max(temperatureToEmission(T), vec3(0.0));
+}
+
+// The same at the resolution of the flow
+void evaluateCoarse(in vec3 uvw, out vec3 extinction, out vec3 scattering, out vec3 emission)
+{
+    evaluateFields(uvw, textureLod(T_sampler, uvw, 0.0), extinction, scattering, emission);
+}
+
+// The stored fields at the highest resolution available
+vec4 fineFields(in vec3 uvw)
+{
+#ifdef HAS_BRICKS
+    return sampleBricks(pool_sampler, table_sampler, T_sampler, uvw*vec3(uN));
+#else
+    return textureLod(T_sampler, uvw, 0.0);
+#endif
+}
+
+float crevice = 0.0;  // how deep the last point to be evaluated is within a crease of the surface, from zero to about one
+
+// The same as evaluateCoarse, but at the highest resolution available
+void evaluateMedium(in vec3 uvw, out vec3 extinction, out vec3 scattering, out vec3 emission)
+{
+#ifdef HAS_BILLOWS
+    float near;
+    vec3 shift = billows(uvw, crevice, near);
+    vec4 stored = fineFields(uvw + shift);
+    if (near > 0.0)
+    {
+        // What is cut is the smoke, and not its temperature. So creases which get through the cool crust of a fireball let the fire show.
+        // They are also sheltered, while whatever sticks out cools faster
+        stored.x = fineFields(uvw).x;
+    #ifdef SI_UNITS
+        float cooler = mix(1.0 - uBillowContrast*near, 1.0, smoothstep(0.15, 0.6, crevice));
+        stored.x = max(min(stored.x, 0.0), 1.0 - (1.0 - stored.x)/cooler);
+    #endif
+    }
+    evaluateFields(uvw, stored, extinction, scattering, emission);
+#else
+    evaluateFields(uvw, fineFields(uvw), extinction, scattering, emission);
+#endif
+}
+`,
+
+'render-opacity': `
+// Calculate the next coarser version of the extinction. What matters is the fraction of light which gets through each voxel,
+// so this is what is averaged, rather than the optical depth. (Otherwise a small dense cloud would seem to fill the whole voxel).
+
+uniform sampler3D source_sampler;
+uniform ivec3 uSize;  // of the level being written
+uniform int   uLevel;
+uniform float uVoxel; // size of a voxel at level zero
+
+void kernel(in ivec3 X, out vec4 extinction_out)
+{
+    vec4 k[8];
+    vec4 mean = vec4(0.0);
+    for (int n=0; n<8; ++n)
+    {
+        k[n] = textureLod(source_sampler, (vec3(X) + 0.25 + 0.5*vec3(n & 1, (n >> 1) & 1, (n >> 2) & 1))/vec3(uSize), 0.0);
+        mean += 0.125*k[n];
+    }
+
+    // The average over the three directions
+    float h = uVoxel*exp2(float(uLevel - 1));
+    vec3 Tr = exp(-h*(k[0] + k[1]).rgb) + exp(-h*(k[2] + k[3]).rgb) + exp(-h*(k[4] + k[5]).rgb) + exp(-h*(k[6] + k[7]).rgb)
+            + exp(-h*(k[0] + k[2]).rgb) + exp(-h*(k[1] + k[3]).rgb) + exp(-h*(k[4] + k[6]).rgb) + exp(-h*(k[5] + k[7]).rgb)
+            + exp(-h*(k[0] + k[4]).rgb) + exp(-h*(k[1] + k[5]).rgb) + exp(-h*(k[2] + k[6]).rgb) + exp(-h*(k[3] + k[7]).rgb);
+    vec3 extinction = -log(max(Tr/12.0, vec3(1.0e-30)))/(2.0*h);
+    extinction_out = vec4(mix(extinction, mean.rgb, lessThan(h*mean.rgb, vec3(1.0e-3))), mean.a);
+}
+`,
+
+'render-proxy': `
+// Tabulate the optical properties of the gas on the light grid. The mip chains of these textures then give
+// the average properties over larger regions, for use in the lighting calculations (see also render-opacity.glsl).
+
+uniform ivec3 uLightN;
+
+void kernel(in ivec3 X, out vec4 extinction_out, out vec4 scattering_out)
+{
+    vec3 uvw = (vec3(X) + 0.5)/vec3(uLightN);
+    vec3 extinction, scattering, emission;
+    evaluateCoarse(uvw, extinction, scattering, emission);
+
+    // The last channel is only zero where there is nothing to see, which lets rays skip over empty space
+    float visible = uDL*(dot(extinction, vec3(1.0)) + dot(emission, vec3(1.0))/(1.0e-6 + dot(uSunLight + uSkyColor, vec3(1.0))));
+    extinction_out = vec4(extinction, min(visible, 1.0e3));
+    scattering_out = vec4(scattering, dot(extinction, vec3(1.0/3.0)));
+}
+`,
+
+'render-scene': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Draws everything apart from the gas: the sky, the ground, and any solid objects. The result includes the distance to them, so
+// that the next pass (render-volume) can draw the gas in front.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+layout(location = 0) out vec4 scene_out;   // radiance, and distance
+
+uniform bool  uMountains;
+uniform bool  uSea;                // is the ground water?
+uniform float uClouds;             // amount of cloud, high above
+
+uniform vec3  uCraterColor;
+uniform vec2  uHills;              // height of the highest ground, and the slope of the steepest
+
+uniform vec3  uColliderDiffuse;
+uniform vec3  uColliderSpec;
+uniform float uColliderRoughness;
+
+const float FAR_AWAY = 1.0e9;
+
+// Something which the camera can see
+struct Surface
+{
+    vec3 normal;
+    vec3 albedo;
+    vec3 emission;
+    float water;      // fraction covered by water
+    float window;     // fraction covered by glass
+    float pane;       // a random number for each pane of it
+    float polish;     // how much light it reflects, when seen face on
+    bool broken;
+};
+
+/////////////////////////////// random patterns ///////////////////////////////
+
+float hash1(in float x) { return fract(sin(x*127.1)*43758.5453); }
+
+float hash2(in vec2 p)
+{
+    vec3 q = fract(vec3(p.xyx)*0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y)*q.z);
+}
+
+float noise1(in float x)
+{
+    float i = floor(x);
+    float f = x - i;
+    return mix(hash1(i), hash1(i + 1.0), f*f*(3.0 - 2.0*f));
+}
+
+float noise2(in vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    f = f*f*(3.0 - 2.0*f);
+    return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+/////////////////////////////// shape of the ground ///////////////////////////////
+
+vec3 fromCenter(in vec3 pos) { return pos - uVolMin - vec3(0.5*uL.x, 0.0, 0.5*uL.z); }
+
+// Find where a ray reaches the ground, given its origin relative to the center of the floor
+bool traceGround(in vec3 s, in vec3 dir, in float tmax, out float t)
+{
+    vec2 hills = uHills;
+    if (uCrater.x > 0.0) hills = max(hills, vec2(hills.x + 0.25*uCrater.y, 2.5*uCrater.y/uCrater.x));
+    t = (dir.y < 0.0) ? -s.y/dir.y : 1.0e9;
+    if (hills.x <= 0.0) return t < tmax;
+
+    // The gap above the ground can not close faster than this, which allows for large steps. Overshoot slightly rather than take tiny ones, then go back
+    float closing = max(1.0e-4, hills.y*length(dir.xz) - dir.y);
+    t = 0.0;
+    if (s.y > hills.x)
+    {
+        if (dir.y >= 0.0) return false;
+        t = (hills.x - s.y)/dir.y;
+    }
+    float before = t;
+    for (int n=0; n<110; ++n)
+    {
+        if (t >= tmax) return false;
+        vec3 p = s + t*dir;
+        float gap = p.y - groundLevel(p.xz);
+        if (gap <= 0.0)
+        {
+            for (int i=0; i<7; ++i)
+            {
+                float middle = 0.5*(before + t);
+                vec3 q = s + middle*dir;
+                if (q.y > groundLevel(q.xz)) before = middle; else t = middle;
+            }
             return true;
-        t += InitialSign * sdf;
-        if (t>=tend) return false;
+        }
+        if (dir.y >= 0.0 && p.y > hills.x) return false;
+        before = t;
+        t += max(gap/closing, 3.0 + 0.012*t);
+    }
+    return dir.y < 0.0;
+}
+
+vec3 groundNormal(in vec2 xz, in float size)
+{
+    vec2 e = vec2(max(6.0, size), 0.0);
+    return normalize(vec3(groundLevel(xz - e.xy) - groundLevel(xz + e.xy), 2.0*e.x, groundLevel(xz - e.yx) - groundLevel(xz + e.yx)));
+}
+
+// Is the sun hidden behind a hill?
+bool behindHill(in vec3 s)
+{
+    float t;
+    return uHills.x > 20.0 && traceGround(s + vec3(0.0, 2.0, 0.0), uSunDir, 1.0e5, t);
+}
+
+/////////////////////////////// clouds ///////////////////////////////
+
+const float CLOUD_HEIGHT = 4500.0;
+
+// Thickness of a layer of broken cloud, drawn out into streaks by the wind. Detail smaller than the given size is left out
+float cloudThickness(in vec2 xz, in float pixel)
+{
+    if (uClouds <= 0.0) return 0.0;
+    float scale = 9000.0;
+    vec2 p = mat2(0.35, 0.94, -2.1, 0.78)*xz/scale;
+    p += 0.9*vec2(noise2(0.8*p + 3.1), noise2(0.8*p + 17.9));
+    float sum = 0.0;
+    float amplitude = 0.5;
+    for (int n=0; n<7; ++n)
+    {
+        sum += amplitude*mix(noise2(p), 0.5, smoothstep(0.3, 1.0, pixel/scale));
+        p = mat2(1.62, 1.18, -1.18, 1.62)*p + 5.3;
+        scale *= 0.5;
+        amplitude *= 0.53;
+    }
+    return 3.0*max(0.0, sum - 0.95 + 0.62*uClouds);
+}
+
+// Fraction of sunlight which gets through the clouds to a point below them
+float sunThroughClouds(in vec3 pos)
+{
+    if (uClouds <= 0.0 || uSunDir.y < 0.02) return 1.0;
+    return mix(1.0, exp(-2.5*cloudThickness(pos.xz + uSunDir.xz/uSunDir.y*(CLOUD_HEIGHT - pos.y), 100.0)), 0.85);
+}
+
+vec3 addClouds(in vec3 L, in vec3 pos, in vec3 dir)
+{
+    if (uClouds <= 0.0 || dir.y < 0.005 || pos.y > CLOUD_HEIGHT) return L;
+    float t = (CLOUD_HEIGHT - pos.y)/dir.y;
+    float thickness = cloudThickness(pos.xz + t*dir.xz, 2.0*t/dir.y*uTanHalfFov/uResolution.y);
+    float opacity = 1.0 - exp(-2.2*thickness);
+    float mu = dot(dir, uSunDir);
+    float forward = 0.36/pow(1.64 - 1.6*mu, 1.5); // (thin cloud is bright close to the sun)
+    vec3 sky = skyRadiance(vec3(0.0, 1.0, 0.0));
+    vec3 sun = uSunLight*vec3(1.0, 1.12, 1.35); // (up there, it has been through less of the atmosphere)
+    vec3 cloud = sun*((0.14 + 0.35*forward)*exp(-1.1*thickness) + 0.03) + 1.2*vec3(dot(sky, vec3(0.2126, 0.7152, 0.0722)));
+    vec3 Tr = airTransmittance(pos, dir, t);
+    return L + opacity*Tr*(cloud - L);
+}
+
+/////////////////////////////// collider ///////////////////////////////
+
+float colliderSDF(in vec3 pos)
+{
+    return collisionSDF(pos - uVolMin, uTime, uL, uDL);
+}
+
+bool traceCollider(in vec3 pos, in vec3 dir, in float t0, in float t1, out float t)
+{
+    t = t0;
+    float eps = 1.0e-4*length(uL);
+    for (int n=0; n<200; ++n)
+    {
+        float d = colliderSDF(pos + t*dir);
+        if (d < eps) return true;
+        t += d;
+        if (t > t1) return false;
     }
     return false;
 }
 
-vec3 normalSDF(in vec3 pW, float lengthScale)
+vec3 colliderRadiance(in vec3 pos, in vec3 dir)
 {
-    // Compute normal as gradient of SDF
-    float normalEpsilon = 2.0e-3 * lengthScale;
-    vec3 e = vec3(normalEpsilon, 0.0, 0.0);
-    vec3 Xp = pW+e.xyy; vec3 Xn = pW-e.xyy;
-    vec3 Yp = pW+e.yxy; vec3 Yn = pW-e.yxy;
-    vec3 Zp = pW+e.yyx; vec3 Zn = pW-e.yyx;
-    vec3 N;
-    N = vec3(   _collisionSDF(Xp) - _collisionSDF(Xn),
-                _collisionSDF(Yp) - _collisionSDF(Yn),
-                _collisionSDF(Zp) - _collisionSDF(Zn));
-    return normalize(N);
+    vec2 e = vec2(1.0e-3*length(uL), 0.0);
+    vec3 N = normalize(vec3(colliderSDF(pos + e.xyy) - colliderSDF(pos - e.xyy),
+                            colliderSDF(pos + e.yxy) - colliderSDF(pos - e.yxy),
+                            colliderSDF(pos + e.yyx) - colliderSDF(pos - e.yyx)) + 1.0e-12);
+    vec3 origin = pos + 1.5*uDL*N;
+    vec3 Li = uSunLight*sunTransmittance(origin);
+    float t;
+    if (traceCollider(origin, uSunDir, 0.0, length(uL), t)) Li = vec3(0.0);
+    float cosine = max(0.0, dot(uSunDir, N));
+    vec3 R = reflect(-uSunDir, N);
+    vec3 specular = uColliderSpec*pow(max(0.0, -dot(R, dir)), 1.0/max(1.0e-3, uColliderRoughness));
+    vec3 ambient = textureLod(fluence_sampler, (origin - uVolMin)/uL, 0.0).rgb/4.0;
+    return uColliderDiffuse*(Li*cosine/PI_ + ambient/PI_) + specular*Li*step(0.0, cosine)/PI_;
 }
 
+#ifdef HAS_STRUCTURE
+//STRUCTURE
+#endif
 
-vec3 colliderRadiance(in vec3 pW, in vec3 rayDir, float lengthScale, float stepSize, inout vec4 rnd)
+/////////////////////////////// ground ///////////////////////////////
+
+Surface groundSurface(in vec3 pos, in float dist)
 {
-    vec3 N = normalSDF(pW, lengthScale); // local SDF normal
-    vec3 L = sunDir;
-    float LN = max(0.0, dot(L, N));
-    vec3 Li = sunPower * sunColor * sun_transmittance(pW, 3.0*stepSize, rnd); // sun radiance
-    vec3 R = -reflect(L, N);
-    vec3 V = -rayDir;
-    vec3 phong = colliderDiffuse*LN + colliderSpec*pow(max(0.0, dot(R, V)), 1.0/colliderRoughness);
-    vec3 ambient = 0.05*colliderDiffuse;
-    return (phong*Li + ambient);
+    vec3 albedo = uGroundColor;
+    vec3 s = fromCenter(pos);
+
+    // Patches of soil and scrub, over a range of scales above the size of a pixel
+    float pixel = dist*dist*uTanHalfFov*2.0/uResolution.y/max(1.0, abs(uCamPos.y - uVolMin.y));
+    float scale = 1000.0*uDL;
+    float value = 0.0;
+    vec2 slope = vec2(0.0);
+    float amplitude = 1.0;
+    for (int n=0; n<9; ++n)
+    {
+        float visible = smoothstep(1.0, 4.0, scale/pixel);
+        if (visible <= 0.0) break;
+        vec2 q = pos.xz/scale + 17.3*float(n);
+        float a = noise2(q);
+        value += visible*amplitude*(a - 0.5);
+        slope += visible*vec2(noise2(q + vec2(0.1, 0.0)) - a, noise2(q + vec2(0.0, 0.1)) - a)*10.0*0.06;
+        amplitude *= 0.8;
+        scale *= 0.45;
+    }
+    float water = uSea ? 1.0 : 0.0;
+#ifdef HAS_STRUCTURE
+    albedo = cityGround(s.xz, albedo, pixel, water);
+    slope *= 0.1;
+    value *= 0.3;
+#endif
+    albedo *= clamp(1.0 + 0.45*value, 0.3, 1.8);
+#ifdef HAS_GROUND_REMAP
+    groundRemap(s, uTime, albedo);
+#endif
+    if (uCrater.x > 0.0)
+    {
+        // Bare earth, thrown out from the crater in rays
+        float r = length(s.xz)/uCrater.x;
+        float rays = 0.7 + 0.6*noise1(8.0*atan(s.z, s.x) + 30.0);
+        float covered = smoothstep(2.6*rays, 0.9, r);
+        albedo = mix(albedo, uCraterColor*(0.75 + 0.5*noise2(s.xz/(0.06*uCrater.x)) + 0.3*value), covered);
+        water *= 1.0 - covered;
+    }
+    vec3 N = normalize(groundNormal(s.xz, pixel) + vec3(-slope.x, 0.0, -slope.y));
+    return Surface(N, albedo, vec3(0.0), water, 0.0, 0.5, 0.0, false);
+}
+
+// The surface of a lake or the sea, which reflects the sky and the cloud
+vec3 waterRadiance(in vec3 pos, in vec3 dir, in vec3 E)
+{
+    // Waves are too small to see, but spread out the reflections, mostly vertically
+    vec2 slope = 0.05*vec2(rand() + rand() - 1.0, rand() + rand() - 1.0) + 0.02*vec2(noise2(pos.xz/90.0) - 0.5, noise2(pos.zx/90.0 + 31.7) - 0.5);
+    vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
+    vec3 R = reflect(dir, N);
+    R.y = max(abs(R.y), 0.01);
+    R = normalize(R);
+    float fresnel = 0.02 + 0.98*pow(1.0 - clamp(-dot(dir, N), 0.0, 1.0), 5.0);
+    vec3 glint = uSunLight*sunTransmittance(pos)*60.0*smoothstep(0.997, 0.9995, dot(R, uSunDir));
+    vec3 reflected = coneRadiance(pos, R, 0.03, 0.5) + glint;
+#ifdef HAS_STRUCTURE
+    // (buildings along the shore)
+    float t;
+    ivec3 cell;
+    vec3 normal;
+    if (R.y < 0.3 && traceStructure(fromCenter(pos), R, 400.0, t, cell, normal)) reflected = 0.25*skyRadiance(vec3(0.0, 1.0, 0.0));
+#endif
+    return fresnel*reflected + (1.0 - fresnel)*vec3(0.010, 0.030, 0.036)*E/PI_;
+}
+
+// Light leaving a surface towards the camera
+vec3 surfaceRadiance(in vec3 pos, in vec3 dir, in Surface surface)
+{
+    vec3 facing = vec3(0.0); // (the part of the light which comes straight from the fireball)
+#ifdef HAS_STRUCTURE
+    vec3 E = cityIrradiance(pos, surface.normal, facing);
+#else
+    vec3 E = uSunLight*max(0.0, dot(surface.normal, uSunDir))*sunTransmittance(pos)*sunThroughClouds(pos)*(behindHill(fromCenter(pos)) ? 0.0 : 1.0)
+           + textureLod(ground_sampler, groundToMap(pos.xz), 0.0).rgb;
+#endif
+    vec3 L = surface.albedo*E/PI_;
+#ifdef HAS_STRUCTURE
+    if (surface.window > 0.0) L = mix(L, windowRadiance(pos, dir, E, facing, surface), surface.window);
+#endif
+    if (surface.water > 0.0) L = mix(L, waterRadiance(pos, dir, E), surface.water);
+    return L + surface.emission;
+}
+
+// Ranges of distant mountains, as silhouettes which fade into the haze
+vec3 addMountains(in vec3 L, in vec3 dir)
+{
+    float azimuth = atan(dir.z, dir.x);
+    vec3 haze = horizonRadiance(dir);
+    float edge = 2.0*uTanHalfFov/uResolution.y; // (the height of a pixel)
+    for (int range=2; range>=0; --range)
+    {
+        float r = float(range);
+        float x = azimuth*(5.0 + 3.0*r) + 31.7*r + 4.0;
+        float ridge = 0.0;
+        float a = 0.5;
+        for (int n=0; n<7; ++n) { ridge += a*noise1(x); x = 2.17*x + 1.3; a *= 0.48; }
+        float height = (0.014 + 0.012*r)*smoothstep(0.25, 0.85, ridge) * (0.6 + 0.4*sin(azimuth*2.0 + 2.1*r));
+        float cover = smoothstep(-edge, edge, height - dir.y);
+        vec3 rock = uGroundColor*(uSunLight*max(0.1, 0.5*uSunDir.y) + PI_*skyRadiance(vec3(0.0, 1.0, 0.0)))/PI_*0.5;
+        L = mix(L, mix(rock, haze, 0.72 + 0.11*r), cover);
+    }
+    return L;
+}
+
+/////////////////////////////// main ///////////////////////////////
+
+void main()
+{
+    vec3 dir = cameraRay();
+    vec3 pos = uCamPos;
+    vec3 L = vec3(0.0);
+    float t = FAR_AWAY;
+    Surface surface;
+    bool solid = false;
+
+    float tg = FAR_AWAY;
+    bool ground = uGround && traceGround(fromCenter(pos), dir, 2.0e5, tg);
+    if (!ground) tg = (uGround && dir.y < 0.0) ? min(2.0e5, (uVolMin.y - pos.y)/dir.y) : FAR_AWAY;
+#ifdef HAS_STRUCTURE
+    solid = traceCity(pos, dir, tg, t, surface);
+#endif
+    if (!solid && tg < FAR_AWAY && !uTransparent)
+    {
+        solid = true;
+        t = tg;
+        surface = groundSurface(pos + t*dir, t);
+    }
+    float t0, t1, tc;
+    if (intersectBox(pos, dir, uVolMin, uVolMax, t0, t1) && traceCollider(pos, dir, max(t0, 0.0), min(t1, t), tc))
+    {
+        t = tc;
+        L = colliderRadiance(pos + t*dir, dir);
+    }
+    else if (solid) L = surfaceRadiance(pos + t*dir, dir, surface);
+
+    if (t < FAR_AWAY)
+    {
+        vec3 Tr = airTransmittance(pos, dir, t);
+        L = L*Tr + horizonRadiance(dir)*(1.0 - Tr);
+    }
+    else if (!uTransparent)
+    {
+        L = skyRadiance(dir);
+        if (uAtmosphere)
+        {
+            L = addClouds(L, pos, dir);
+            L += 400.0*uSunLight*smoothstep(0.999985, 0.999991, dot(dir, uSunDir))*exp(-6.0*cloudThickness(pos.xz + (CLOUD_HEIGHT - pos.y)/max(0.01, dir.y)*dir.xz, 10.0));
+        }
+        if (uMountains) L = addMountains(L, dir);
+    }
+    if (any(isnan(L))) L = vec3(0.0);
+    scene_out = vec4(clamp(L, vec3(0.0), vec3(6.0e4)), t);
+}
+`,
+
+'render-shadow': `
+// Optical depth between each voxel of the light grid and the sun.
+// The steps grow with distance, while sampling coarser mips to match, so that only a few dozen are needed.
+
+uniform ivec3 uLightN;
+uniform sampler3D extinction_sampler;
+
+void kernel(in ivec3 X, out vec4 depth_out)
+{
+    vec3 uvw = (vec3(X) + 0.5)/vec3(uLightN);
+    vec3 pos = uVolMin + uvw*uL;
+    float h = uL.x/float(uLightN.x);
+    float t0, t1;
+    intersectBox(pos, uSunDir, uVolMin, uVolMax, t0, t1);
+    vec3 depth = vec3(0.0);
+    float t = 0.0;
+    for (int n=0; n<64; ++n)
+    {
+        float dt = max(h, 0.12*t);
+        float lod = log2(dt/h);
+        dt = min(dt, t1 - t);
+        if (dt <= 0.0) break;
+        vec3 q = uvw + (t + 0.5*dt)*uSunDir/uL;
+        depth += dt*textureLod(extinction_sampler, q, lod).rgb;
+        t += dt;
+    }
+    depth_out = vec4(depth, 0.0);
+}
+`,
+
+'render-sky': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Tabulates the radiance of a clear sky, for unit irradiance from the sun at the top of the atmosphere.
+//
+// This integrates single scattering by air molecules (Rayleigh), haze (Mie), and absorption by ozone, along each line of sight.
+// Higher orders of scattering are approximated by repeating this with progressively weaker and more
+// isotropic scattering and extinction, as in "Oz: The Great and Volumetric", Wrenninge et al. (2013).
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform float uSunElevation;
+uniform float uTurbidity;    // amount of haze, relative to clear air
+uniform float uHeight;       // of the camera, in meters
+
+in vec2 vTexCoord;
+layout(location = 0) out vec4 sky_out;
+
+const float PI_ = 3.141592653589793;
+const float EARTH_RADIUS      = 6.360e6;
+const float ATMOSPHERE_RADIUS = 6.460e6;
+const vec3 RAYLEIGH = vec3(5.802, 13.558, 33.100)*1.0e-6;
+const vec3 OZONE    = vec3(0.650,  1.881,  0.085)*1.0e-6;
+const float MIE_SCATTERING = 3.996e-6;
+const float MIE_EXTINCTION = 4.440e-6;
+
+// Relative densities of air, haze and ozone
+vec3 densities(in float altitude)
+{
+    return vec3(exp(-altitude/8.0e3), uTurbidity*exp(-altitude/1.2e3), max(0.0, 1.0 - abs(altitude - 25.0e3)/15.0e3));
+}
+
+vec3 extinction(in vec3 d) { return d.x*RAYLEIGH + d.y*MIE_EXTINCTION + d.z*OZONE; }
+
+// Distance to a sphere centered on the origin, or a negative number
+float intersectSphere(in vec3 p, in vec3 dir, in float radius, in bool inside)
+{
+    float b = dot(p, dir);
+    float c = dot(p, p) - radius*radius;
+    float d = b*b - c;
+    if (d < 0.0) return -1.0;
+    return inside ? -b + sqrt(d) : -b - sqrt(d);
+}
+
+vec3 opticalDepth(in vec3 p, in vec3 dir)
+{
+    float dt = intersectSphere(p, dir, ATMOSPHERE_RADIUS, true)/20.0;
+    vec3 depth = vec3(0.0);
+    for (int n=0; n<20; ++n)
+        depth += dt*extinction(densities(length(p + (float(n) + 0.5)*dt*dir) - EARTH_RADIUS));
+    return depth;
 }
 
 void main()
 {
-    vec2 frag = gl_FragCoord.xy;
-    vec3 rayPos, rayDir;
-    constructPrimaryRay(frag, rayPos, rayDir);
+    float azimuth = PI_*vTexCoord.x;
+    float elevation = 0.5*PI_*vTexCoord.y*vTexCoord.y;
+    vec3 dir = vec3(cos(elevation)*cos(azimuth), sin(elevation), cos(elevation)*sin(azimuth));
+    vec3 sun = vec3(cos(uSunElevation), sin(uSunElevation), 0.0);
+    float mu = dot(dir, sun);
 
+    vec3 eye = vec3(0.0, EARTH_RADIUS + uHeight, 0.0);
+    float tmax = intersectSphere(eye, dir, ATMOSPHERE_RADIUS, true);
     vec3 L = vec3(0.0);
-    vec3 Lbackground = skyColor;
-    vec3 Tr = vec3(1.0); // transmittance along camera ray
-
-    // jitter raymarch randomly:
-    vec4 rnd = texture(RngData, vTexCoord);
-    float xi = rand(rnd);
-    float lengthScale = length(volMax - volMin);
-    float stepSize = lengthScale / float(Nraymarch);
-
-    // intersect ray with volume bounds
-    float t0, t1;
-    if ( boundsIntersect(rayPos, rayDir, volMin, volMax, t0, t1) )
+    vec3 depth = vec3(0.0);
+    const int STEPS = 40;
+    float t = 0.0;
+    for (int n=0; n<STEPS; ++n)
     {
-        t0 = max(0.0, t0);
-        float t01 = t1 - t0;
+        float s = float(n + 1)/float(STEPS);
+        float tnext = tmax*s*s;
+        float dt = tnext - t;
+        vec3 p = eye + (t + 0.5*dt)*dir;
+        vec3 d = densities(length(p) - EARTH_RADIUS);
+        vec3 sigma = extinction(d);
+        vec3 pathDepth = depth + 0.5*dt*sigma;
+        float ground = intersectSphere(p, sun, EARTH_RADIUS, false);
+        vec3 sunDepth = (ground > 0.0) ? vec3(1.0e3) : opticalDepth(p, sun);
 
-        // Check for hit with collision object
-        vec3 trace_start = rayPos + t0*rayDir;
-        float t_trace;
-        if (traceSDF(trace_start, rayDir, t01, lengthScale, t_trace))
+        float strength = 1.0;
+        for (int order=0; order<4; ++order)
         {
-            vec3 hit = trace_start + t_trace*rayDir;
-            Lbackground = colliderRadiance(hit, rayDir, lengthScale, stepSize, rnd);
-            t1 = t0 + t_trace;
-            t01 = t1 - t0;
+            float g = 0.8*strength;
+            float mie = (1.0 - g*g)/(4.0*PI_*pow(1.0 + g*g - 2.0*g*mu, 1.5));
+            float rayleigh = mix(1.0/(4.0*PI_), 3.0*(1.0 + mu*mu)/(16.0*PI_), strength);
+            L += strength*dt*(d.x*RAYLEIGH*rayleigh + d.y*MIE_SCATTERING*mie)*exp(-strength*(sunDepth + pathDepth));
+            strength *= 0.5;
         }
+        depth += dt*sigma;
+        t = tnext;
+    }
+    sky_out = vec4(L, 1.0);
+}
+`,
 
-        int numSteps = int(ceil(t01/stepSize+xi));
-        numSteps = min(256, numSteps);
-        for (int n=0; n<1024; ++n)
+'render-structure': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Drawing the city (see structure-common.glsl)
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D blocks_sampler;     // is there anything in each brick?
+uniform sampler3D map_sampler;
+uniform sampler3D colors_sampler;     // colors of the walls in each column
+uniform sampler3D around_sampler;     // what covers the surrounding area: (water, plants, anything else)
+uniform float uAroundWidth;           // width of that in meters, or zero if it is not known
+uniform vec2  uFlattened;             // distances from the center within which the shock wave has flattened and damaged whatever is outside the map
+
+// Normal of the side of a box through which a ray passes, given its direction, and the distances at which it crosses each of the three planes
+vec3 sideNormal(in vec3 dir, in vec3 crossing, in float t)
+{
+    return (crossing.x == t) ? vec3(-sign(dir.x), 0.0, 0.0) : (crossing.y == t) ? vec3(0.0, -sign(dir.y), 0.0) : vec3(0.0, 0.0, -sign(dir.z));
+}
+
+// Find the first solid voxel along a ray, whose origin is relative to the center of the floor
+bool traceStructure(in vec3 s, in vec3 dir, in float tmax, out float t, out ivec3 cell, out vec3 normal)
+{
+    vec3 N = vec3(uStructureN);
+    vec3 x = s/uStructureH + vec3(0.5, 0.0, 0.5)*N;
+    dir += vec3(lessThan(abs(dir), vec3(1.0e-6)))*1.0e-6;
+    vec3 inv = 1.0/dir;
+    vec3 ahead = step(vec3(0.0), dir);
+    vec3 enter = min(-x*inv, (N - x)*inv);
+    vec3 leave = max(-x*inv, (N - x)*inv);
+    float t1 = min(min(leave.x, min(leave.y, leave.z)), tmax/uStructureH);
+    t = max(enter.x, max(enter.y, enter.z));
+    normal = sideNormal(dir, enter, t);
+    t = max(t, 0.0);
+    ivec3 brick = ivec3(-1);
+    ivec3 corner = ivec3(0);
+    for (int n=0; n<1100; ++n)
+    {
+        if (t >= t1) return false;
+        vec3 p = x + (t + 2.0e-3)*dir;
+        ivec3 V = ivec3(floor(p));
+        ivec3 B = V >> 3;
+        vec3 edge;
+        if (texelFetch(blocks_sampler, B, 0).r < 0.5) edge = (vec3(B) + ahead)*8.0;
+        else
         {
-            if (n>=numSteps) break;
-
-            // Compute step bounds
-            float dt;
-            float tmid;
-            if (numSteps==1)
+            if (B != brick)
             {
-                dt = t01;
-                tmid = t0 + dt*xi;
+                brick = B;
+                corner = ivec3(texelFetch(structure_table, B, 0).xyz)*8;
             }
-            else
+            if (texelFetch(structure_sampler, corner + (V & 7), 0).r > 0.0)
             {
-                float tmin = t0 + (float(n) - xi)*stepSize;
-                float tmax = min(tmin + stepSize, t1);
-                tmin = max(t0, tmin);
-                dt = tmax - tmin;
-                tmid = 0.5*(tmin+tmax);
+                cell = V;
+                t *= uStructureH;
+                return true;
             }
+            edge = vec3(V) + ahead;
+        }
+        vec3 next = (edge - x)*inv;
+        next += 1.0e9*vec3(lessThanEqual(next, vec3(t))); // (rounding can put a ray along a boundary on the wrong side of it)
+        t = min(next.x, min(next.y, next.z));
+        normal = sideNormal(dir, next, t);
+    }
+    return false;
+}
 
-            // transform pMarch into simulation domain:
-            vec3 pMarch = rayPos + tmid*rayDir;
-            vec3 wsP = pMarch - volMin;
+/////////////////////////////// outskirts ///////////////////////////////
 
-            // Compute extinction and albedo at step midpoint
-            vec3 absorption = interp(absorption_sampler, clampToBounds(wsP)).rgb;
-            vec3 scattering = interp(scattering_sampler, clampToBounds(wsP)).rgb;
-            vec3 mediumExtinction = (absorption + scattering);
-            vec3 mediumAlbedo = scattering / max(mediumExtinction, vec3(DENOM_EPSILON));
-            mediumRemap(mediumExtinction, mediumAlbedo);
-            mediumExtinction *= extinctionScale;
+// Outside the area whose buildings are known, there is only a low resolution map of what covers the land. So fill it with plausible buildings: a grid of
+// streets and lots, each of which has a box of random size on it.
 
-            // Compute in-scattered sunlight
-            vec3 Li = sunPower * sunColor * sun_transmittance(pMarch, 3.0*stepSize, rnd);
-            vec3 dTr = exp(-mediumExtinction*dt); // transmittance over step
-            vec3 J = Li * mediumAlbedo * Tr * (vec3(1.0) - dTr); // scattering term integrated over step, assuming constant Li
-            L += J * phaseFunction(dot(sunDir, rayDir), anisotropy);
+const float LOT = 26.0;       // size of each lot, in meters
+const float TALLEST = 72.0;
+const mat2 STREETS = mat2(0.878, 0.479, -0.479, 0.878); // direction of the streets
 
-            // Emit radiation from hot air
-            vec4 T = interp(Tair_sampler, clampToBounds(wsP));
-            vec3 emission = emissionScale * temperatureToEmission(T);
-            L += Tr * emission * dt;
+vec3 hash3(in ivec2 cell)
+{
+    uvec3 q = uvec3(ivec3(cell, cell.x - cell.y) + 70000)*1664525u + 1013904223u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    q ^= q >> 16u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    return vec3(q >> 8u)/16777216.0;
+}
 
-            // Update transmittance for start of next step
-            Tr *= dTr;
+// What covers the land, from the low resolution map (which carries on beyond its edges as its own mirror image)
+vec4 landCover(in vec2 xz)
+{
+    vec2 uv = xz/max(1.0, uAroundWidth) + 0.5;
+    return (uAroundWidth > 0.0) ? textureLod(around_sampler, vec3(1.0 - abs(1.0 - mod(uv, 2.0)), 0.5), 0.0) : vec4(0.0, 1.0, 0.0, 0.0);
+}
+
+bool onMap(in vec2 xz) { return all(lessThan(abs(xz), 0.5*uStructureH*vec2(uStructureN.xz))); }
+
+// Height of the building on a lot, or zero if there is none. Also returns its corners, and the height of the ground there
+float lotBuilding(in ivec2 cell, out vec4 corners, out float base)
+{
+    vec3 r = hash3(cell);
+    vec2 center = (vec2(cell) + 0.5)*LOT;
+    vec2 street = vec2((cell.x & 3) == 0 ? 7.0 : 0.0, cell.y % 7 == 0 ? 8.0 : 0.0);
+    corners = vec4(center - 0.5*LOT + 1.0 + 4.0*r.x + street, center + 0.5*LOT - 1.0 - 5.0*r.y);
+    vec2 xz = center*STREETS; // (the transpose, i.e. the inverse)
+    base = 0.0;
+    if (onMap(xz)) return 0.0;
+    vec4 cover = landCover(xz);
+    if (cover.x > 0.2 || cover.y > 0.25 + 0.5*r.z) return 0.0;
+    base = groundLevel(xz);
+    float height = 6.0 + 10.0*r.z*r.z + (r.x > 0.988 ? 50.0*r.y : 0.0);
+    float distance = length(xz);
+    if (distance < uFlattened.x) height *= 0.08 + 0.3*r.x*r.x;
+    else if (distance < uFlattened.y) height *= mix(1.0, 0.3, step(r.y, 0.5*(uFlattened.y - distance)/max(1.0, uFlattened.y - uFlattened.x)));
+    return height;
+}
+
+bool traceOutskirts(in vec3 s, in vec3 dir, in float tmax, in int steps, out float t, out ivec2 cell, out vec3 normal)
+{
+    vec2 x = STREETS*s.xz/LOT;
+    vec2 d = STREETS*dir.xz/LOT;
+    d += vec2(lessThan(abs(d), vec2(1.0e-8)))*1.0e-8;
+    vec2 inv = 1.0/d;
+
+    // Skip the part over the map
+    t = 0.0;
+    vec2 size = 0.5*uStructureH*vec2(uStructureN.xz);
+    vec2 flat_ = dir.xz + vec2(lessThan(abs(dir.xz), vec2(1.0e-8)))*1.0e-8;
+    vec2 a = (-size - s.xz)/flat_, b = (size - s.xz)/flat_;
+    float enter = max(min(a.x, b.x), min(a.y, b.y)), leave = min(max(a.x, b.x), max(a.y, b.y));
+    if (enter < leave && enter <= t && t < leave) t = leave;
+
+    float closing = max(1.0e-3, uHills.y*length(dir.xz) - dir.y); // (see traceGround)
+    for (int n=0; n<steps; ++n)
+    {
+        if (t >= tmax) return false;
+
+        // Leap ahead if this is far above any roof
+        float y = s.y + t*dir.y;
+        if (dir.y >= 0.0 && y > uHills.x + TALLEST) return false;
+        float gap = y - groundLevel(s.xz + t*dir.xz) - TALLEST;
+        if (gap > 0.0) { t += max(gap/closing, 0.3*LOT); continue; }
+
+        vec2 p = x + (t + 1.0e-3*LOT)*d;
+        cell = ivec2(floor(p));
+        vec4 corners;
+        float base;
+        float height = lotBuilding(cell, corners, base);
+        vec2 edge = (vec2(cell) + step(vec2(0.0), d) - x)*inv;
+        float next = min(edge.x, edge.y);
+        if (height > 0.0 && s.y + dir.y*(dir.y < 0.0 ? next : t) < base + height)
+        {
+            corners /= LOT;
+            vec3 lo = vec3((corners.xy - x)*inv, (base + height - s.y)/dir.y).xzy;
+            vec3 hi = vec3((corners.zw - x)*inv, (base - 8.0 - s.y)/dir.y).xzy;
+            vec3 near = min(lo, hi), far = max(lo, hi);
+            float hit = max(near.x, max(near.y, near.z));
+            if (hit > max(t - 1.0, 1.0e-3) && hit < min(far.x, min(far.y, far.z)))
+            {
+                vec3 side = sideNormal(vec3(d.x, dir.y, d.y), near, hit);
+                normal = vec3(side.xz*STREETS, side.y).xzy;
+                t = hit;
+                return true;
+            }
+        }
+        t = next;
+    }
+    return false;
+}
+
+/////////////////////////////// light ///////////////////////////////
+
+bool inShadow(in vec3 s, in vec3 dir, in float tmax)
+{
+    float t;
+    ivec3 cell;
+    vec3 normal;
+    return traceStructure(s, dir, tmax, t, cell, normal);
+}
+
+// Irradiance from the part of the sky which can be seen between the buildings. This looks through the summary of the city along a few cones, and returns
+// the fraction of the view which is open
+vec3 skyIrradiance(in vec3 s, in vec3 normal, out float open)
+{
+    vec3 u = normalize((abs(normal.y) > 0.5) ? vec3(1.0, 0.0, 0.3) : cross(normal, vec3(0.0, 1.0, 0.0)));
+    vec3 v = cross(normal, u);
+    float h = 4.0*uStructureH;
+    float angle = 1.5708*rand();
+    vec3 sum = vec3(0.0);
+    open = 0.0;
+    for (int n=0; n<5; ++n)
+    {
+        float a = angle + 1.5708*float(n);
+        vec3 dir = (n == 4) ? normal : normalize(normal + 1.15*(cos(a)*u + sin(a)*v));
+        float weight = (n == 4) ? 0.32 : 0.17;
+        if (dir.y < 0.02) { open += 0.5*weight; continue; } // (this one sees the ground)
+        float Tr = 1.0;
+        float t = 0.9*h;
+        for (int i=0; i<4; ++i)
+        {
+            vec3 q = s + t*dir;
+            if (q.y > uStructureH*float(uStructureN.y)) break;
+            Tr *= clamp(1.15 - 1.5*textureLod(summary_sampler, structureCoordinates(q), log2(max(1.0, 0.8*t/h))).r, 0.0, 1.0);
+            t *= 2.2;
+        }
+        sum += weight*Tr*skyRadiance(dir);
+        open += weight*Tr;
+    }
+    return PI_*sum;
+}
+
+// Light falling on a surface at a given point: from the sun, the sky, and the fireball and fires. The last two
+// are known only as the total passing through each point in the gas, which is assumed to come from the center of the fireball.
+vec3 cityIrradiance(in vec3 pos, in vec3 normal, out vec3 facing)
+{
+    vec3 origin = pos + 0.03*uStructureH*normal;
+    vec3 s = fromCenter(origin);
+    vec3 sun = uSunLight*sunThroughClouds(origin);
+    float cosine = dot(uSunDir, normal);
+    vec3 E = vec3(0.0);
+    if (cosine > 0.0 && uSunDir.y > 0.0 && !inShadow(s, uSunDir, 1.0e5) && !behindHill(s))
+    {
+        float t;
+        ivec2 lot;
+        vec3 n;
+        if (onMap(s.xz) || !traceOutskirts(s, uSunDir, 400.0, 10, t, lot, n)) E += cosine*sun*sunTransmittance(origin);
+    }
+
+    // Light from the sky, and that reflected by sunlit buildings nearby
+    float open;
+    vec3 sky = skyIrradiance(s, normal, open);
+    vec3 above = skyRadiance(vec3(0.0, 1.0, 0.0));
+    E += sky + (1.0 - open)*0.16*(sun*max(0.0, uSunDir.y) + PI_*above);
+
+    // Outside the domain of the gas, the light of the fireball falls off with the square of the distance
+    facing = vec3(0.0);
+    vec3 center = texelFetch(fireball_sampler, ivec2(0), 0).xyz;
+    vec3 ray = center - origin;
+    float distance = length(ray);
+    ray /= distance;
+    float t0, t1;
+    intersectBox(origin, ray, uVolMin, uVolMax, t0, t1);
+    t0 = clamp(t0 + 0.5*uDL, 0.0, distance);
+    vec3 uvw = clamp((origin + t0*ray - uVolMin)/uL, vec3(0.5/vec3(uLightN)), vec3(1.0));
+    float falloff = (distance - t0)/distance;
+    vec3 fluence = textureLod(fluence_sampler, uvw, 0.0).rgb;
+    vec3 glow = falloff*falloff*max(vec3(0.0), fluence - 7.0*above - 0.6*uSunLight*max(0.0, uSunDir.y));
+    if (dot(ray, normal) > 0.0 && max(glow.r, max(glow.g, glow.b)) > 0.01*max(E.r, E.g) && !inShadow(s, ray, distance)) facing = glow*dot(ray, normal);
+    E += facing + 0.12*glow*open;
+    return E;
+}
+
+/////////////////////////////// materials ///////////////////////////////
+
+// How much of a repeating pattern of windows covers a pixel, given the position in units of its period, the size of a pixel in the same
+// units, and the fraction which is window
+float pattern(in float x, in float width, in float cover)
+{
+    float f = abs(fract(x) - 0.5);
+    float w = max(width, 0.02);
+    float sharp = clamp((0.5*cover - f)/w + 0.5, 0.0, 1.0);
+    return mix(sharp, cover, smoothstep(0.3, 1.0, width));
+}
+
+// The arrangement of windows on a wall, in one of several styles. Returns the fraction of the pixel covered by glass, and a random number for each window.
+//    at:     horizontal and vertical position, in meters
+//    shade:  a random number for each building
+float windows(in vec2 at, in float pixel, in int material, in float shade, out float pane)
+{
+    float style = fract(7.31*shade);
+    vec2 period = vec2(2.3 + 0.9*fract(3.7*shade), 3.4);      // rows of separate windows
+    vec2 cover = vec2(0.46, 0.54);
+    if (material == GLASS) { period = vec2(1.6, 3.9); cover = vec2(0.92, 0.80); }          // all glass
+    else if (material == WOOD) { period = vec2(3.1, 2.9); cover = vec2(0.34, 0.45); }
+    else if (material == CONCRETE && style < 0.35) { period = vec2(6.0, 3.6); cover = vec2(0.96, 0.46); } // continuous bands
+    else if (material == CONCRETE && style < 0.55) { period = vec2(1.9, 3.6); cover = vec2(0.52, 0.90); } // vertical ribs
+    vec2 x = at/period;
+    pane = mix(hash2(floor(x) + 61.0*shade), 0.5, smoothstep(0.25, 0.8, pixel/period.x));
+    return pattern(x.x, pixel/period.x, cover.x)*pattern(x.y, pixel/period.y, cover.y);
+}
+
+// Roofs are covered in clutter: plant rooms, vents, water tanks and so on. Returns a factor for the color of the roof
+float roofClutter(in vec2 xz, in float pixel, in float shade)
+{
+    float result = 0.82 + 0.36*noise2(xz/4.0 + 90.0*shade);
+    for (int n=0; n<2; ++n)
+    {
+        float size = (n == 0) ? 9.0 : 4.3;
+        float visible = smoothstep(0.7, 0.2, pixel/size);
+        if (visible <= 0.0) break;
+        vec2 cell = floor(xz/size);
+        float h = hash2(cell + float(n)*17.0 + 31.0*shade);
+        if (h < 0.45) continue;
+        vec2 f = (xz/size - cell - 0.5) + 0.25*(vec2(h*7.0, h*13.0) - floor(vec2(h*7.0, h*13.0)) - 0.5);
+        vec2 extent = vec2(0.13 + 0.17*fract(h*23.0), 0.13 + 0.17*fract(h*41.0));
+        vec2 shadow = f + 0.16*uSunDir.xz/max(0.3, uSunDir.y); // (each has a shadow next to it)
+        if (all(lessThan(abs(f), extent))) result = mix(result, 0.75 + 0.9*fract(h*57.0), visible);
+        else if (all(lessThan(abs(shadow), extent))) result = mix(result, 0.38, 0.8*visible);
+    }
+    return result;
+}
+
+// Light coming from a window, given the light falling on it
+vec3 windowRadiance(in vec3 pos, in vec3 dir, in vec3 E, in vec3 facing, in Surface surface)
+{
+    // Behind them are dark rooms, and some blinds and curtains
+    if (surface.broken) return 0.012*E/PI_;
+    float pane = surface.pane;
+    vec3 L = mix(vec3(0.025, 0.028, 0.03), vec3(0.30, 0.28, 0.25), step(0.72, pane)*0.8)*E/PI_;
+
+    // They reflect the sky, other buildings, and the fireball. No two panes are quite parallel
+    vec3 r = reflect(dir, surface.normal);
+    r = normalize(r + 0.05*(vec3(pane, fract(7.0*pane), fract(13.0*pane)) - 0.5));
+    float fresnel = surface.polish + (1.0 - surface.polish)*pow(1.0 - clamp(-dot(dir, surface.normal), 0.0, 1.0), 5.0);
+    vec3 s = fromCenter(pos);
+    float clear = (r.y < 0.0) ? 0.15 : 1.0;
+    float t = 5.0*uStructureH;
+    for (int n=0; n<3; ++n)
+    {
+        clear *= clamp(1.1 - 1.4*textureLod(summary_sampler, structureCoordinates(s + t*r), float(n)).r, 0.0, 1.0);
+        t *= 2.3;
+    }
+    vec3 city = 0.20*(uSunLight*max(0.15, uSunDir.y)*0.6 + PI_*skyRadiance(vec3(0.0, 1.0, 0.0)))/PI_;
+    vec3 ray = normalize(texelFetch(fireball_sampler, ivec2(0), 0).xyz - pos);
+    return L + fresnel*(mix(city, skyRadiance(normalize(vec3(r.x, abs(r.y) + 0.01, r.z))), clear)
+                        + uSunLight*sunThroughClouds(pos)*clear*25.0*smoothstep(0.9985, 0.9998, dot(r, uSunDir))
+                        + facing*6.0*pow(max(0.0, dot(r, ray)), 40.0));
+}
+
+Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 normal)
+{
+    bool stored;
+    vec4 state = structureState(cell, stored);
+    float shade;
+    int material = describe(state.r, shade);
+    vec3 s = fromCenter(pos);
+    float pixel = 2.0*dist*uTanHalfFov/uResolution.y;
+    float variation = hash2(vec2(cell.xz)*0.71 + float(cell.y)*3.17);
+
+    vec3 wall = (material == GLASS)    ? mix(vec3(0.20, 0.25, 0.29), vec3(0.34, 0.31, 0.27), shade) :
+                (material == CONCRETE) ? mix(vec3(0.38, 0.37, 0.35), vec3(0.55, 0.52, 0.46), shade) :
+                (material == MASONRY)    ? mix(vec3(0.33, 0.17, 0.12), vec3(0.47, 0.37, 0.28), shade) :
+                (material == WOOD)     ? mix(vec3(0.44, 0.41, 0.36), vec3(0.58, 0.55, 0.49), shade) :
+                (material == TREE)     ? mix(vec3(0.035, 0.06, 0.018), vec3(0.085, 0.11, 0.035), variation) : vec3(0.33, 0.33, 0.33);
+    vec4 actual = texelFetch(colors_sampler, ivec3(cell.xz, 0), 0);
+    bool colored = (actual.a > 0.5 && material != TREE && material != BRIDGE);
+    if (colored) wall = 0.78*pow(actual.rgb, vec3(2.2));
+    vec3 albedo = (material == BRIDGE && normal.y > 0.5) ? vec3(0.11) : wall;
+    float window = 0.0;
+    float pane = 0.5;
+    bool broken = (state.g > 0.05);
+    bool loose = (state.g >= 1.0);
+    if (!loose && material != TREE && material != BRIDGE)
+    {
+        if (normal.y == 0.0)
+        {
+            window = windows(vec2((normal.x != 0.0) ? s.z : s.x, s.y), pixel, material, shade, pane);
+            albedo *= 0.86 + 0.28*noise2(vec2(s.x + s.z, s.y)/11.0 + 40.0*shade); // (weathering)
+        }
+        else
+        {
+            vec3 tar = vec3(0.10, 0.10, 0.105), gravel = vec3(0.36, 0.345, 0.32), white = vec3(0.62, 0.61, 0.59);
+            float kind = fract(11.7*shade + 0.13*float(material));
+            albedo = (kind < 0.35) ? tar : (kind < 0.8) ? gravel : white;
+            albedo = mix(albedo, wall, 0.25);
+            if (material == WOOD) albedo = mix(vec3(0.16, 0.13, 0.11), vec3(0.28, 0.17, 0.12), shade);
+            albedo *= roofClutter(s.xz, pixel, shade);
         }
     }
 
-    // Add background "sky" radiance, attenuated by volume
-    L += Tr * Lbackground;
+    // Damage: first the windows and walls go, which leaves a bare frame of floors and columns, covered in dust
+    if (broken) albedo = mix(albedo, vec3(0.30, 0.27, 0.23), 0.55*smoothstep(0.05, 0.6, state.g))*(0.72 + 0.5*variation);
+    if (!loose && state.g >= 0.49 && normal.y == 0.0)
+    {
+        vec2 at = vec2((normal.x != 0.0) ? s.z : s.x, s.y)/vec2(5.5, 3.6);
+        window = pattern(at.x, pixel/5.5, 0.86)*pattern(at.y, pixel/3.6, 0.84);
+    }
+    if (loose) albedo = mix(vec3(0.23, 0.21, 0.19), wall, 0.3)*(0.6 + 0.7*variation);
 
-    // Add latest radiance estimate to the the Monte Carlo average
-    vec4 oldL = vec4(0.0);
-    if (spp>0)
-        oldL = texture(Radiance, vTexCoord);
-    vec3 newL = (float(spp)*oldL.rgb + L) / (float(spp) + 1.0);
+    // Soot, from fires or the flash
+    float burnt = (state.b > 0.0) ? 0.55 : 0.0;
+    albedo *= 1.0 - burnt;
 
-    // Output radiance
-    gbuf_rad = vec4(newL, 1.0);
-    gbuf_rng = rnd;
+    // Flames inside
+    vec3 flames = vec3(0.0);
+    if (state.b > 0.0)
+    {
+        float flicker = 0.5 + 0.8*noise2(vec2(s.x + s.z, s.y*0.7 - 6.0*uTime)*0.35 + float(cell.x + cell.z));
+        flames = vec3(3.2, 1.15, 0.28)*state.b*flicker*(window > 0.0 || normal.y != 0.0 ? 1.0 : 0.35);
+    }
+    return Surface(normal, albedo, flames, 0.0, window, pane, (material == GLASS) ? 0.14 : 0.06, broken);
+}
+
+// The same for one of the made up buildings outside the map
+Surface outskirtsSurface(in vec3 pos, in float dist, in ivec2 cell, in vec3 normal)
+{
+    vec3 s = fromCenter(pos);
+    vec3 r = hash3(cell + 977);
+    float pixel = 2.0*dist*uTanHalfFov/uResolution.y;
+
+    // Borrow the color of some building on the map
+    vec4 actual = texelFetch(colors_sampler, ivec3(ivec2(r.xy*vec2(uStructureN.xz)), 0), 0);
+    vec3 wall = (actual.a > 0.5) ? 0.78*pow(actual.rgb, vec3(2.2)) : mix(vec3(0.33, 0.20, 0.15), vec3(0.47, 0.42, 0.35), r.z);
+    vec3 albedo = wall;
+    float window = 0.0;
+    float pane = 0.5;
+    bool ruined = length(s.xz) < mix(uFlattened.x, uFlattened.y, 0.5*r.x);
+    if (normal.y > 0.5)
+        albedo = mix((r.z < 0.35) ? vec3(0.10) : (r.z < 0.8) ? vec3(0.36, 0.345, 0.32) : vec3(0.62, 0.61, 0.59), wall, 0.25)*roofClutter(s.xz, pixel, r.x);
+    else
+        window = windows(vec2(dot(s.xz, vec2(-normal.z, normal.x)), s.y), pixel, MASONRY, r.z, pane);
+    if (ruined) albedo = mix(vec3(0.23, 0.21, 0.19), wall, 0.2)*(0.6 + 0.7*r.y);
+    if (normal.y < 0.5) albedo *= smoothstep(-6.0, 9.0, s.y - groundLevel(s.xz)); // (darker towards the bottom)
+    vec3 flames = (ruined && r.y < 0.12) ? vec3(3.2, 1.15, 0.28)*(0.4 + 0.8*noise2(vec2(s.x + s.z, s.y - 6.0*uTime)*0.25 + 9.0*r.x)) : vec3(0.0);
+    return Surface(normal, albedo, flames, 0.0, ruined ? 0.0 : window, pane, 0.06, ruined);
+}
+
+// Color of the ground between the buildings, and how much of it is water. (The position is relative to the center, and pixel is the size of one there)
+vec3 cityGround(in vec2 xz, in vec3 elsewhere, in float pixel, out float water)
+{
+    const vec3 WATER = vec3(0.02, 0.035, 0.04);
+    const vec3 PARK = vec3(0.075, 0.105, 0.04);
+    const vec3 PAVED = vec3(0.22, 0.21, 0.195);
+
+    // Far away, buildings are too small to draw, except as a texture
+    vec3 far = elsewhere;
+    water = 0.0;
+    if (uAroundWidth > 0.0)
+    {
+        vec4 cover = mix(landCover(xz), vec4(0.3, 0.3, 0.0, 0.0), smoothstep(400.0, 2500.0, pixel));
+        float speckle = 0.45*mix(hash2(floor(xz/19.0)), 0.5, smoothstep(6.0, 19.0, pixel)) + 0.35*mix(hash2(floor(xz/43.0) + 7.3), 0.5, smoothstep(14.0, 43.0, pixel))
+                      + 0.3*mix(noise2(xz/260.0), 0.5, smoothstep(90.0, 260.0, pixel)) + 0.3*mix(noise2(xz/900.0 + 3.7), 0.5, smoothstep(300.0, 900.0, pixel));
+        vec3 built = mix(mix(vec3(0.10, 0.10, 0.10), PARK, 0.3), mix(vec3(0.07, 0.065, 0.06), vec3(0.40, 0.37, 0.34), clamp(speckle - 0.15, 0.0, 1.0)), smoothstep(3.0, 14.0, pixel));
+        if (length(xz) < uFlattened.x) built = vec3(0.20, 0.185, 0.165)*(0.6 + 0.8*speckle);
+        water = smoothstep(0.35, 0.65, cover.x);
+        far = mix(mix(built, PARK*(0.7 + 0.6*noise2(xz/130.0))*(0.7 + 0.6*noise2(xz/23.0)), smoothstep(0.3, 0.7, cover.y)), WATER, water);
+    }
+
+    vec2 p = xz/uStructureH + 0.5*vec2(uStructureN.xz) - 0.5;
+    if (any(lessThan(p, vec2(-1.0))) || any(greaterThan(p, vec2(uStructureN.xz)))) return far;
+    vec2 i = floor(p);
+    vec2 f = smoothstep(vec2(0.25), vec2(0.75), p - i);
+    vec3 sum = vec3(0.0);
+    float wet = 0.0;
+    float road = 0.0;
+    for (int n=0; n<4; ++n)
+    {
+        ivec2 o = ivec2(n & 1, n >> 1);
+        ivec2 q = ivec2(i) + o;
+        vec4 color = vec4(far, water);
+        float weight = mix(1.0 - f.x, f.x, float(o.x))*mix(1.0 - f.y, f.y, float(o.y));
+        if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, uStructureN.xz)))
+        {
+            int kind = int(texelFetch(map_sampler, ivec3(q, 0), 0).z + 0.05);
+            color.rgb = (kind == 1) ? vec3(0.075, 0.075, 0.08) : (kind == 2) ? PARK*(0.65 + 0.7*noise2(xz/9.0)) : (kind == 3) ? WATER : (kind == 5) ? vec3(0.13, 0.11, 0.095) : (kind == 6) ? vec3(0.50, 0.43, 0.32) : PAVED;
+            color.a = (kind == 3) ? 1.0 : 0.0;
+            if (kind == 1) road += weight;
+        }
+        sum += weight*color.rgb;
+        wet += weight*color.a;
+    }
+    water = wet;
+
+    // Cars
+    float visible = road*smoothstep(4.0, 1.0, pixel);
+    if (visible > 0.3)
+    {
+        vec2 spot = floor(xz/vec2(2.4, 2.4));
+        float car = hash2(spot);
+        if (car > 0.90) sum = mix(sum, (car > 0.975) ? vec3(0.45) : (car > 0.95) ? vec3(0.03) : (car > 0.935) ? vec3(0.45, 0.28, 0.03) : vec3(0.14, 0.15, 0.17), 0.8*visible);
+    }
+    return sum;
+}
+
+// Find the first building along a ray, before it reaches the ground. Returns whether there is one, how far away it is, and what it is like there
+bool traceCity(in vec3 pos, in vec3 dir, in float tmax, inout float t, out Surface surface)
+{
+    vec3 s = fromCenter(pos);
+    vec3 normal;
+    float hit;
+    ivec3 cell;
+    if (traceStructure(s, dir, tmax, hit, cell, normal))
+    {
+        t = hit;
+        surface = structureSurface(pos + hit*dir, hit, cell, normal);
+        return true;
+    }
+    ivec2 lot;
+    if (uAroundWidth > 0.0 && traceOutskirts(s, dir, min(tmax, min(0.5*uAroundWidth, 0.45*LOT*uResolution.y/uTanHalfFov)), 120, hit, lot, normal))
+    {
+        t = hit;
+        surface = outskirtsSurface(pos + hit*dir, hit, lot, normal);
+        return true;
+    }
+    return false;
 }
 `,
 
-'volume-vertex-shader': `#version 300 es
-precision highp float;
+'render-tonemap': `
+// Combine the image with the bloom, apply the exposure, and convert to display colors
 
-in vec3 Position;
-in vec2 TexCoord;
+in vec2 vTexCoord;
+layout(location = 0) out vec4 color_out;
 
-out vec2 vTexCoord;
+uniform sampler2D image_sampler;
+uniform sampler2D bloom_sampler;
+uniform sampler2D exposure_sampler;
+uniform float uBloom;
+uniform bool  uAutoExposure;
+uniform bool  uFilmic;
+uniform float uExposure;     // in stops
+uniform float uInvGamma;
+uniform float uSaturation;
+uniform float uContrast;
+uniform bool  uTransparent;  // is there no background? (then the result has an alpha channel)
 
-void main() 
+// The AgX transform by Troy Sobotka, in the polynomial form fitted by Benjamin Wrensch (MIT license).
+// Intensely bright colors such as those of fire gracefully approach white, rather than turning into flat saturated patches.
+vec3 agx(in vec3 c)
 {
-    gl_Position = vec4(Position, 1.0);
-    vTexCoord = TexCoord;
-}
-`,
-
-'vorticity-fragment-shader': `#version 300 es
-precision highp float;
-
-// Geometry
-uniform int Nx;
-uniform int Ny;
-uniform int Nz;
-uniform int Ncol;
-uniform vec3 L; // world-space extents of grid (also the upper right corner in world space)
-uniform float dL;
-
-/////// input buffers ///////
-uniform sampler2D Vair_sampler; // 0, vec3 velocity field
-
-/////// output buffers ///////
-layout(location = 0) out vec4 vorticity_output;
-
-vec3 mapFragToVs(in ivec2 frag)
-{
-    // map fragment coord in [W, H] to continuous position of corresponding voxel center in voxel space
-    int iu = frag.x;
-    int iv = frag.y;
-    int row = int(floor(float(iv)/float(Nz)));
-    int col = int(floor(float(iu)/float(Nx)));
-    int i = iu - col*Nx;
-    int j = col + row*Ncol;
-    int k = iv - row*Nz;
-    return vec3(ivec3(i, j, k)) + vec3(0.5);
+    const mat3 inset = mat3(0.842479062253094,  0.0423282422610123, 0.0423756549057051,
+                            0.0784335999999992, 0.878468636469772,  0.0784336,
+                            0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+    c = log2(max(inset*c, vec3(1.0e-10)));
+    c = clamp((c + 12.47393)/(4.026069 + 12.47393), 0.0, 1.0);
+    vec3 c2 = c*c;
+    vec3 c4 = c2*c2;
+    return 15.5*c4*c2 - 40.14*c4*c + 31.96*c4 - 6.868*c2*c + 0.4298*c2 + 0.1191*c - 0.00232;
 }
 
-ivec2 mapVsToFrag(in ivec3 vsP)
+vec3 agxOutset(in vec3 c)
 {
-    // map integer voxel space coords to the corresponding fragment coords in [W, H]
-    int i = vsP.x;
-    int j = vsP.y;
-    int k = vsP.z;
-    int row = int(floor(float(j)/float(Ncol)));
-    int col = j - row*Ncol;
-    int iu = col*Nx + i;
-    int iv = row*Nz + k;
-    return ivec2(iu, iv);
-}
-
-vec3 curl_v(in ivec3 vsXi)
-{
-    int ix = vsXi.x;
-    int iy = vsXi.y;
-    int iz = vsXi.z;
-    ivec3 X_ip = ivec3(min(ix+1, Nx-1), iy, iz);
-    ivec3 X_in = ivec3(max(ix-1,    0), iy, iz);
-    ivec3 X_jp = ivec3(ix, min(iy+1, Ny-1), iz);
-    ivec3 X_jn = ivec3(ix, max(iy-1,    0), iz);
-    ivec3 X_kp = ivec3(ix, iy, min(iz+1, Nz-1));
-    ivec3 X_kn = ivec3(ix, iy, max(iz-1,    0));
-
-    // Get velocity values on stencil
-    vec3 v_xp = texelFetch(Vair_sampler, mapVsToFrag(X_ip), 0).rgb;
-    vec3 v_xn = texelFetch(Vair_sampler, mapVsToFrag(X_in), 0).rgb;
-    vec3 v_yp = texelFetch(Vair_sampler, mapVsToFrag(X_jp), 0).rgb;
-    vec3 v_yn = texelFetch(Vair_sampler, mapVsToFrag(X_jn), 0).rgb;
-    vec3 v_zp = texelFetch(Vair_sampler, mapVsToFrag(X_kp), 0).rgb;
-    vec3 v_zn = texelFetch(Vair_sampler, mapVsToFrag(X_kn), 0).rgb;
-
-    // Construct components of curl(v)
-    float inv2dL = 0.5/dL;
-    float dvy_dx = (v_xp.y - v_xn.y) * inv2dL;
-    float dvz_dx = (v_xp.z - v_xn.z) * inv2dL;
-    float dvx_dy = (v_yp.x - v_yn.x) * inv2dL;
-    float dvz_dy = (v_yp.z - v_yn.z) * inv2dL;
-    float dvx_dz = (v_zp.x - v_zn.x) * inv2dL;
-    float dvy_dz = (v_zp.y - v_zn.y) * inv2dL;
-    vec3 curl = vec3(dvz_dy - dvy_dz, dvx_dz - dvz_dx, dvy_dx - dvx_dy);
-    return curl;
+    const mat3 outset = mat3( 1.19687900512017,   -0.0528968517574562, -0.0529716355144438,
+                             -0.0980208811401368,  1.15190312990417,   -0.0980434501171241,
+                             -0.0990297440797205, -0.0989611768448433,  1.15107367264116);
+    return outset*c;
 }
 
 void main()
 {
-    // Compute vorticity
-    ivec2 frag = ivec2(gl_FragCoord.xy);
-    ivec3 vsX = ivec3(floor(mapFragToVs(frag)));
-    vec3 vorticity = curl_v(vsX);
-    vorticity_output = vec4(vorticity, 0.0);
+    vec4 image = texture(image_sampler, vTexCoord);
+    vec3 c = image.rgb;
+    if (uBloom > 0.0) c = mix(c, texture(bloom_sampler, vTexCoord).rgb, uBloom);
+
+    if (uFilmic)
+    {
+        float exposure = uExposure;
+        if (uAutoExposure) exposure += log2(0.18) - texelFetch(exposure_sampler, ivec2(0), 0).x/log(2.0);
+        c = agx(c*exp2(exposure));
+        c = pow(max(c, vec3(0.0)), vec3(uContrast));
+        float Y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        c = agxOutset(Y + uSaturation*(c - Y));
+    }
+    else
+    {
+        c = exp2(uExposure)*pow(c, vec3(uInvGamma));
+        c = c/(1.0 + c);
+        float mean = (c.r + c.g + c.b)/3.0;
+        vec3 d = c - mean;
+        c = mean + sign(d)*pow(abs(d), vec3(1.0/uSaturation));
+    }
+
+    // Light which the volume gives out also has to cover the background somewhat, or it would be lost
+    if (uTransparent)
+    {
+        c = clamp(c, 0.0, 1.0);
+        float alpha = clamp(max(image.a, max(c.r, max(c.g, c.b))), 0.0, 1.0);
+        color_out = vec4(c/max(alpha, 1.0e-3), alpha);
+        return;
+    }
+
+    // Dither, to hide the steps between display levels in smooth gradients
+    float noise = fract(52.9829189*fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    color_out = vec4(c + (noise - 0.5)/255.0, 1.0);
 }
 `,
 
-'vorticity-vertex-shader': `#version 300 es
-precision highp float;
+'render-view': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Shared by the passes which draw the image (render-scene and render-volume): the camera, and the air between it and whatever it sees
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 
-in vec3 Position;
-in vec2 TexCoord;
+uniform vec2  uResolution;
+uniform vec3  uCamPos;
+uniform vec3  uCamDir;
+uniform vec3  uCamX;
+uniform vec3  uCamY;
+uniform float uTanHalfFov;
+uniform int   uSampleIndex;
+uniform bool  uTransparent;        // leave out the background, and store the opacity of the volume
 
-void main() 
+uniform vec3  uAirScattering;      // extinction by the air at the ground, for each color, per meter
+uniform float uHazeExtinction;     // the same for haze (both are zero if there is none)
+
+uint rngState;
+
+float rand()
 {
-    gl_Position = vec4(Position, 1.0);
+    // PCG, see "Hash Functions for GPU Rendering", Jarzynski & Olano (2020)
+    rngState = rngState*747796405u + 2891336453u;
+    uint w = ((rngState >> ((rngState >> 28u) + 4u)) ^ rngState)*277803737u;
+    w = (w >> 22u) ^ w;
+    return float(w >> 8u)/16777216.0;
+}
+
+// Direction of the ray through this pixel. It is jittered for antialiasing (in the same way by both passes)
+vec3 cameraRay()
+{
+    rngState = (uint(gl_FragCoord.x)*1973u + uint(gl_FragCoord.y)*9277u + uint(uSampleIndex)*26699u) | 1u;
+    rand();
+    vec2 ndc = 2.0*(floor(gl_FragCoord.xy) + vec2(rand(), rand()))/uResolution - 1.0;
+    return normalize(uCamDir + uTanHalfFov*(ndc.x*uResolution.x/uResolution.y*uCamX + ndc.y*uCamY));
+}
+
+// Integral along part of a ray of something whose density falls off exponentially with height
+float column(in float height, in float slope, in float t, in float scale)
+{
+    float a = slope*t/scale;
+    return exp(-max(0.0, height)/scale)*t*(abs(a) < 1.0e-3 ? 1.0 - 0.5*a : (1.0 - exp(-clamp(a, -60.0, 60.0)))/a);
+}
+
+// Fraction of light (of each color) which gets through the air between two points. The air thins out with height, and the haze sooner
+vec3 airTransmittance(in vec3 pos, in vec3 dir, in float t)
+{
+    float height = pos.y - uVolMin.y;
+    return exp(-uAirScattering*column(height, dir.y, t, 8.0e3) - uHazeExtinction*column(height, dir.y, t, 1.2e3));
+}
+
+// What can be seen through an infinite distance of haze, in a given direction. Nearer things fade towards this
+vec3 horizonRadiance(in vec3 dir)
+{
+    return skyRadiance(normalize(vec3(dir.x, 0.012*length(dir.xz), dir.z)));
 }
 `,
 
+'render-volume': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Draws the gas: march a ray through the volume for each pixel, in front of what was drawn by render-scene.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+layout(location = 0) out vec4 radiance_out;
+
+uniform float uBlend;              // weight of this sample relative to those accumulated so far
+uniform sampler2D radiance_sampler;
+uniform sampler2D scene_sampler;   // the radiance of whatever is behind the gas, and its distance
+
+uniform float uVoxel;              // size of the finest voxels
+uniform float uStepSize;           // in units of that
+uniform int   uShadowSteps;        // number of extra samples towards the sun at full resolution
+uniform float uAnisotropy;
+uniform ivec3 uFluenceN;           // resolution of the table of indirect light
+
+// Fraction of sunlight reaching a point in the volume. Very close to it, sample the medium at full
+// resolution to resolve the self-shadowing of small features, beyond that use the table.
+vec3 sunlightAt(in vec3 pos, in float xi)
+{
+    vec3 depth = vec3(0.0);
+    float t = 0.0;
+    float dt = 0.75*uVoxel;
+    for (int n=0; n<uShadowSteps; ++n)
+    {
+        vec3 extinction, scattering, emission;
+        evaluateMedium((pos + (t + xi*dt)*uSunDir - uVolMin)/uL, extinction, scattering, emission);
+        depth += dt*extinction;
+        t += dt;
+        dt *= 1.8;
+    }
+    return exp(-depth)*sunTransmittance(pos + t*uSunDir);
 }
+
+float brightness(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
+
+// Indirect light reaching a point, relative to that in the table. The table is too coarse to contain the shading of small features, so look for
+// whatever is in the way close by, in the direction from which most of the light comes
+float shelter(in vec3 pos, in vec3 uvw, in float mean, in float xi)
+{
+    vec2 e = vec2(1.0, 0.0);
+    vec3 n = 1.0/vec3(uFluenceN);
+    vec3 change = vec3(brightness(uvw + e.xyy*n) - brightness(uvw - e.xyy*n), brightness(uvw + e.yxy*n) - brightness(uvw - e.yxy*n), brightness(uvw + e.yyx*n) - brightness(uvw - e.yyx*n));
+    float steepness = length(change);
+    float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
+    if (directed < 0.02) return 1.0;
+    vec3 dir = change/steepness;
+    float depth = 0.0;
+    float t = 0.0;
+    float dt = 1.2*uVoxel;
+    for (int i=0; i<4; ++i)
+    {
+        vec3 extinction, scattering, emission;
+        evaluateMedium((pos + (t + xi*dt)*dir - uVolMin)/uL, extinction, scattering, emission);
+        depth += dt*dot(extinction, vec3(1.0/3.0));
+        t += dt;
+        dt *= 2.0;
+    }
+    return mix(1.0, 0.15 + 1.6*exp(-0.35*depth), 0.8*directed);
+}
+
+void main()
+{
+    init();
+    vec3 dir = cameraRay();
+    vec3 pos = uCamPos;
+    vec4 behind = texelFetch(scene_sampler, ivec2(gl_FragCoord.xy), 0);
+
+    vec3 L = vec3(0.0);
+    vec3 Tr = vec3(1.0);
+    float meanDepth = 0.0;
+    float meanWeight = 0.0;
+    float t0, t1;
+    bool hit = intersectBox(pos, dir, uVolMin, uVolMax, t0, t1);
+    t0 = max(t0, 0.0);
+    t1 = min(t1, behind.a);
+    if (hit && t1 > t0)
+    {
+        float phase = phaseFunction(dot(dir, uSunDir), uAnisotropy);
+        float h = uStepSize*uVoxel;
+        float hLight = uL.x/float(uLightN.x);
+        float t = t0;
+        float dt = h*rand();
+        for (int n=0; n<1024; ++n)
+        {
+            if (t >= t1) break;
+
+            // Take large steps through empty space
+            vec3 uvw = (pos + t*dir - uVolMin)/uL;
+            if (textureLod(extinction_sampler, uvw, 3.0).a < 1.0e-5)
+            {
+                t += 3.0*hLight;
+                dt = h*rand();
+                continue;
+            }
+
+            dt = min(dt, t1 - t);
+            float xi = rand();
+            vec3 p = pos + (t + xi*dt)*dir;
+            uvw = (p - uVolMin)/uL;
+            vec3 extinction, scattering, emission;
+            evaluateMedium(uvw, extinction, scattering, emission);
+            float hidden = crevice;
+            float density = max(extinction.x, max(extinction.y, extinction.z));
+            if (density + dot(emission, vec3(1.0)) > 0.0)
+            {
+                vec3 source = emission;
+                if (density > 0.0)
+                {
+                    vec3 sunlight = uSunLight*sunlightAt(p, xi);
+                    vec3 fluence = uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb;
+                    if (uShadowSteps > 2) fluence *= exp(-1.5*hidden)*shelter(p, uvw, dot(fluence, vec3(1.0/3.0)), xi);
+                    source += scattering*(phase*sunlight + fluence/(4.0*PI_));
+                }
+                vec3 dTr = exp(-extinction*dt);
+                vec3 weight = Tr*mix((1.0 - dTr)/max(extinction, vec3(1.0e-12)), vec3(dt), lessThan(extinction*dt, vec3(1.0e-4)));
+                L += weight*source;
+                float w = dot(Tr*(1.0 - dTr), vec3(1.0)) + 1.0e-6;
+                meanDepth += w*t;
+                meanWeight += w;
+                Tr *= dTr;
+                if (max(Tr.x, max(Tr.y, Tr.z)) < 0.003) { Tr = vec3(0.0); break; }
+            }
+            t += dt;
+
+            // Take smaller steps through dense regions to resolve their surfaces, and larger ones once most of the light is blocked
+            dt = h*clamp(0.6/max(1.0e-6, density*h), 0.3, 1.0)*mix(3.0, 1.0, max(Tr.x, max(Tr.y, Tr.z)));
+        }
+    }
+
+    // Haze between the camera and the gas
+    vec3 opacity = 1.0 - Tr;
+    if (meanWeight > 0.0)
+    {
+        vec3 clear = airTransmittance(pos, dir, meanDepth/meanWeight);
+        L = L*clear + (1.0 - clear)*opacity*horizonRadiance(dir);
+    }
+    L += Tr*behind.rgb;
+
+    L = clamp(L, vec3(0.0), vec3(6.0e4));
+    if (any(isnan(L))) L = vec3(0.0);
+    float alpha = (uTransparent && behind.a > 1.0e8) ? dot(opacity, vec3(1.0/3.0)) : 1.0;
+    vec4 previous = texelFetch(radiance_sampler, ivec2(gl_FragCoord.xy), 0);
+    radiance_out = mix(previous, vec4(L, alpha), uBlend);
+}
+`,
+
+'sim-activity': `
+// In each voxel of the coarse grid: how visible is the gas (i.e. its optical depth, plus its brightness relative to
+// daylight)? And its optical depth alone.
+
+uniform float uLightLevel;
+
+void kernel(in ivec3 X, out vec4 activity_out)
+{
+    vec3 extinction, scattering, emission;
+    evaluateMedium((vec3(X) + 0.5)/vec3(uN), extinction, scattering, emission);
+    float depth = uDL*dot(extinction, vec3(1.0/3.0));
+    activity_out = vec4(min(3.0*depth + uDL*dot(emission, vec3(1.0))/uLightLevel, 6.0e4), min(depth, 6.0e4), 0.0, 0.0);
+}
+`,
+
+'sim-advect-scalars': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// First stage of scalar advection (temperature, and optionally the absorption and scattering of the medium).
+// This is compiled in two versions: for the regular grid, and for the bricks of the sparse fine grid.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D back_sampler;
+uniform sampler3D T_sampler;
+#ifdef BRICKS
+uniform sampler3D pool_sampler;
+uniform usampler3D table_sampler;
+#else
+const int uScale = 1;
+#endif
+
+#ifdef HAS_MEDIUM
+uniform sampler3D absorption_sampler;
+uniform sampler3D scattering_sampler;
+
+void kernel(in ivec3 X, out vec4 T_out, out vec4 absorption_out, out vec4 scattering_out)
+#else
+void kernel(in ivec3 X, out vec4 T_out)
+#endif
+{
+    vec3 invN = 1.0/vec3(uN);
+    vec3 x = (vec3(X) + 0.5)/float(uScale);
+    vec3 p = x + textureLod(back_sampler, x*invN, 0.0).xyz;
+#ifdef HAS_TURBULENCE
+    p -= turbulentDisplacement(x);
+#endif
+
+#ifdef AMBIENT_INFLOW
+    // Fluid which entered through an open side (or which the domain just expanded over) is undisturbed
+    if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(uN))))
+    {
+        vec3 v = vec3(0.0);
+        vec4 T = vec4(0.0);
+        vec3 medium = vec3(0.0);
+        vec3 mediumAlbedo = vec3(0.0);
+        initial_conditions(x*uDL, uL, uDL/float(uScale), v, T, medium, mediumAlbedo);
+        T_out = packFields(T, x.y*uDL);
+    #ifdef HAS_MEDIUM
+        absorption_out = vec4(medium*(1.0 - mediumAlbedo), 0.0);
+        scattering_out = vec4(medium*mediumAlbedo, 0.0);
+    #endif
+        return;
+    }
+#endif
+
+#ifdef BRICKS
+    T_out = toHalf(sampleBricks(pool_sampler, table_sampler, T_sampler, p));
+#else
+    T_out = toHalf(textureLod(T_sampler, p*invN, 0.0));
+#endif
+#ifdef HAS_MEDIUM
+    absorption_out = toHalf(textureLod(absorption_sampler, p*invN, 0.0));
+    scattering_out = toHalf(textureLod(scattering_sampler, p*invN, 0.0));
+#endif
+}
+`,
+
+'sim-advect-velocity': `
+// First stage of velocity advection: semi-Lagrangian, i.e. look up the velocity where the flow came from.
+
+uniform sampler3D V_sampler;     // velocity at the start of the step
+uniform sampler3D back_sampler;  // backward displacements
+
+void kernel(in ivec3 X, out vec4 V_out)
+{
+    vec3 invN = 1.0/vec3(uN);
+    vec3 xu = vec3(X) + vec3(0.0, 0.5, 0.5);
+    vec3 xv = vec3(X) + vec3(0.5, 0.0, 0.5);
+    vec3 xw = vec3(X) + vec3(0.5, 0.5, 0.0);
+    vec3 pu = xu + textureLod(back_sampler, xu*invN, 0.0).xyz;
+    vec3 pv = xv + textureLod(back_sampler, xv*invN, 0.0).xyz;
+    vec3 pw = xw + textureLod(back_sampler, xw*invN, 0.0).xyz;
+    V_out = toHalf(vec4(textureLod(V_sampler, (pu + vec3(0.5, 0.0, 0.0))*invN, 0.0).x,
+                 textureLod(V_sampler, (pv + vec3(0.0, 0.5, 0.0))*invN, 0.0).y,
+                 textureLod(V_sampler, (pw + vec3(0.0, 0.0, 0.5))*invN, 0.0).z, 0.0));
+}
+`,
+
+'sim-billows': `
+// A tiling pattern of rounded bumps with creases between them, like the surface of a cauliflower. This is the height of a crowd of
+// overlapping balls of various sizes, at three scales: with 8, 16 and 32 of them across the texture. See billows.glsl for its use.
+
+uvec3 random(in ivec3 cell, in int count, in int seed)
+{
+    uvec3 q = uvec3((cell % count + count) % count) + uvec3(seed*131 + 17, seed*57 + 5, seed*23 + 11);
+    // PCG3D, see "Hash Functions for GPU Rendering", Jarzynski & Olano (2020)
+    q = q*1664525u + 1013904223u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    q ^= q >> 16u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    return q;
+}
+
+float height(in vec3 uvw, in int count, in int seed)
+{
+    vec3 p = uvw*float(count);
+    ivec3 i = ivec3(floor(p));
+    float highest = 0.0;
+    for (int k=-1; k<=1; ++k)
+    for (int j=-1; j<=1; ++j)
+    for (int i0=-1; i0<=1; ++i0)
+    {
+        ivec3 cell = i + ivec3(i0, j, k);
+        uvec3 q = random(cell, count, seed);
+        vec3 d = p - vec3(cell) - vec3(q >> 8u)/16777216.0;
+        float radius = 0.62 + 0.38*float((q.x ^ q.y) & 255u)/255.0;
+        highest = max(highest, radius*radius - dot(d, d));
+    }
+    return sqrt(highest);
+}
+
+void kernel(in ivec3 X, out vec4 billows_out)
+{
+    vec3 uvw = (vec3(X) + 0.5)/128.0;
+    billows_out = vec4(height(uvw, 8, 1), height(uvw, 16, 2), height(uvw, 32, 3), 1.0);
+}
+`,
+
+'sim-budget': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Adds up the heat in the gas. The advection scheme keeps the edges of the cloud sharp, but at a price: it slightly increases the total, step after
+// step, so that the cloud would rise too fast. This finds out by how much (see Solver.updateBudget), for which it needs
+// the sum along each row of voxels of the following (written to a 2D image, to be read back by the CPU):
+//
+//   red:    the lightness of the gas (see atmosphere.glsl), which is proportional to its excess heat per unit volume
+//   green:  the rate at which that should be changing, due to heating, rising, and gas leaving the domain
+//   blue:   how much of it is where hot and cold gas are mixing, which is where the errors are made
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D T_sampler;
+uniform sampler3D V_sampler;
+uniform sampler3D heating_sampler;
+layout(location = 0) out vec4 budget_out;
+
+void main()
+{
+    ivec2 ij = ivec2(gl_FragCoord.xy);
+    float height = (float(ij.y) + 0.5)*uDL;
+    float ambient = airTemperature(height);
+    float cooling = risingCools(height, 0.0)/ambient;
+    float expansion = uGravity/(1.4*GAS_CONSTANT*ambient);
+    vec3 sum = vec3(0.0);
+    for (int k=0; k<uN.z; ++k)
+    {
+        ivec3 X = ivec3(ij, k);
+        float b = texelFetch(T_sampler, X, 0).x;
+        vec3 v = texelFetch(V_sampler, X, 0).xyz;
+        float change = texelFetch(heating_sampler, X, 0).x + v.y*(b*expansion - (1.0 - b)*cooling);
+        vec3 outwards = max(-v, vec3(0.0))*vec3(equal(X, ivec3(0)))*vec3(uOpenLo) + max(v, vec3(0.0))*vec3(equal(X, uN - 1))*vec3(uOpenHi);
+        change -= b*(outwards.x + outwards.y + outwards.z)/uDL;
+        sum += vec3(b, change, max(0.0, b*(1.0 - b)));
+    }
+    budget_out = vec4(sum, 1.0);
+}
+`,
+
+'sim-coefficients': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Coefficients of the pressure equation, on the lower faces of each voxel:
+//
+//   aperture:     fraction of the face which is not covered by a collider, estimated from the SDF. Allowing this to vary
+//                 continuously gives smooth colliders rather than staircases, see "A Fast Variational Framework for
+//                 Accurate Solid-Fluid Coupling", Batty, Bertails & Bridson (2007).
+//   coefficient:  aperture/density. Hot gas is much lighter than cold, so the same pressure gradient accelerates it more.
+//
+// In SI units this also allows for rising gas to expand as the pressure of the atmosphere falls. What is conserved is then its volume
+// times airCompression(height), and the coefficient includes further factors which keep the equation symmetric (and energy conserved):
+//   "Energy Conservation and Gravity Waves in Sound-proof Treatments of Stellar Interiors", Brown, Vasil & Zweibel (2012)
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D T_sampler;
+#ifdef HAS_MEDIUM
+uniform sampler3D absorption_sampler;
+uniform sampler3D scattering_sampler;
+#endif
+
+// Distance from the nearest solid obstacle, or the ground
+float solidSDF(in vec3 wsP)
+{
+    float distance = collisionSDF(wsP, uTime, uL, uDL);
+#ifdef HAS_STRUCTURE
+    distance = min(distance, 0.9*(wsP.y - groundLevel(wsP.xz - 0.5*uL.xz)));
+#endif
+    return distance;
+}
+
+float aperture(in vec3 x)
+{
+    float a = clamp(0.5 + solidSDF(x*uDL)/uDL, 0.0, 1.0);
+    return (a < 0.05) ? 0.0 : floor(a*255.0 + 0.5)/255.0; // (exactly as it will be stored)
+}
+
+float density(in vec3 x)
+{
+#ifdef HAS_DENSITY
+    x = clamp(x, vec3(0.5), vec3(uN) - 0.5);
+    vec4 T = unpackFields(textureLod(T_sampler, x/vec3(uN), 0.0), x.y*uDL);
+    #ifdef HAS_MEDIUM
+    vec3 medium = textureLod(absorption_sampler, x/vec3(uN), 0.0).rgb + textureLod(scattering_sampler, x/vec3(uN), 0.0).rgb;
+    #else
+    vec3 medium = vec3(0.0);
+    #endif
+    return max(1.0e-2, fluidDensity(x*uDL, uTime, uL, uDL, T, medium));
+#else
+    return 1.0;
+#endif
+}
+
+float stratification(in float height)
+{
+#ifdef SI_UNITS
+    // i.e. the square of airCompression, over the density relative to that at the ground
+    return pow(airPressure(height)/uAirPressure, 3.0/7.0)*airTemperature(height)/uAirTemperature;
+#else
+    return 1.0;
+#endif
+}
+
+void kernel(in ivec3 X, out vec4 coefficient_out, out vec4 aperture_out)
+{
+    vec3 c = vec3(X) + 0.5;
+    vec3 a = vec3(aperture(c - vec3(0.5, 0.0, 0.0)),
+                  aperture(c - vec3(0.0, 0.5, 0.0)),
+                  aperture(c - vec3(0.0, 0.0, 0.5)));
+
+    // Obstacles which reach the edge of the domain also keep out the gas beyond it (however small the gap above a thin floor)
+    vec3 first = vec3(equal(X, uOpenLo))*vec3(uOpenLo);
+    vec3 last = vec3(equal(X, uN - uOpenHi))*vec3(uOpenHi);
+    if (dot(first + last, vec3(1.0)) > 0.0)
+    {
+        vec3 outside = vec3(solidSDF((c - vec3(1.0, 0.0, 0.0))*uDL), solidSDF((c - vec3(0.0, 1.0, 0.0))*uDL), solidSDF((c - vec3(0.0, 0.0, 1.0))*uDL));
+        a *= 1.0 - first*vec3(lessThan(outside, vec3(0.0)));
+        if (solidSDF(c*uDL) < 0.0) a *= 1.0 - last;
+    }
+
+    float rho = density(c);
+    vec3 rhoFace = 0.5*vec3(rho + density(c - vec3(1.0, 0.0, 0.0)),
+                            rho + density(c - vec3(0.0, 1.0, 0.0)),
+                            rho + density(c - vec3(0.0, 0.0, 1.0)));
+    float s = stratification(c.y*uDL);
+    coefficient_out = vec4(a*vec3(s, stratification(float(X.y)*uDL), s)/rhoFace, 0.0);
+    aperture_out = vec4(a, solidSDF(c*uDL) < 0.0 ? 0.0 : 1.0);
+}
+`,
+
+'sim-common': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Shared by all the simulation kernels.
+//
+// The grid is staggered (marker-and-cell). With h the voxel size, and voxel (i, j, k) having its center at
+// (i+1/2, j+1/2, k+1/2)*h, the components of the velocity texel (i, j, k) live on the lower faces of the voxel:
+//
+//      V.x  at  (i,     j+1/2, k+1/2)*h
+//      V.y  at  (i+1/2, j,     k+1/2)*h
+//      V.z  at  (i+1/2, j+1/2, k    )*h
+//
+// while pressure and all the advected scalars live at voxel centers.
+// Positions named x below are in "voxel units", i.e. x = wsP/h, so the domain is the box [0, uN].
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform ivec3 uN;       // resolution of the velocity and pressure grid
+uniform vec3  uL;       // world-space extents of the grid
+uniform float uDL;      // world-space voxel size (h)
+uniform ivec3 uOpenLo;  // per axis: 1 if the lower side of the domain is open, 0 if it is a solid wall
+uniform ivec3 uOpenHi;  // per axis: 1 if the upper side of the domain is open, 0 if it is a solid wall
+uniform float uTime;
+uniform float uDt;
+
+// These can be used by user programs:
+#define timestep uDt
+float pressure_ratio = 1.0;  // pressure of the gas, relative to the undisturbed air (this only varies during a blast)
+
+// Trilinearly interpolated velocity at any point (the offsets account for the staggering)
+vec3 sampleVelocity(in sampler3D V, in vec3 x)
+{
+    vec3 invN = 1.0/vec3(uN);
+    return vec3(textureLod(V, (x + vec3(0.5, 0.0, 0.0))*invN, 0.0).x,
+                textureLod(V, (x + vec3(0.0, 0.5, 0.0))*invN, 0.0).y,
+                textureLod(V, (x + vec3(0.0, 0.0, 0.5))*invN, 0.0).z);
+}
+
+// Round to the nearest value which a 16-bit float can represent. Graphics hardware may round towards zero when writing to
+// half float textures. The loss is tiny, but always in the same direction, so over many steps it would slow the flow down.
+vec4 toHalf(in vec4 v)
+{
+#ifdef CPU
+    return v; // (this is already done when writing)
+#else
+    return uintBitsToFloat((floatBitsToUint(v) + 0x1000u) & 0xffffe000u);
+#endif
+}
+`,
+
+'sim-coordinates': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Advect the coordinates used to look up the noise (stored as offsets from the position of each voxel), so that the pattern moves
+// along with the gas. Over time the flow stretches the coordinates out of shape, so there are two
+// sets which are reset alternately, and faded in and out to hide this, as in:
+//   "Advected Textures", Neyret (2003)
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D back_sampler;
+uniform sampler3D W_sampler;
+uniform sampler3D offsets0_sampler;
+uniform sampler3D offsets1_sampler;
+uniform vec2 uKeep;   // zero for the set to be reset, otherwise one
+
+// (There is also room here for the strength of the vortices at each voxel, which are wanted at the same time)
+
+void kernel(in ivec3 X, out vec4 offsets0_out, out vec4 offsets1_out)
+{
+    vec3 back = texelFetch(back_sampler, X, 0).xyz;
+    vec3 uvw = (vec3(X) + 0.5 + back)/vec3(uN);
+    offsets0_out = toHalf(vec4(uKeep.x*(textureLod(offsets0_sampler, uvw, 0.0).xyz + back), texelFetch(W_sampler, X, 0).w));
+    offsets1_out = toHalf(vec4(uKeep.y*(textureLod(offsets1_sampler, uvw, 0.0).xyz + back), 0.0));
+}
+`,
+
+'sim-correct-scalars': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Second stage of scalar advection (MacCormack, see sim-correct-velocity.glsl), then apply the user's sources.
+// This is compiled in two versions: for the regular grid, and for the bricks of the sparse fine grid.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D V_sampler;
+uniform sampler3D back_sampler;
+uniform sampler3D forward_sampler;
+uniform sampler3D T_sampler;    // at the start of the step
+uniform sampler3D T1_sampler;   // result of the first stage
+#ifdef BRICKS
+uniform sampler3D pool_sampler;
+uniform usampler3D table_sampler;
+uniform sampler3D pool1_sampler;
+uniform usampler3D table1_sampler;
+uniform sampler3D T2_sampler;   // updated coarse field
+uniform bool uBlast;            // is the coarse temperature that of compressible gas, calculated separately?
+uniform float uHeatSmoothing;   // fraction of any detail in the temperature to remove
+#else
+const int uScale = 1;
+#endif
+#ifdef HAS_MEDIUM
+uniform sampler3D absorption_sampler;
+uniform sampler3D scattering_sampler;
+uniform sampler3D absorption1_sampler;
+uniform sampler3D scattering1_sampler;
+#endif
+
+#ifdef SI_UNITS
+uniform float uExcessHeat;      // fraction of the heat in mixing gas to remove, see sim-budget.glsl
+#endif
+
+// Limit a value to the range of the 8 texels surrounding a point, i.e. those interpolated by the first stage
+vec4 limit(in vec4 q, in sampler3D Q, in ivec3 a, in ivec3 b)
+{
+    vec4 q000 = texelFetch(Q, a, 0);
+    vec4 q100 = texelFetch(Q, ivec3(b.x, a.y, a.z), 0);
+    vec4 q010 = texelFetch(Q, ivec3(a.x, b.y, a.z), 0);
+    vec4 q110 = texelFetch(Q, ivec3(b.x, b.y, a.z), 0);
+    vec4 q001 = texelFetch(Q, ivec3(a.x, a.y, b.z), 0);
+    vec4 q101 = texelFetch(Q, ivec3(b.x, a.y, b.z), 0);
+    vec4 q011 = texelFetch(Q, ivec3(a.x, b.y, b.z), 0);
+    vec4 q111 = texelFetch(Q, b, 0);
+    vec4 lo = min(min(min(q000, q100), min(q010, q110)), min(min(q001, q101), min(q011, q111)));
+    vec4 hi = max(max(max(q000, q100), max(q010, q110)), max(max(q001, q101), max(q011, q111)));
+    return clamp(q, lo, hi);
+}
+
+vec4 correct(in sampler3D Q0, in sampler3D Q1, in ivec3 X, in vec3 x, in vec3 back, in vec3 forward)
+{
+    vec4 q0  = texelFetch(Q0, X, 0);
+    vec4 q1  = texelFetch(Q1, X, 0);
+    vec4 q0r = textureLod(Q1, (x + forward)/vec3(uN), 0.0);
+    ivec3 a = ivec3(floor(x + back - 0.5));
+    return limit(q1 + 0.5*(q0 - q0r), Q0, clamp(a, ivec3(0), uN - 1), clamp(a + 1, ivec3(0), uN - 1));
+}
+
+#ifdef BRICKS
+vec4 correctBricks(in ivec3 X, in vec3 x, in vec3 back, in vec3 forward)
+{
+    vec4 q1 = texelFetch(pool1_sampler, brickTexel, 0);
+
+    // If the flow came from somewhere that was not stored at high resolution, there is no detail to recover
+    vec3 P = clamp((x + back)*float(uScale), vec3(0.0), vec3(uN*uScale));
+    ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+    uvec4 tile = findBrick(table_sampler, brick);
+    if (tile.a == 0u) return q1;
+
+    vec4 q0  = fetchBricks(pool_sampler, table_sampler, T_sampler, X);
+    vec4 q0r = sampleBricks(pool1_sampler, table1_sampler, T1_sampler, x + forward);
+    ivec3 a = ivec3(tile.xyz)*TILE + 1 - brick*BRICK + ivec3(floor(P - 0.5));
+    return limit(q1 + 0.5*(q0 - q0r), pool_sampler, a, a + 1);
+}
+#endif
+
+// In SI units, T.r is the temperature relative to the undisturbed air at the same height. Gas expands in proportion as it is heated,
+// at a rate which is recorded for use when solving for the pressure.
+#if defined(SI_UNITS) && !defined(BRICKS)
+    #define RECORD_HEATING
+#endif
+
+#if defined(HAS_MEDIUM) && defined(RECORD_HEATING)
+void kernel(in ivec3 X, out vec4 T_out, out vec4 absorption_out, out vec4 scattering_out, out vec4 heating_out)
+#elif defined(HAS_MEDIUM)
+void kernel(in ivec3 X, out vec4 T_out, out vec4 absorption_out, out vec4 scattering_out)
+#elif defined(RECORD_HEATING)
+void kernel(in ivec3 X, out vec4 T_out, out vec4 heating_out)
+#else
+void kernel(in ivec3 X, out vec4 T_out)
+#endif
+{
+    vec3 invN = 1.0/vec3(uN);
+    vec3 x = (vec3(X) + 0.5)/float(uScale);
+    vec3 back    = textureLod(back_sampler,    x*invN, 0.0).xyz;
+    vec3 forward = textureLod(forward_sampler, x*invN, 0.0).xyz;
+#ifdef HAS_TURBULENCE
+    vec3 displacement = turbulentDisplacement(x);
+    back -= displacement;
+    forward += displacement;
+#endif
+
+    // Fluid which just entered has no history to correct with
+    vec3 p = x + back;
+    bool entered = any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(uN)));
+
+#ifdef BRICKS
+    vec4 T = entered ? texelFetch(pool1_sampler, brickTexel, 0) : correctBricks(X, x, back, forward);
+#else
+    vec4 T = entered ? texelFetch(T1_sampler, X, 0) : correct(T_sampler, T1_sampler, X, x, back, forward);
+#endif
+#ifdef SI_UNITS
+    T.x -= uExcessHeat*max(0.0, T.x*(1.0 - T.x));
+#endif
+#ifdef HAS_MEDIUM
+    vec3 absorption = entered ? texelFetch(absorption1_sampler, X, 0).rgb : correct(absorption_sampler, absorption1_sampler, X, x, back, forward).rgb;
+    vec3 scattering = entered ? texelFetch(scattering1_sampler, X, 0).rgb : correct(scattering_sampler, scattering1_sampler, X, x, back, forward).rgb;
+#endif
+
+    vec3 wsP = x*uDL;
+    float dL = uDL/float(uScale);
+#ifdef RECORD_HEATING
+    heating_out = vec4(0.0);
+#endif
+    if (collisionSDF(wsP, uTime, uL, dL) >= 0.0)
+    {
+        vec3 v = sampleVelocity(V_sampler, x);
+        vec3 vInflow      = vec3(0.0);
+        vec4 Tinflow      = vec4(0.0);
+        vec3 mediumInflow = vec3(0.0);
+        vec3 mediumAlbedo = vec3(0.5);
+        T = unpackFields(T, wsP.y);
+#ifdef SI_UNITS
+        float ambient = airTemperature(wsP.y);
+        float before = T.r;
+        float rising = v.y;
+#endif
+        inject(wsP, uTime, uL, dL, v, vInflow, T, Tinflow, mediumInflow, mediumAlbedo);
+        T += uDt*Tinflow;
+#ifdef SI_UNITS
+    #ifdef RECORD_HEATING
+        heating_out.x = clamp(log(max(0.2, (ambient + T.r)/max(50.0, ambient + before))), -0.3, 0.3)/uDt;
+    #endif
+        // Rising gas cools as it expands, by more than the undisturbed air does with height. This is what eventually stops clouds from rising
+        T.r -= uDt*rising*risingCools(wsP.y, T.r);
+#endif
+        T = packFields(T, wsP.y);
+#ifdef HAS_MEDIUM
+        vec3 scatteringInflow = mediumAlbedo*mediumInflow;
+        scattering += uDt*scatteringInflow;
+        absorption += uDt*(mediumInflow - scatteringInflow);
+#endif
+    }
+
+#ifdef BRICKS
+    T.r = mix(T.r, textureLod(T2_sampler, x*invN, 0.0).r, uBlast ? 1.0 : uHeatSmoothing);
+#endif
+    T_out = toHalf(T);
+#ifdef HAS_MEDIUM
+    absorption_out = toHalf(vec4(absorption, 0.0));
+    scattering_out = toHalf(vec4(scattering, 0.0));
+#endif
+}
+`,
+
+'sim-correct-velocity': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Second stage of velocity advection, then add the forces.
+//
+// Advecting the result of the first stage back again should recover the original field. The difference measures the
+// error of the round trip, so subtracting half of it cancels most of the numerical diffusion which otherwise smears
+// away the small vortices. This is the MacCormack scheme of:
+//   "An Unconditionally Stable MacCormack Method", Selle, Fedkiw, Kim, Liu & Rossignac (2008)
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D V_sampler;        // field being advected (see sim-project.glsl)
+uniform sampler3D V1_sampler;       // result of the first stage
+uniform sampler3D back_sampler;     // backward displacements
+uniform sampler3D forward_sampler;  // forward displacements
+uniform sampler3D W_sampler;        // vorticity
+uniform sampler3D P_sampler;        // pressure (of the previous step)
+uniform sampler3D T_sampler;        // temperature
+#ifdef HAS_MEDIUM
+uniform sampler3D absorption_sampler;
+uniform sampler3D scattering_sampler;
+#endif
+uniform float uVorticityScale;
+uniform float uImplicit;            // fraction of the force applied at the end of the step
+uniform float uMomentumKept;        // fraction of the velocity left after drag
+
+#define FETCH(i, j, k, C) texelFetch(V_sampler, clamp(q + ivec3(i, j, k), ivec3(0), uN - 1), 0).C
+
+// Each component has its own macro-generated function, since each lives at different points
+#define CORRECT(NAME, C, OFFSET)                                                                        \\
+float NAME(in vec3 x)                                                                                   \\
+{                                                                                                       \\
+    vec3 invN = 1.0/vec3(uN);                                                                           \\
+    vec3 back    = textureLod(back_sampler,    x*invN, 0.0).xyz;                                        \\
+    vec3 forward = textureLod(forward_sampler, x*invN, 0.0).xyz;                                        \\
+    float v0  = textureLod(V_sampler,  (x + OFFSET)*invN, 0.0).C;                                       \\
+    float v1  = textureLod(V1_sampler, (x + OFFSET)*invN, 0.0).C;                                       \\
+    float v0r = textureLod(V1_sampler, (x + forward + OFFSET)*invN, 0.0).C;                             \\
+    float v = v1 + 0.5*(v0 - v0r);                                                                      \\
+    /* limit to the range of the values interpolated by the first stage, which guarantees stability */  \\
+    ivec3 q = ivec3(floor(x + back + OFFSET - 0.5));                                                    \\
+    vec4 a = vec4(FETCH(0,0,0,C), FETCH(1,0,0,C), FETCH(0,1,0,C), FETCH(1,1,0,C));                      \\
+    vec4 b = vec4(FETCH(0,0,1,C), FETCH(1,0,1,C), FETCH(0,1,1,C), FETCH(1,1,1,C));                      \\
+    vec4 lo = min(a, b);                                                                                \\
+    vec4 hi = max(a, b);                                                                                \\
+    return clamp(v, min(min(lo.x, lo.y), min(lo.z, lo.w)), max(max(hi.x, hi.y), max(hi.z, hi.w)));      \\
+}
+CORRECT(correct_u, x, vec3(0.5, 0.0, 0.0))
+CORRECT(correct_v, y, vec3(0.0, 0.5, 0.0))
+CORRECT(correct_w, z, vec3(0.0, 0.0, 0.5))
+
+vec3 acceleration(in vec3 x)
+{
+    vec3 invN = 1.0/vec3(uN);
+    vec3 uvw = x*invN;
+    vec3 v = sampleVelocity(V1_sampler, x);
+    float P = uDL*texelFetch(P_sampler, clamp(ivec3(x), ivec3(0), uN - 1), 0).x;
+    vec4 T = unpackFields(textureLod(T_sampler, uvw, 0.0), x.y*uDL);
+#ifdef HAS_MEDIUM
+    vec3 medium = textureLod(absorption_sampler, uvw, 0.0).rgb + textureLod(scattering_sampler, uvw, 0.0).rgb;
+#else
+    vec3 medium = vec3(0.0);
+#endif
+    vec3 f = externalForces(x*uDL, uTime, uL, uDL, v, P, T, medium);
+
+    // Vorticity confinement pushes the flow around regions of concentrated vorticity, to counteract their decay:
+    //   "Visual Simulation of Smoke", Fedkiw, Stam & Jensen (2001)
+    if (uVorticityScale > 0.0)
+    {
+        vec3 w = textureLod(W_sampler, uvw, 0.0).xyz;
+        vec3 eta = vec3(textureLod(W_sampler, uvw + vec3(invN.x, 0.0, 0.0), 0.0).w - textureLod(W_sampler, uvw - vec3(invN.x, 0.0, 0.0), 0.0).w,
+                        textureLod(W_sampler, uvw + vec3(0.0, invN.y, 0.0), 0.0).w - textureLod(W_sampler, uvw - vec3(0.0, invN.y, 0.0), 0.0).w,
+                        textureLod(W_sampler, uvw + vec3(0.0, 0.0, invN.z), 0.0).w - textureLod(W_sampler, uvw - vec3(0.0, 0.0, invN.z), 0.0).w);
+        vec3 confinement = cross(eta/(length(eta) + 1.0e-6), w);
+#ifdef SI_UNITS
+        // dimensionally consistent form, so that the scale is a pure number independent of resolution and timestep
+        confinement *= uVorticityScale*uDL*min(length(w), 0.5/uDt);
+#else
+        // (scenes in arbitrary units can ask for more than is stable, so never speed up by more than 2% at a time)
+        confinement *= uVorticityScale*uDL;
+        confinement *= min(1.0, 0.02*length(v)/max(1.0e-12, uDt*length(confinement)));
+#endif
+        f += confinement;
+    }
+    return f;
+}
+
+void kernel(in ivec3 X, out vec4 V_out, out vec4 impulse_out)
+{
+    vec3 xu = vec3(X) + vec3(0.0, 0.5, 0.5);
+    vec3 xv = vec3(X) + vec3(0.5, 0.0, 0.5);
+    vec3 xw = vec3(X) + vec3(0.5, 0.5, 0.0);
+    vec3 impulse = uImplicit*uDt*vec3(acceleration(xu).x, acceleration(xv).y, acceleration(xw).z);
+    V_out = toHalf(vec4(uMomentumKept*vec3(correct_u(xu), correct_v(xv), correct_w(xw)) + impulse, 0.0));
+    impulse_out = toHalf(vec4(impulse, 0.0));
+}
+`,
+
+'sim-divergence': `
+// Right hand side of the pressure equation: the excess of outflow from each voxel over any expansion of the fluid in it
+
+uniform sampler3D V_sampler;
+uniform sampler3D aperture_sampler;
+uniform sampler3D T_sampler;
+uniform float uExpansion;
+#ifdef SI_UNITS
+uniform sampler3D heating_sampler;
+uniform float uHeating;
+#endif
+
+void kernel(in ivec3 X, out vec4 div_out)
+{
+    // The outermost layer of voxels on open sides represents the outside, where the pressure is fixed
+    if (any(lessThan(X, uOpenLo)) || any(greaterThanEqual(X, uN - uOpenHi)))
+    {
+        div_out = vec4(0.0);
+        return;
+    }
+
+    vec4 aLo = texelFetch(aperture_sampler, X, 0);
+    vec3 flowLo = aLo.xyz*texelFetch(V_sampler, X, 0).xyz*vec3(notEqual(X, ivec3(0)));
+    vec3 flowHi = vec3(0.0);
+    const ivec2 e = ivec2(1, 0);
+    if (X.x < uN.x-1) flowHi.x = texelFetch(aperture_sampler, X + e.xyy, 0).x * texelFetch(V_sampler, X + e.xyy, 0).x;
+    if (X.y < uN.y-1) flowHi.y = texelFetch(aperture_sampler, X + e.yxy, 0).y * texelFetch(V_sampler, X + e.yxy, 0).y;
+    if (X.z < uN.z-1) flowHi.z = texelFetch(aperture_sampler, X + e.yyx, 0).z * texelFetch(V_sampler, X + e.yyx, 0).z;
+#ifdef SI_UNITS
+    // (see sim-coefficients.glsl)
+    float compression = airCompression((float(X.y) + 0.5)*uDL);
+    flowLo *= vec3(compression, airCompression(float(X.y)*uDL), compression);
+    flowHi *= vec3(compression, airCompression((float(X.y) + 1.0)*uDL), compression);
+#endif
+    float div = dot(flowHi - flowLo, vec3(1.0));
+
+    if (aLo.w > 0.0)
+    {
+        vec3 x = vec3(X) + 0.5;
+        vec4 T = unpackFields(textureLod(T_sampler, x/vec3(uN), 0.0), x.y*uDL);
+        float expansion = uExpansion*T.x;
+#ifdef HAS_EXPANSION
+        expansion += expansionRate(x*uDL, uTime, uL, uDL, T);
+#endif
+#ifdef SI_UNITS
+        expansion = compression*(expansion + uHeating*texelFetch(heating_sampler, X, 0).x);
+#endif
+        div -= uDL*expansion;
+    }
+    div_out = vec4(div);
+}
+`,
+
+'sim-importance': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// How visible is the gas in each brick of the fine grid? This is written to a 2D image, with the horizontal slices of the grid
+// of bricks laid out side by side, which is read back by the CPU to decide which bricks to store (see js/bricks.js).
+//
+//   red:    0 if there is nothing to see, 1 if only just, otherwise increases by 8 for each doubling of the visibility
+//   green:  optical depth of the brick
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform int uScale;
+uniform ivec3 uBricks;
+uniform int uColumns;
+uniform float uThreshold;
+uniform sampler3D activity_sampler;
+
+layout(location = 0) out vec4 importance_out;
+
+void main()
+{
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    ivec2 slice = p/uBricks.xy;
+    ivec3 brick = ivec3(p - slice*uBricks.xy, slice.x + slice.y*uColumns);
+    float visible = 0.0;
+    float depth = 0.0;
+    if (brick.z < uBricks.z)
+    {
+        // the brick, and a margin of one coarse voxel
+        int size = 16/uScale;
+        for (int k=-1; k<=size; ++k)
+        for (int j=-1; j<=size; ++j)
+        for (int i=-1; i<=size; ++i)
+        {
+            ivec3 o = ivec3(i, j, k);
+            vec2 a = texelFetch(activity_sampler, clamp(brick*size + o, ivec3(0), uN - 1), 0).xy;
+            visible = max(visible, a.x);
+            if (all(equal(clamp(o, ivec3(0), ivec3(size - 1)), o))) depth += a.y;
+        }
+        depth /= float(size*size);
+    }
+    float code = 0.0;
+    if (visible > uThreshold) code = 2.0 + clamp(8.0*log2(visible/uThreshold), 0.0, 253.0);
+    else if (visible > 0.4*uThreshold) code = 1.0;
+    importance_out = vec4(floor(code)/255.0, 1.0 - exp(-0.25*depth), 0.0, 1.0);
+}
+`,
+
+'sim-initial-scalars': `
+// Initial temperature and medium, evaluated at the voxel centers
+
+#ifdef HAS_MEDIUM
+void kernel(in ivec3 X, out vec4 T_out, out vec4 absorption_out, out vec4 scattering_out)
+#else
+void kernel(in ivec3 X, out vec4 T_out)
+#endif
+{
+    vec3 x = vec3(X) + 0.5;
+    vec3 v = vec3(0.0);
+    vec4 T = vec4(0.0);
+    vec3 medium = vec3(0.0);
+    vec3 mediumAlbedo = vec3(0.0);
+    initial_conditions(x*uDL, uL, uDL, v, T, medium, mediumAlbedo);
+    T_out = packFields(T, x.y*uDL);
+#ifdef HAS_MEDIUM
+    vec3 scattering = medium*mediumAlbedo;
+    absorption_out = vec4(medium - scattering, 0.0);
+    scattering_out = vec4(scattering, 0.0);
+#endif
+}
+`,
+
+'sim-initial-velocity': `
+// Initial velocity, evaluated at the voxel faces
+
+vec3 initialVelocity(in vec3 x)
+{
+    vec3 v = vec3(0.0);
+    vec4 T = vec4(0.0);
+    vec3 medium = vec3(0.0);
+    vec3 mediumAlbedo = vec3(0.0);
+    initial_conditions(x*uDL, uL, uDL, v, T, medium, mediumAlbedo);
+    return v;
+}
+
+void kernel(in ivec3 X, out vec4 V_out)
+{
+    vec3 c = vec3(X);
+    V_out = vec4(initialVelocity(c + vec3(0.0, 0.5, 0.5)).x,
+                 initialVelocity(c + vec3(0.5, 0.0, 0.5)).y,
+                 initialVelocity(c + vec3(0.5, 0.5, 0.0)).z, 0.0);
+}
+`,
+
+'sim-inject-velocity': `
+// Apply the user's sources to the velocity field
+
+uniform sampler3D V_sampler;
+uniform sampler3D T_sampler;
+
+vec3 injected(in vec3 x)
+{
+    vec3 wsP = x*uDL;
+    vec3 v = sampleVelocity(V_sampler, x);
+    if (collisionSDF(wsP, uTime, uL, uDL) < 0.0) return v;
+    vec4 T = unpackFields(textureLod(T_sampler, x/vec3(uN), 0.0), wsP.y);
+    vec3 vInflow      = vec3(0.0);
+    vec4 Tinflow      = vec4(0.0);
+    vec3 mediumInflow = vec3(0.0);
+    vec3 mediumAlbedo = vec3(0.5);
+    inject(wsP, uTime, uL, uDL, v, vInflow, T, Tinflow, mediumInflow, mediumAlbedo);
+    return v + uDt*vInflow;
+}
+
+void kernel(in ivec3 X, out vec4 V_out)
+{
+    V_out = toHalf(vec4(injected(vec3(X) + vec3(0.0, 0.5, 0.5)).x,
+                 injected(vec3(X) + vec3(0.5, 0.0, 0.5)).y,
+                 injected(vec3(X) + vec3(0.5, 0.5, 0.0)).z, 0.0));
+}
+`,
+
+'sim-noise': `
+// A tiling, random, divergence-free vector field, used to synthesize turbulence below the scale of the grid.
+// It is the curl of a vector potential made of gradient noise, scaled to have unit variance.
+
+const int PERIOD = 16;    // number of noise cells across the texture
+const float TEXELS = 4.0; // texels per noise cell
+
+vec3 gradient(in ivec3 cell, in int seed)
+{
+    uvec3 q = uvec3((cell % PERIOD + PERIOD) % PERIOD) + uvec3(seed*131 + 17, seed*57 + 5, seed*23 + 11);
+    // PCG3D, see "Hash Functions for GPU Rendering", Jarzynski & Olano (2020)
+    q = q*1664525u + 1013904223u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    q ^= q >> 16u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    return 2.0*vec3(q >> 8u)/16777216.0 - 1.0;
+}
+
+float gradientNoise(in vec3 p, in int seed)
+{
+    vec3 i = floor(p);
+    vec3 f = p - i;
+    vec3 u = f*f*f*(f*(f*6.0 - 15.0) + 10.0);
+    float sum = 0.0;
+    for (int n=0; n<8; ++n)
+    {
+        ivec3 o = ivec3(n & 1, (n >> 1) & 1, (n >> 2) & 1);
+        vec3 w = mix(1.0 - u, u, vec3(o));
+        sum += w.x*w.y*w.z*dot(gradient(ivec3(i) + o, seed), f - vec3(o));
+    }
+    return sum;
+}
+
+vec3 potential(in vec3 p)
+{
+    return vec3(gradientNoise(p, 1), gradientNoise(p, 2), gradientNoise(p, 3));
+}
+
+void kernel(in ivec3 X, out vec4 noise_out)
+{
+    vec3 p = (vec3(X) + 0.5)/TEXELS;
+    const vec2 e = vec2(0.02, 0.0);
+    vec3 dx = (potential(p + e.xyy) - potential(p - e.xyy))/(2.0*e.x);
+    vec3 dy = (potential(p + e.yxy) - potential(p - e.yxy))/(2.0*e.x);
+    vec3 dz = (potential(p + e.yyx) - potential(p - e.yyx))/(2.0*e.x);
+    noise_out = vec4(1.1*vec3(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x), 0.0);
+}
+`,
+
+'sim-openness': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Fraction of the thermal radiation emitted at each point which escapes from the gas, rather than being absorbed again nearby. This is
+// close to zero inside a fireball, which therefore stays hot, and about a half at its surface, which cools quickly.
+//
+// The optical depth is found by stepping outwards in several directions, through coarser and coarser mips.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D activity_sampler;
+uniform ivec3 uOpennessN;
+
+float escape(in vec3 x, in vec3 dir)
+{
+    float depth = 0.0;
+    float t = 0.0;
+    for (int n=0; n<9; ++n)
+    {
+        float dt = max(1.0, 0.7*t);
+        vec3 uvw = (x + (t + 0.5*dt)*dir)/vec3(uN);
+        if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) break;
+        depth += dt*textureLod(activity_sampler, uvw, log2(dt)).y;
+        if (depth > 8.0) break;
+        t += dt;
+    }
+    return exp(-depth);
+}
+
+void kernel(in ivec3 X, out vec4 openness_out)
+{
+    vec3 x = (vec3(X) + 0.5)*vec3(uN)/vec3(uOpennessN);
+    const float c = 0.57735;
+    float sum = 0.0;
+    for (int n=0; n<8; ++n)
+        sum += escape(x, c*(2.0*vec3(ivec3(n, n >> 1, n >> 2) & 1) - 1.0));
+    for (int n=0; n<3; ++n)
+    {
+        vec3 dir = vec3(equal(ivec3(n), ivec3(0, 1, 2)));
+        sum += escape(x, dir) + escape(x, -dir);
+    }
+    openness_out = vec4(sum/14.0);
+}
+`,
+
+'sim-project': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Subtract the pressure gradient, which leaves the velocity field with the required divergence.
+//
+// The second output is the field to advect in the next step. Simply advecting the velocity, then projecting, is only first
+// order accurate in time, and steadily drains energy from the flow. Instead, part of the force and pressure gradient is applied
+// at the start of each step, and the rest at the end (at the other end of the trajectory). If they are split equally this
+// is second order accurate, i.e. Crank-Nicolson, and amounts to advecting the velocity "reflected" by the projection:
+//   "An Advection-Reflection Solver for Detail-Preserving Fluid Simulation", Zehnder, Narain & Thomaszewski (2018)
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D V_sampler;
+uniform sampler3D P_sampler;
+uniform sampler3D coefficient_sampler;
+uniform sampler3D aperture_sampler;
+uniform sampler3D impulse_sampler;  // force applied at the end of the last step
+uniform float uReflect;             // ratio of the impulse to apply at the start of the next step to this
+
+void kernel(in ivec3 X, out vec4 V_out, out vec4 advected_out)
+{
+    // On open sides, extrapolate outwards from the nearest solved-for face
+    ivec3 lo = uOpenLo;
+    ivec3 hi = uN - 1 - uOpenHi;
+    ivec3 Fx = ivec3(max(X.x, lo.x), clamp(X.yz, lo.yz, hi.yz));
+    ivec3 Fy = ivec3(clamp(X.x, lo.x, hi.x), max(X.y, lo.y), clamp(X.z, lo.z, hi.z));
+    ivec3 Fz = ivec3(clamp(X.xy, lo.xy, hi.xy), max(X.z, lo.z));
+
+    vec3 v = vec3(texelFetch(V_sampler, Fx, 0).x, texelFetch(V_sampler, Fy, 0).y, texelFetch(V_sampler, Fz, 0).z);
+    vec3 a = vec3(texelFetch(aperture_sampler, Fx, 0).x, texelFetch(aperture_sampler, Fy, 0).y, texelFetch(aperture_sampler, Fz, 0).z);
+    vec3 b = vec3(texelFetch(coefficient_sampler, Fx, 0).x, texelFetch(coefficient_sampler, Fy, 0).y, texelFetch(coefficient_sampler, Fz, 0).z);
+
+    const ivec2 e = ivec2(1, 0);
+    vec3 dp = vec3(texelFetch(P_sampler, Fx, 0).x - texelFetch(P_sampler, max(Fx - e.xyy, 0), 0).x,
+                   texelFetch(P_sampler, Fy, 0).x - texelFetch(P_sampler, max(Fy - e.yxy, 0), 0).x,
+                   texelFetch(P_sampler, Fz, 0).x - texelFetch(P_sampler, max(Fz - e.yyx, 0), 0).x);
+
+    // There is no flow through walls or colliders
+    vec3 flows = vec3(greaterThan(a, vec3(0.0))) * vec3(notEqual(ivec3(Fx.x, Fy.y, Fz.z), ivec3(0)));
+    vec3 gradp = dp*b/max(a, vec3(1.0e-3));
+#ifdef SI_UNITS
+    float compression = airCompression((float(Fx.y) + 0.5)*uDL);
+    gradp /= vec3(compression, airCompression(float(Fy.y)*uDL), compression); // (see sim-coefficients.glsl)
+#endif
+    V_out = toHalf(vec4(flows*(v - gradp), 0.0));
+
+    vec3 impulse = vec3(texelFetch(impulse_sampler, Fx, 0).x, texelFetch(impulse_sampler, Fy, 0).y, texelFetch(impulse_sampler, Fz, 0).z);
+    advected_out = toHalf(vec4(V_out.xyz + uReflect*flows*(impulse - gradp), 0.0));
+}
+`,
+
+'sim-restrict-bricks': `
+// Update the coarse field from the fine one, by averaging over the fine voxels within each coarse voxel
+
+uniform sampler3D T_sampler;       // coarse field, kept where there are no bricks
+uniform sampler3D pool_sampler;
+uniform usampler3D table_sampler;
+
+void kernel(in ivec3 X, out vec4 T_out)
+{
+    ivec3 F = X*uScale;
+    ivec3 brick = F/BRICK;
+    uvec4 tile = findBrick(table_sampler, brick);
+    if (tile.a == 0u)
+    {
+        T_out = texelFetch(T_sampler, X, 0);
+        return;
+    }
+
+    // each lookup averages 2^3 fine voxels
+    vec3 corner = vec3(ivec3(tile.xyz)*TILE + 1 + F - brick*BRICK);
+    vec3 size = vec3(textureSize(pool_sampler, 0));
+    int taps = uScale/2;
+    vec4 sum = vec4(0.0);
+    for (int k=0; k<taps; ++k)
+    for (int j=0; j<taps; ++j)
+    for (int i=0; i<taps; ++i)
+        sum += textureLod(pool_sampler, (corner + 2.0*vec3(i, j, k) + 1.0)/size, 0.0);
+    T_out = toHalf(sum/float(taps*taps*taps));
+}
+`,
+
+'sim-surface': `
+// Which way is out? Finds the direction in which the smoke gets thinner, in and around the surface of anything dense. This is smoothed over
+// a few voxels, so that it is defined some way below the surface. The last channel is close to one wherever there is a surface. See billows.glsl
+
+uniform sampler3D activity_sampler;
+uniform ivec3 uSurfaceN;
+
+// Fraction of light absorbed by a voxel of one of the coarser grids
+float opacity(in vec3 uvw, in float lod)
+{
+    return 1.0 - exp(-exp2(lod)*textureLod(activity_sampler, uvw, lod).y);
+}
+
+void kernel(in ivec3 X, out vec4 surface_out)
+{
+    vec3 uvw = (vec3(X) + 0.5)/vec3(uSurfaceN);
+    vec3 outwards = vec3(0.0);
+    float weight = 1.0;
+    for (float lod=1.0; lod<4.0; ++lod)
+    {
+        vec3 e = exp2(lod)/vec3(uN);
+        outwards -= weight*vec3(opacity(uvw + vec3(e.x, 0.0, 0.0), lod) - opacity(uvw - vec3(e.x, 0.0, 0.0), lod),
+                                opacity(uvw + vec3(0.0, e.y, 0.0), lod) - opacity(uvw - vec3(0.0, e.y, 0.0), lod),
+                                opacity(uvw + vec3(0.0, 0.0, e.z), lod) - opacity(uvw - vec3(0.0, 0.0, e.z), lod));
+        weight *= 0.7;
+    }
+    float steepness = length(outwards);
+    outwards /= max(steepness, 1.0e-6);
+
+    // (but not if there is only a thin wisp)
+    float thick = smoothstep(0.5, 0.95, opacity(uvw - 4.0*outwards/vec3(uN), 2.0));
+    surface_out = vec4(outwards, thick*smoothstep(0.1, 0.5, steepness));
+}
+`,
+
+'sim-trace': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Follow the flow through each voxel center, both backwards and forwards in time over one timestep.
+// The resulting displacements (in voxel units) are then used to advect every field.
+//
+// The domain may expand during the step, about a fixed anchor point. This just changes the mapping between a voxel
+// of the new grid and its position in the old one, so it costs nothing extra: like a comoving grid in cosmology.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D V_sampler;  // velocity at the start of the step
+uniform float uDLold;         // voxel size at the start of the step
+uniform vec3 uAnchor;         // fixed point of the domain expansion, as a fraction of its extents
+
+// Trajectories can leave through open sides (by at most a few voxels), but not through walls
+vec3 confine(in vec3 x)
+{
+    return clamp(x, -8.0*vec3(uOpenLo), vec3(uN) + 8.0*vec3(uOpenHi));
+}
+
+// Third order Runge-Kutta (Ralston)
+vec3 trace(in vec3 x, in float c)
+{
+    vec3 k1 = sampleVelocity(V_sampler, x);
+    vec3 k2 = sampleVelocity(V_sampler, x + 0.50*c*k1);
+    vec3 k3 = sampleVelocity(V_sampler, x + 0.75*c*k2);
+    return confine(x + c*(2.0*k1 + 3.0*k2 + 4.0*k3)/9.0);
+}
+
+void kernel(in ivec3 X, out vec4 back_out, out vec4 forward_out)
+{
+    vec3 x = vec3(X) + 0.5;
+    float c = uDt/uDLold;
+    float stretch = uDL/uDLold;
+    vec3 a = uAnchor*vec3(uN);
+    back_out    = toHalf(vec4(trace(a + (x - a)*stretch, -c) - x, 0.0));
+    forward_out = toHalf(vec4(a + (trace(x, c) - a)/stretch - x, 0.0));
+}
+`,
+
+'sim-turbulence': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Turbulence below the scale of the grid.
+//
+// Vortices which the grid is too coarse to resolve are replaced by noise. Its strength is that expected of the next scales
+// down in a turbulent cascade: a grid which just resolves vortices of size h and angular velocity w misses motions of speed
+// about w*h, which then fall off with the cube root of size. This is in the spirit of:
+//   "Wavelet Turbulence for Fluid Simulation", Kim, Thurey, James & Gross (2008)
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D noise_sampler;
+uniform sampler3D offsets0_sampler;
+uniform sampler3D offsets1_sampler;
+uniform vec2  uNoiseWeights;
+uniform vec3  uNoiseShift0;
+uniform vec3  uNoiseShift1;
+uniform float uNoisePhase;
+uniform float uTurbulence;
+
+// Displacement due to the unresolved motion over the timestep, in voxel units
+vec3 turbulentDisplacement(in vec3 x)
+{
+    vec3 uvw = x/vec3(uN);
+    vec4 offset = textureLod(offsets0_sampler, uvw, 0.0); // (the last channel contains the strength of the vortices)
+    float amplitude = uTurbulence*min(1.0, uDt*offset.w);
+    vec3 c0 = x + offset.xyz + 48.0*uNoiseShift0;
+    vec3 c1 = x + textureLod(offsets1_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift1;
+    vec3 sum = vec3(0.0);
+    float frequency = 1.0/3.0;  // of the largest vortices, per voxel
+    float octaves = log2(float(uScale)) + 1.0;
+    float phase = uNoisePhase;
+    for (float n=0.0; n<octaves; ++n)
+    {
+        // The pattern drifts through the gas, so that vortices come and go in about the time they take to turn over (which is less for small
+        // ones). Otherwise each would keep stirring the same bit of gas, which draws out its surface into something like fur.
+        vec3 drift = phase*vec3(sin(2.4*n + 0.6), cos(2.4*n + 0.6), sin(1.7*n + 2.0));
+        sum += amplitude*(uNoiseWeights.x*textureLod(noise_sampler, (c0*frequency + drift)/16.0, 0.0).xyz +
+                          uNoiseWeights.y*textureLod(noise_sampler, (c1*frequency - drift)/16.0, 0.0).xyz);
+        amplitude *= 0.79;
+        frequency *= 2.03;
+        phase *= 1.6;
+    }
+    return sum;
+}
+`,
+
+'sim-vorticity': `
+// Vorticity at voxel centers (xyz), and its magnitude (w)
+
+uniform sampler3D V_sampler;
+
+void kernel(in ivec3 X, out vec4 W_out)
+{
+    vec3 x = vec3(X) + 0.5;
+    vec3 ddx = sampleVelocity(V_sampler, x + vec3(1.0, 0.0, 0.0)) - sampleVelocity(V_sampler, x - vec3(1.0, 0.0, 0.0));
+    vec3 ddy = sampleVelocity(V_sampler, x + vec3(0.0, 1.0, 0.0)) - sampleVelocity(V_sampler, x - vec3(0.0, 1.0, 0.0));
+    vec3 ddz = sampleVelocity(V_sampler, x + vec3(0.0, 0.0, 1.0)) - sampleVelocity(V_sampler, x - vec3(0.0, 0.0, 1.0));
+    vec3 curl = vec3(ddy.z - ddz.y, ddz.x - ddx.z, ddx.y - ddy.x) * 0.5/uDL;
+    W_out = vec4(curl, length(curl));
+}
+`,
+
+'structure-blocks': `
+// Is there anything solid in each brick? This lets rays skip over empty ones
+
+uniform sampler3D summary_sampler;
+
+void kernel(in ivec3 X, out vec4 block_out)
+{
+    float any_ = 0.0;
+    for (int n=0; n<8; ++n) any_ = max(any_, texelFetch(summary_sampler, 2*X + ivec3(n & 1, (n >> 1) & 1, n >> 2), 0).a);
+    block_out = vec4(any_);
+}
+`,
+
+'structure-common': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Buildings and trees (see js/structure.js), stored as voxels in a box which stays the same size, while the domain of the gas expands
+// around it. Positions named s below are relative to the center of the floor, which both boxes share.
+//
+// Only the bricks of 8^3 voxels near buildings are stored, one after another in a "pool" texture. The state of each voxel is:
+//      r:  what it is, see describe() below (zero if it is empty)
+//      g:  damage: 0 if it is intact, 0.5 if only the frame of the building is left, and 1 once it has broken loose.
+//          (For empty voxels, this is the mass of anything there which just turned to dust)
+//      b:  how fiercely it is burning
+//      a:  fuel left to burn
+//
+// There is also a summary of this, at a quarter of the resolution but covering the whole box:
+//      r:  fraction which is solid
+//      g:  how much of it turned to dust in the last step
+//      b:  fire
+//      a:  one if any of it is solid
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D  structure_sampler;   // the pool
+uniform usampler3D structure_table;     // position of each brick within it (the last channel is zero if it is not stored)
+uniform sampler3D  summary_sampler;
+uniform ivec3 uStructureN;              // resolution
+uniform float uStructureH;              // size of the voxels
+
+const int GLASS    = 1;   // towers
+const int CONCRETE = 2;
+const int MASONRY  = 3;
+const int WOOD     = 4;
+const int TREE     = 5;
+const int BRIDGE   = 6;
+
+// State of a voxel, which also sets whether it is stored
+vec4 structureState(in ivec3 X, out bool stored)
+{
+    stored = false;
+    if (any(lessThan(X, ivec3(0))) || any(greaterThanEqual(X, uStructureN))) return vec4(0.0);
+    uvec4 tile = texelFetch(structure_table, X >> 3, 0);
+    stored = (tile.a != 0u);
+    return stored ? texelFetch(structure_sampler, ivec3(tile.xyz)*8 + (X & 7), 0) : vec4(0.0);
+}
+
+// What a voxel is made of, and a number from 0 to 1 which varies between buildings
+int describe(in float r, out float shade)
+{
+    int code = int(r*255.0 + 0.5);
+    shade = float(code & 31)/31.0;
+    return code >> 5;
+}
+
+vec3 structureCoordinates(in vec3 s)
+{
+    return s/(uStructureH*vec3(uStructureN)) + vec3(0.5, 0.0, 0.5);
+}
+
+// Interpolated summary at a point (zero outside the box)
+vec4 sampleStructure(in vec3 s)
+{
+    vec3 uvw = structureCoordinates(s);
+    if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return vec4(0.0);
+    return textureLod(summary_sampler, uvw, 0.0);
+}
+`,
+
+'structure-initial': `
+// Extrude the map of a city into voxels
+
+uniform sampler3D map_sampler;   // (height, material, kind of ground plus 0.9 times shade, level of the ground), as a texture one layer deep
+uniform float uStructureH;
+
+void kernel(in ivec3 X, out vec4 state_out)
+{
+    vec4 map = texelFetch(map_sampler, ivec3(X.x, X.z, 0), 0);
+    int material = int(map.y + 0.5);
+    float shade = fract(map.z)/0.9;
+    float y = (float(X.y) + 0.5)*uStructureH;
+    float top = map.w + map.x;
+    bool filled = (map.x > 0.0 && y < top && y > map.w - 1.5*uStructureH);
+    if (material == 6) filled = (y > top - 2.0*uStructureH && y < max(top, map.w + uStructureH)); // the deck of a bridge
+    if (!filled)
+    {
+        state_out = vec4(0.0);
+        return;
+    }
+    float code = float(material*32) + clamp(floor(shade*31.0 + 0.5), 0.0, 31.0);
+    float fuel = (material == 4) ? 1.0 : (material == 5) ? 0.5 : (material == 3) ? 0.6 : (material == 6) ? 0.0 : 0.4;
+    state_out = vec4(code/255.0, 0.0, 0.0, fuel);
+}
+`,
+
+'structure-summary': `
+// Summarize the state of the buildings at a quarter of the resolution (see structure-common.glsl)
+
+void kernel(in ivec3 X, out vec4 summary_out)
+{
+    summary_out = vec4(0.0);
+    uvec4 tile = texelFetch(structure_table, X >> 1, 0);
+    if (tile.a == 0u) return;
+    ivec3 corner = ivec3(tile.xyz)*8 + (X & 1)*4;
+    float solid_ = 0.0;
+    float dust = 0.0;
+    float fire = 0.0;
+    for (int n=0; n<64; ++n)
+    {
+        vec4 state = texelFetch(structure_sampler, corner + ivec3(n & 3, (n >> 2) & 3, n >> 4), 0);
+        if (state.r > 0.0) solid_ += 1.0;
+        else dust += state.g;
+        fire += state.b;
+    }
+    summary_out = vec4(vec3(solid_, 1.5*dust, fire)/64.0, solid_ > 0.0 ? 1.0 : 0.0);
+}
+`,
+
+'structure-update': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// What happens to the buildings, which goes roughly like this:
+//
+//   - The pressure and wind of the shock wave act on each block. Walls which face it feel the most, as it is reflected from them.
+//   - Walls and windows break first. What is left of a concrete or steel building is then a bare frame, which takes a stronger wind to
+//     bring down. Brick and wooden buildings have no frame, so they collapse along with their walls.
+//   - Anything left without support falls. Tall buildings with badly damaged frames also give way under their own weight after a while.
+//   - Falling floors crush those below them, so a collapse spreads downwards.
+//   - Most of what falls turns to dust, which is passed on to the gas. The rest ends up as rubble.
+//   - The heat of the flash starts fires, which spread.
+//
+// This runs several times per timestep. Each time, loose blocks can move by one place in the direction uMove (or for horizontal directions,
+// that of the wind along it). Since every voxel is updated independently, each has to work out both whether its own contents leave, and
+// whether something arrives from next door. This works because the same function of the source voxel, moves(), decides both.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D map_sampler;    // (height, material, kind of ground, level of the ground) for each column
+uniform sampler3D V_sampler;      // velocity of the gas
+uniform sampler3D U0_sampler;     // state of the gas during the blast
+uniform sampler3D U1_sampler;
+uniform bool  uBlasting;
+uniform ivec3 uMove;
+uniform bool  uReact;             // apply damage and fire this time?
+uniform float uMoveDt;            // time available for each move
+uniform int   uSeed;
+uniform vec3  uFlash;             // position of the center of the fireball
+uniform float uFlashEnergy;       // thermal energy it radiated during this step, as joules over 4 pi
+uniform float uFireSpeed;         // speeds up the spread of fire
+uniform float uPeak;              // the peak of the shock wave, relative to what the grid can resolve
+uniform vec3  uShock;             // beyond the domain of the gas: where the shock wave starts and ends this step, and its pressure
+
+uvec3 random3(in ivec3 X, in int seed)
+{
+    uvec3 q = uvec3(X + ivec3(seed*7919, seed*104729, seed*1299709))*1664525u + 1013904223u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    q ^= q >> 16u;
+    q.x += q.y*q.z; q.y += q.z*q.x; q.z += q.x*q.y;
+    return q >> 8u;
+}
+
+vec3 uniformRandom(in ivec3 X, in int seed) { return vec3(random3(X, seed))/16777216.0; }
+
+vec4 fetchState(in ivec3 X)
+{
+    bool stored;
+    return structureState(X, stored);
+}
+
+// The lowest voxel above the ground
+int lowest(in ivec2 X)
+{
+    X = clamp(X, ivec2(0), uStructureN.xz - 1);
+    return int(floor(texelFetch(map_sampler, ivec3(X, 0), 0).w/uStructureH));
+}
+
+bool solid(in ivec3 X) { return X.y < lowest(X.xz) || fetchState(X).r > 0.0; }
+
+// Position relative to the center of the floor, in meters
+vec3 groundPosition(in ivec3 X) { return (vec3(X) + 0.5 - vec3(0.5, 0.0, 0.5)*vec3(uStructureN))*uStructureH; }
+
+// Position within the domain of the gas, in voxel units
+vec3 gasPosition(in ivec3 X) { return groundPosition(X)/uDL + vec3(0.5, 0.0, 0.5)*vec3(uN); }
+
+bool inGas(in vec3 x) { return all(greaterThan(x, vec3(0.0))) && all(lessThan(x, vec3(uN))); }
+
+// Does the contents of a voxel move this time, and in which direction?
+bool moves(in ivec3 X, out ivec3 to)
+{
+    to = X;
+    vec4 state = fetchState(X);
+    if (state.r <= 0.0 || state.g < 1.0) return false;
+    float speed = 22.0;
+    ivec3 direction = uMove;
+    if (uMove.y == 0)
+    {
+        vec3 x = gasPosition(X);
+        if (!inGas(x)) return false;
+        vec3 v = sampleVelocity(V_sampler, x);
+        float along = dot(v, vec3(uMove));
+        if (along < 0.0) direction = -uMove;
+        speed = max(0.0, abs(along) - 15.0)*(solid(X - ivec3(0, 1, 0)) ? 0.15 : 0.5); // (pieces lying on the ground are harder to move)
+    }
+    to = X + direction;
+    if (uniformRandom(X, uSeed).x > speed*uMoveDt/uStructureH || to.y < lowest(to.xz)) return false;
+    bool stored;
+    return structureState(to, stored).r <= 0.0 && stored;
+}
+
+// Same, but if two voxels try to move to the same place then only one of them can
+bool leaves(in ivec3 X, out ivec3 to)
+{
+    if (!moves(X, to)) return false;
+    ivec3 direction = to - X;
+    if (direction == uMove) return true;
+    ivec3 other;
+    return !(moves(to + direction, other) && other == to);
+}
+
+// Pressure (in Pascals) which breaks the walls of a building, and that which brings down its frame. These are for the peak pressure of the shock wave
+// plus that of the wind behind it, and roughly follow "The Effects of Nuclear Weapons", Glasstone & Dolan, sections 5.139 on
+vec2 strength(in int material)
+{
+    return (material == GLASS)    ? vec2(2.0e4, 1.1e5) :
+           (material == CONCRETE) ? vec2(4.0e4, 1.25e5) :
+           (material == MASONRY)  ? vec2(4.5e4) :
+           (material == WOOD)     ? vec2(2.8e4) :
+           (material == BRIDGE)   ? vec2(2.2e5) : vec2(2.4e4);
+}
+
+const vec4 EMPTY = vec4(0.0);
+
+// What is left where something just turned to dust: an empty voxel, with the mass of it (relative to concrete)
+vec4 dust(in int material)
+{
+    return vec4(0.0, (material == TREE) ? 0.06 : (material == WOOD) ? 0.35 : (material == GLASS) ? 0.7 : 1.0, 0.0, 0.0);
+}
+
+// Is there a clear view between two points? (In voxel units, by sampling the summary at intervals)
+bool visible(in vec3 a, in vec3 b)
+{
+    vec3 d = b - a;
+    float distance = length(d);
+    d /= distance;
+    float t = 6.0;
+    for (int n=0; n<48; ++n)
+    {
+        if (t >= distance) break;
+        vec3 x = a + t*d;
+        if (x.y > float(uStructureN.y)) break;
+        if (textureLod(summary_sampler, x/vec3(uStructureN), 0.0).r > 0.5) return false;
+        t += max(1.0, 0.09*t);
+    }
+    return true;
+}
+
+// The pressure on the building at some point, and for how long it has been acting
+float pressureAt(in ivec3 X, in vec3 x, out float acting)
+{
+    acting = uDt;
+    float distance = length(groundPosition(X).xz);
+    if (distance > uShock.x && distance <= uShock.y)
+    {
+        acting = max(uDt, 0.5);
+        return uShock.z;
+    }
+    if (!inGas(x)) return 0.0;
+    vec3 v = sampleVelocity(V_sampler, x);
+    if (!uBlasting) return 0.6*dot(v, v);
+    vec4 a, b;
+    ivec3 G = clamp(ivec3(x), ivec3(0), uN - 1);
+    toPrimitive(texelFetch(U0_sampler, G, 0), texelFetch(U1_sampler, G, 0), a, b);
+    return uPeak*(abs(b.x - airPressure(x.y*uDL)) + 0.5*a.x*dot(v, v));
+}
+
+// (Changes can be smaller than an 8 bit texture can represent, so round up or down at random)
+float dither(in float x, in float random) { return floor(clamp(x, 0.0, 1.0)*255.0 + random)/255.0; }
+
+void kernel(in ivec3 X, out vec4 state_out)
+{
+    vec4 state = fetchState(X);
+    ivec3 to;
+    bool moved = false;
+    if (state.r > 0.0)
+    {
+        if (state.g >= 1.0 && leaves(X, to)) { state_out = EMPTY; return; }
+    }
+    else
+    {
+        // Does anything arrive?
+        ivec3 from = X - uMove;
+        bool arrives = leaves(from, to) && to == X;
+        if (!arrives && uMove.y == 0)
+        {
+            from = X + uMove;
+            arrives = leaves(from, to) && to == X;
+        }
+        if (!arrives) { state_out = uReact ? EMPTY : state; return; }
+        state = fetchState(from);
+        moved = true;
+    }
+
+    vec3 random = uniformRandom(X, uSeed + 31);
+    bool loose = (state.g >= 1.0);
+    float shade;
+    int material = describe(state.r, shade);
+
+    // Buildings are mostly empty space, so only a small part of their volume is left as rubble. The rest turns to dust
+    if (moved && random.x < 0.13) { state_out = dust(material); return; }
+
+    // Rubble packs down to a fraction of the height of the building it came from
+    if (uReact && loose)
+    {
+        vec4 below = fetchState(X - ivec3(0, 1, 0));
+        if (below.r > 0.0 && below.g >= 1.0 && random.y < 1.0 - exp(-uDt/0.7)) { state_out = 0.35*dust(material); return; }
+    }
+
+    // Nothing is left of what stood where there is now a crater
+    if (length(groundPosition(X).xz) < uCrater.x) { state_out = dust(material); return; }
+
+    if (uReact)
+    {
+        ivec3 up = ivec3(0, 1, 0);
+        vec3 x = gasPosition(X);
+        vec2 withstands = strength(material);
+        bool framed = (withstands.y > 1.01*withstands.x);
+
+        // Each part of a building has a slightly different strength, so it breaks up into chunks
+        float chunk = uniformRandom(X/3, 5).y + 0.5*uniformRandom(X, 6).y;
+        withstands *= (0.7 + 0.45*chunk)*(0.85 + 0.3*shade);
+
+        // Which of its sides are open, either to the outside, or to parts of the building which have lost their walls?
+        vec4 east = fetchState(X + ivec3(1, 0, 0)), west = fetchState(X - ivec3(1, 0, 0)), south = fetchState(X + ivec3(0, 0, 1)), north = fetchState(X - ivec3(0, 0, 1)), above = fetchState(X + up);
+        bool exposed = (east.r == 0.0 || west.r == 0.0 || south.r == 0.0 || north.r == 0.0 || above.r == 0.0);
+        bool open = exposed || max(max(east.g, west.g), max(south.g, north.g)) > 0.45;
+
+        if (!loose)
+        {
+            float acting;
+            float load = pressureAt(X, x, acting);
+            if (load > 1.0e3)
+            {
+                // A shock wave is reflected from the sides which face it, while those behind are sheltered, as are buildings with others just in front
+                vec3 ray = normalize(vec3(X) + 0.5 - uFlash);
+                vec3 facing = abs(ray)*vec3((ray.x > 0.0 ? west : east).r == 0.0, above.r == 0.0 && ray.y < 0.0, (ray.z > 0.0 ? north : south).r == 0.0);
+                float front = max(facing.x, max(facing.y, facing.z));
+                vec3 along = vec3(ray.x, 0.0, ray.z)/max(0.2, length(ray.xz));
+                vec3 s = vec3(X) + 0.5 - 7.0*along;
+                float sheltered = textureLod(summary_sampler, s/vec3(uStructureN), 0.0).r + textureLod(summary_sampler, (s - 7.0*along)/vec3(uStructureN), 0.0).r;
+                load *= 1.0 - 0.18*sheltered*length(ray.xz);
+
+                // First the windows and walls
+                float onWalls = load*mix(0.75, 1.3, front)*(open ? 1.0 : 0.5);
+                float limit = framed ? 0.5 : 1.0;
+                if (onWalls > 0.25*withstands.x) state.g = max(state.g, min(0.3, 0.3*onWalls/withstands.x));
+                if (onWalls > withstands.x && state.g < limit)
+                {
+                    state.g = min(limit, state.g + acting/0.12*(onWalls/withstands.x - 0.6));
+                    if (framed && state.g >= limit && random.z < 0.3) { state_out = dust(material); return; }
+                }
+
+                // Then the frame
+                if (framed && load > withstands.y) state.g += 0.5*acting/0.12*(load/withstands.y - 0.6);
+            }
+
+            // Floors falling from above break whatever they land on
+            if (above.r > 0.0 && above.g >= 1.0 && fetchState(X + 2*up).g >= 1.0) state.g += uDt/(framed ? 0.5 : 0.25);
+
+            if (X.y > lowest(X.xz) && material != BRIDGE)
+            {
+                // Anything left without support falls down
+                if (!solid(X - up))
+                {
+                    float supports = 0.0;
+                    for (int k=-1; k<=1; ++k)
+                    for (int i=-1; i<=1; ++i)
+                    {
+                        vec4 below = fetchState(X + ivec3(i, -1, k));
+                        if (below.r > 0.0 && below.g < 1.0) supports += min(1.0, 1.5 - below.g);
+                    }
+                    if (supports < 2.0 && random.y < 1.0 - exp(-uDt/0.25)) state.g = 1.0;
+                }
+
+                // A damaged frame can give way under the weight of whatever stands on it
+                vec4 map = texelFetch(map_sampler, ivec3(X.xz, 0), 0);
+                float weight = map.w + map.x - (float(X.y) + 0.5)*uStructureH; // (as the height of building above)
+                if (framed && state.g > 0.55 && random.y < uDt*0.9*(state.g - 0.5)*max(0.0, weight - 25.0)/60.0) state.g = 1.0;
+            }
+
+            if (state.g >= 1.0)
+            {
+                state.g = 1.0;
+                if (random.z < 0.5) { state_out = dust(material); return; }
+            }
+            else state.g = min(254.0/255.0, dither(state.g, random.z));
+        }
+
+        // The flash sets fire to whatever faces it. About 1 J/mm^2 is enough to char wood and ignite paper and cloth
+        if (exposed && uFlashEnergy > 0.0)
+        {
+            vec3 ray = uFlash - vec3(X) - 0.5;
+            float exposure = uFlashEnergy/(dot(ray, ray)*uStructureH*uStructureH);
+            if (exposure > 1.0e4 && visible(vec3(X) + 0.5 + normalize(ray), uFlash))
+            {
+                float chance = 1.0 - exp(-exposure/2.5e6*((material == TREE || material == WOOD) ? 1.0 : 0.35));
+                if (state.a > 0.02 && uniformRandom(X/2, 77 + uSeed).z < chance) state.b = max(state.b, 0.3);
+            }
+        }
+
+        // Fire spreads to its neighbors, and upwards fastest
+        if (state.a > 0.02)
+        {
+            float near = max(max(max(east.b, west.b), max(south.b, north.b)), max(above.b, 3.0*fetchState(X - up).b));
+            if (state.b <= 0.0 && random.x < 1.0 - exp(-uDt*uFireSpeed*0.02*near)) state.b = 0.1;
+        }
+        if (state.b > 0.0)
+        {
+            state.b = (state.a > 0.02) ? dither(min(1.0, state.b + uDt*uFireSpeed*0.03), random.y) : dither(state.b - 0.1*uDt*uFireSpeed, random.y);
+            state.a = dither(state.a - uDt*uFireSpeed*0.004*state.b, random.z);
+            if (state.a <= 0.02 && !loose && !framed && random.x < uDt*uFireSpeed*0.03) state.g = 1.0; // burnt out shells collapse
+        }
+    }
+    state_out = state;
+}
+`,
+
+};

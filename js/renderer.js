@@ -1,414 +1,619 @@
 
-/** @constructor
+/**
+* Renders the simulated gas by raymarching, lit by the sun, the sky, and its own glow.
+*
+* Each frame, before the main pass, the lighting inside the volume is tabulated in some further 3D textures:
+*
+*   - proxy:    the optical properties (extinction, scattering, emission) of the gas, with mip-maps
+*   - shadow:   the optical depth between each point and the sun
+*   - fluence:  the light arriving indirectly from all directions, which accounts for multiple scattering
+*
+* and the light of a fireball, as seen from far away, in a small table of how bright it looks from each direction (intensity).
+*
+* While the simulation is paused, the image is progressively refined by averaging over many samples per pixel.
+*
+* @constructor
 */
 var Renderer = function()
 {
-	let gl = GLU.gl;
+    this.settings = Renderer.defaultSettings();
 
-    // Default user-adjustable properties
-    this.settings = {};
-
-    // Raymarch resolution
-    this.settings.Nraymarch = 100;
-    this.settings.spp_per_frame = 1;
-    this.settings.max_spp = 256;
-    this.spp = 0;
-
-    // Bounds
-    this.settings.show_bounds = true;
-
-    // Lighting
-    this.settings.skyColor = [0.5, 0.5, 1.0];
-    this.settings.sunColor = [1.0, 1.0, 0.5];
-    this.settings.sunPower = 1.0;
-    this.settings.sunLatitude   = 60.0;
-    this.settings.sunLongitude  = 0.0;
-    this.settings.colliderSpec = [0.5, 0.5, 0.5];
-    this.settings.colliderDiffuse = [0.8, 0.2, 0.2];
-    this.settings.colliderRoughness = 0.2;
-
-    // Tonemapping
-    this.settings.exposure = -1.0;
-    this.settings.gamma = 2.2;
-    this.settings.saturation = 1.0;
-
-    // Phase function
-    this.settings.anisotropy = 0.0;
-
-    // Tweak factors
-    this.settings.extinctionScale = 0.0;
-    this.settings.emissionScale = 3.0;
-
-    // Internal buffers and programs
-    this.boxVbo = null;
-    this.quadVbo = this.createQuadVbo();
-
-    this.volumeProgram    = null;
-    this.lineProgram      = null;
-    this.tonemapProgram   = null;
-
-    // Specify shaders
-    this.shaderSources = GLU.resolveShaderSource(["volume", "tonemap", "line"]);
-
-	var render_canvas = trinity.render_canvas;
-    render_canvas.width  = window.innerWidth;
-    render_canvas.height = window.innerHeight;
-    this._width = render_canvas.width;
-    this._height = render_canvas.height;
-
+    this.kernels = {};
+    this.programs = {};
     this.compiled_successfully = false;
+    this.spp = 0;                       // number of samples accumulated in the image so far
+    this.sample_index = 0;              // for random number generation
+    this.fields_dirty = true;           // has the gas, or any setting which affects its appearance, changed?
+    this.lighting_age = 0;              // number of iterations of the indirect lighting since it was last reset
+    this.resolution_scale = 1.0;        // render at a lower resolution than the canvas if less than 1
+    this.domain_key = '';
+    this.transparent = false;           // leave out the background?
 
-     // Trigger initial buffer generation
-    this.resize(this._width, this._height);
+    this.exposure = [0, 1].map(() => new GLU.RenderTarget([new GLU.Texture([1, 1], 'rgba16f')]));
+    this.groundMap = [0, 1].map(() => new GLU.RenderTarget([new GLU.Texture([96, 96], 'rgba16f', {linear: true})]));
+    this.sky = new GLU.RenderTarget([new GLU.Texture([128, 96], 'rgba16f', {linear: true})]);
+    this.fireball = new GLU.RenderTarget([new GLU.Texture([1, 1], 'rgba32f')]);
+    this.intensity = [0, 1].map(() => new GLU.RenderTarget([new GLU.Texture([16, 16], 'rgba16f', {linear: true})]));
 }
 
-
-Renderer.prototype.createQuadVbo = function()
+Renderer.defaultSettings = function()
 {
-	let gl = GLU.gl;
+    return {
+        // Raymarching
+        step_size: 1.0,                 // in voxels
+        shadow_steps: 2,                // extra samples towards the sun at full resolution
+        spp_per_frame: 1,
+        max_spp: 256,
+        show_bounds: true,
 
-    var vbo = new GLU.VertexBuffer();
-    vbo.addAttribute("Position", 3, gl.FLOAT, false);
-    vbo.addAttribute("TexCoord", 2, gl.FLOAT, false);
-    vbo.init(4);
-    vbo.copy(new Float32Array([
-         1.0,  1.0, 0.0, 1.0, 1.0,
-        -1.0,  1.0, 0.0, 0.0, 1.0,
-        -1.0, -1.0, 0.0, 0.0, 0.0,
-         1.0, -1.0, 0.0, 1.0, 0.0
-    ]));
-    return vbo;
+        // Medium
+        extinctionScale: 0.0,           // log10
+        emissionScale: 3.0,             // log10
+        anisotropy: 0.0,
+        multiple_scattering: 1.0,
+
+        // Lighting
+        sky: 'uniform',                 // or 'atmosphere'
+        skyColor: [0.5, 0.5, 1.0],
+        sunColor: [1.0, 1.0, 0.5],
+        sunPower: 1.0,                  // log10
+        sunLatitude: 60.0,
+        sunLongitude: 0.0,
+        turbidity: 4.0,                 // amount of haze in the atmosphere, relative to the clearest air (a hazy day is 30)
+        clouds: 0.0,                    // amount of cloud, high above
+
+        // Surroundings
+        ground: false,
+        groundColor: [0.42, 0.33, 0.24],
+        craterColor: [0.24, 0.20, 0.16],
+        mountains: false,
+        sea: false,                     // is the ground water?
+
+        // Collider
+        colliderSpec: [0.5, 0.5, 0.5],
+        colliderDiffuse: [0.8, 0.2, 0.2],
+        colliderRoughness: 0.2,
+
+        // Camera response
+        tonemapper: 'reinhard',         // or 'filmic'
+        exposure: -1.0,                 // in stops
+        auto_exposure: false,
+        adaptation: 0.08,               // speed at which the automatic exposure adapts
+        highlights: 0.5,                // how much the automatic exposure protects the brightest parts
+        gamma: 2.2,
+        saturation: 1.0,
+        contrast: 1.0,
+        bloom: 0.0
+    };
 }
 
-Renderer.prototype.createBoxVbo = function(origin, extents)
+///////////////////////////////////////////////////////////////
+// Compilation
+///////////////////////////////////////////////////////////////
+
+/** Definitions which depend on the contents of the user's "render" program */
+Renderer.programOptions = function()
 {
-	let gl = GLU.gl;
-	let o = origin;
-	let e = extents;
-
-	var corners = [
-	  o[0],        o[1],        o[2],
-	  o[0] + e[0], o[1],        o[2],
-	  o[0] + e[0], o[1],        o[2],
-	  o[0] + e[0], o[1] + e[1], o[2],
-	  o[0] + e[0], o[1] + e[1], o[2],
-	  o[0],        o[1] + e[1], o[2],
-	  o[0],        o[1] + e[1], o[2],
-	  o[0],        o[1],        o[2],
-	  o[0],        o[1],        o[2] + e[2],
-	  o[0] + e[0], o[1],        o[2] + e[2],
-	  o[0] + e[0], o[1],        o[2] + e[2],
-	  o[0] + e[0], o[1] + e[1], o[2] + e[2],
-	  o[0] + e[0], o[1] + e[1], o[2] + e[2],
-	  o[0],        o[1] + e[1], o[2] + e[2],
-	  o[0],        o[1] + e[1], o[2] + e[2],
-	  o[0],        o[1],        o[2] + e[2],
-	  o[0],        o[1],        o[2],
-	  o[0],        o[1],        o[2] + e[2],
-	  o[0] + e[0], o[1],        o[2],
-	  o[0] + e[0], o[1],        o[2] + e[2],
-	  o[0],        o[1] + e[1], o[2],
-	  o[0],        o[1] + e[1], o[2] + e[2],
-	  o[0] + e[0], o[1] + e[1], o[2],
-	  o[0] + e[0], o[1] + e[1], o[2] + e[2],
-	];
-
-	var vbo = new GLU.VertexBuffer();
-    vbo.addAttribute("Position", 3, gl.FLOAT, false);
-    vbo.init(24);
-    vbo.copy(new Float32Array(corners));
-
-    return vbo;
-}
-
-
-
-Renderer.prototype.setBounds = function(domain)
-{
-    let o = domain.boundsMin;
-    let c = domain.boundsMax;
-    let extents = [c[0]-o[0], c[1]-o[1], c[2]-o[2]];
-    this.boxVbo = this.createBoxVbo(o, extents)
+    let code = trinity.getGlsl('render');
+    let options = '\n';
+    if (trinity.getSolver().settings.use_medium)              options += '#define HAS_MEDIUM\n';
+    if (trinity.getSolver().settings.si_units)                options += '#define SI_UNITS\n';
+    if (trinity.getSolver().settings.structure)               options += '#define HAS_STRUCTURE\n';
+    if (Solver.defines(code, 'void', 'mediumFromFields'))     options += '#define HAS_MEDIUM_FROM_FIELDS\n';
+    if (Solver.defines(code, 'void', 'groundRemap'))          options += '#define HAS_GROUND_REMAP\n';
+    return options;
 }
 
 Renderer.prototype.compileShaders = function()
 {
-    console.warn("[Trinity] Renderer.prototype.compileShaders");
-
-    let common_glsl  = trinity.getGlsl('common') + '\n';
-    let collide_glsl = common_glsl  + trinity.getGlsl('collide')  + '\n';
-    let render_glsl = collide_glsl + trinity.getGlsl('render');
-
-    trinity.show_errors();
     this.compiled_successfully = false;
 
-    this.volumeProgram  = new GLU.Shader('volume',  this.shaderSources, { _USER_CODE_: render_glsl });
-    if (!this.volumeProgram.program) { this.volumeProgram = null; return; }
+    let common   = Renderer.programOptions() + Shaders['render-common'] + Shaders['atmosphere'] + Shaders['ground'];
+    let user     = trinity.getProgramGlsl(['common', 'collide', 'render']);
+    let indirect = common + Shaders['render-indirect'];
+    let bricks   = trinity.getSolver().usesBricks() ? '#define HAS_BRICKS\n' + Shaders['bricks'] : '';
+    let billows  = trinity.getSolver().billowsShader();
 
-    this.lineProgram    = new GLU.Shader('line',    this.shaderSources, null);
-    if (!this.lineProgram.program) { this.lineProgram = null; return; }
+    let kernels = {
+        'opacity':  ['', { slab: 8 }],
+        'proxy':    [common + user + Shaders['render-medium'], { slab: 4, fields: 2, preamble: 'init();' }],
+        'emission': [common + user + bricks + billows + Shaders['render-medium'], { slab: 4, preamble: 'init();' }],
+        'shadow':   [common, { slab: 4 }],
+        'fluence':  [indirect, { slab: 4 }]
+    };
+    for (const name in kernels)
+    {
+        let [prefix, kernelOptions] = kernels[name];
+        let source = prefix + Shaders['render-' + name];
+        let existing = this.kernels[name];
+        if (existing && existing.source == source) continue;
+        let kernel = new GLU.Kernel(name, source, kernelOptions);
+        if (!kernel.ok) return;
+        kernel.source = source;
+        if (existing) existing.dispose();
+        this.kernels[name] = kernel;
+    }
 
-    this.tonemapProgram = new GLU.Shader('tonemap', this.shaderSources, null);
-    if (!this.tonemapProgram.program) { this.tonemapProgram = null; return; }
+    let view = indirect + Shaders['render-view'] + user;
+    let structure = '';
+    let scene = Shaders['render-scene'].replace('void main()\n{', 'void main()\n{\n    init();');
+    if (trinity.getSolver().settings.structure)
+    {
+        structure = Shaders['structure-common'];
+        scene = scene.replace('//STRUCTURE', Shaders['render-structure']);
+    }
+    let programs = {
+        'scene':      view + structure + scene,
+        'volume':     view + bricks + billows + Shaders['render-medium'] + Shaders['render-volume'],
+        'fireball':   Shaders['render-fireball'],
+        'intensity':  common + user + bricks + billows + Shaders['render-medium'] + Shaders['render-intensity'],
+        'ground':     indirect + Shaders['render-ground'],
+        'sky':        Shaders['render-sky'],
+        'bloom-down': Shaders['render-bloom-down'],
+        'bloom-up':   Shaders['render-bloom-up'],
+        'exposure':   Shaders['render-exposure'],
+        'tonemap':    Shaders['render-tonemap'],
+        'lines':      Shaders['render-lines']
+    };
+    for (const name in programs)
+    {
+        let source = programs[name];
+        let existing = this.programs[name];
+        if (existing && existing.source == source) continue;
+        let program = new GLU.Program(name, source, (name == 'lines') ? Shaders['render-lines-vertex'] : undefined);
+        if (!program.program) return;
+        program.source = source;
+        if (existing) existing.dispose();
+        this.programs[name] = program;
+    }
 
     this.compiled_successfully = true;
-    trinity.hide_errors();
-}
-
-Renderer.prototype.render = function(solver)
-{
-    if (!this.compiled_successfully)
-        return;
-
-    if (this.spp >= this.settings.max_spp)
-        return;
-
-    let gl = GLU.gl;
-
-    gl.disable(gl.DEPTH_TEST);
-    gl.disable(gl.BLEND);
-    gl.viewport(0.0, 0.0, this._width, this._height);
-
-	var camera = trinity.getCamera();
-    var camPos = camera.position.clone();
-    var camDir = camera.getWorldDirection();
-    var camUp = camera.up.clone();
-    camUp.transformDirection( camera.matrixWorld );
-    var camX = new THREE.Vector3();
-    camX.crossVectors(camUp, camDir);
-
-    let domain = solver.getDomain();
-    let Tair   = solver.getTair();           // (the air temperature texture)
-    let absorption = solver.getAbsorption(); // (the absorption texture)
-    let scattering = solver.getScattering(); // (the scattering texture)
-
-    let LAST_WRITE_BUFF = 0;
-
-    // Volume render
-    {
-        this.volumeProgram.bind();
-
-        // Bind textures for air temperature and medium absorption/scattering
-        absorption.bind(2);
-        scattering.bind(3);
-        Tair.bind(4);
-        this.volumeProgram.uniformTexture("absorption_sampler", absorption);
-        this.volumeProgram.uniformTexture("scattering_sampler", scattering);
-        this.volumeProgram.uniformTexture("Tair_sampler", Tair);
-
-        // sync UI-bound user-code uniforms to the volume program
-        trinity.getSolver().syncUserUniforms(this.volumeProgram);
-
-        // Camera
-        this.volumeProgram.uniform2Fv("resolution", [this._width, this._height]);
-        this.volumeProgram.uniform3Fv("camPos", [camPos.x, camPos.y, camPos.z]);
-        this.volumeProgram.uniform3Fv("camDir", [camDir.x, camDir.y, camDir.z]);
-        this.volumeProgram.uniform3Fv("camX", [camX.x, camX.y, camX.z]);
-        this.volumeProgram.uniform3Fv("camY", [camUp.x, camUp.y, camUp.z]);
-        this.volumeProgram.uniformF("camFovy", camera.fov);
-        this.volumeProgram.uniformF("camAspect", camera.aspect);
-        this.volumeProgram.uniform3Fv("volMin", domain.boundsMin);
-        this.volumeProgram.uniform3Fv("volMax", domain.boundsMax);
-        this.volumeProgram.uniform3Fv("volCenter", domain.boundsCenter);
-
-        // Geometry
-        this.volumeProgram.uniformI("Nx",             domain.Nx);
-        this.volumeProgram.uniformI("Ny",             domain.Ny);
-        this.volumeProgram.uniformI("Nz",             domain.Nz);
-        this.volumeProgram.uniformI("Ncol",           domain.Ncol);
-        this.volumeProgram.uniformI("W",              domain.W);
-        this.volumeProgram.uniformI("H",              domain.H);
-        this.volumeProgram.uniform3Fv("L",            domain.L);
-        this.volumeProgram.uniformF("dL",             domain.dL);
-        this.volumeProgram.uniformI("Nraymarch", this.settings.Nraymarch);
-
-        // Physics
-        this.volumeProgram.uniformF("time",           solver.time);
-        this.volumeProgram.uniformF("anisotropy", this.settings.anisotropy);
-        this.volumeProgram.uniformF("extinctionScale", Math.pow(10.0, this.settings.extinctionScale));
-        this.volumeProgram.uniformF("emissionScale", Math.pow(10.0, this.settings.emissionScale));
-
-        let latTheta = (90.0-this.settings.sunLatitude) * Math.PI/180.0;
-        let lonPhi = this.settings.sunLongitude * Math.PI/180.0;
-        let costheta = Math.cos(latTheta);
-        let sintheta = Math.sin(latTheta);
-        let cosphi = Math.cos(lonPhi);
-        let sinphi = Math.sin(lonPhi);
-        let x = sintheta * cosphi;
-        let z = sintheta * sinphi;
-        let y = costheta;
-        let sunDir = [x, y, z];
-
-        this.volumeProgram.uniform3Fv("skyColor", this.settings.skyColor);
-        this.volumeProgram.uniform3Fv("sunColor", this.settings.sunColor);
-        this.volumeProgram.uniformF("sunPower", Math.pow(10.0, this.settings.sunPower));
-        this.volumeProgram.uniform3Fv("sunDir", sunDir);
-
-        this.volumeProgram.uniform3Fv("colliderDiffuse", this.settings.colliderDiffuse);
-        this.volumeProgram.uniform3Fv("colliderSpec", this.settings.colliderSpec);
-        this.volumeProgram.uniformF("colliderRoughness", this.settings.colliderRoughness);
-
-        // Render into progressive radiance buffer spp_per_frames times:
-        for (let n=0; n<this.settings.spp_per_frame; ++n)
-        {
-            this.fbo.bind();
-            this.fbo.drawBuffers(2);
-            let READ_BUFF  = this.spp % 2;
-            let WRITE_BUFF = 1 - READ_BUFF;
-            LAST_WRITE_BUFF = WRITE_BUFF;
-            this.progressiveStates[READ_BUFF].bind(this.volumeProgram);
-            this.progressiveStates[WRITE_BUFF].attach(this.fbo);
-            this.volumeProgram.uniformI("spp", this.spp);
-            this.quadVbo.bind();
-            this.quadVbo.draw(this.volumeProgram, gl.TRIANGLE_FAN);
-            this.spp++;
-        }
-
-        if (this.spp > this.settings.max_spp)
-            this.spp = this.settings.max_spp;
-
-        this.fbo.unbind();
-        gl.bindTexture(gl.TEXTURE_2D, null);
-    }
-
-    // Tonemapping / compositing
-    {
-        this.tonemapProgram.bind();
-        let radianceTexCurrent = this.progressiveStates[LAST_WRITE_BUFF].radianceTex;
-        radianceTexCurrent.bind(0);
-        this.tonemapProgram.uniformTexture("Radiance", radianceTexCurrent);
-        this.tonemapProgram.uniformF("exposure", this.settings.exposure);
-        this.tonemapProgram.uniformF("invGamma", 1.0/this.settings.gamma);
-        this.tonemapProgram.uniformF("saturation", this.settings.saturation);
-
-        gl.enable(gl.BLEND);
-        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        gl.blendEquation(gl.FUNC_ADD);
-        this.quadVbo.bind();
-        this.quadVbo.draw(this.tonemapProgram, gl.TRIANGLE_FAN);
-        gl.disable(gl.BLEND);
-    }
-
-    // draw simulation bounds
-    if (this.settings.show_bounds)
-    {
-        gl.enable(gl.BLEND);
-        gl.disable(gl.DEPTH_TEST);
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-
-        this.lineProgram.bind();
-
-        // Setup projection matrix
-        var projectionMatrix = camera.projectionMatrix.toArray();
-        var projectionMatrixLocation = this.lineProgram.getUniformLocation("u_projectionMatrix");
-        gl.uniformMatrix4fv(projectionMatrixLocation, false, projectionMatrix);
-
-        this.lineProgram.uniform4Fv("color", [0.5, 0.5, 0.6, 0.15]);
-
-        // Setup modelview matrix (to match camera)
-        camera.updateMatrixWorld();
-        var matrixWorldInverse = new THREE.Matrix4();
-        matrixWorldInverse.getInverse( camera.matrixWorld );
-        var modelViewMatrix = matrixWorldInverse.toArray();
-        var modelViewMatrixLocation = this.lineProgram.getUniformLocation("u_modelViewMatrix");
-        gl.uniformMatrix4fv(modelViewMatrixLocation, false, modelViewMatrix);
-
-        this.boxVbo.bind();
-        this.boxVbo.draw(this.lineProgram, gl.LINES);
-        gl.disable(gl.BLEND);
-    }
-
-    gl.finish();
-}
-
-
-
-Renderer.prototype.resize = function(width, height)
-{
-    this._width = width;
-    this._height = height;
-
-    if (this.fbo != undefined)
-    this.fbo.unbind();
-    this.fbo = new GLU.RenderTarget();
-
-    // Progressive rendering radiance/rng states, for read/write ping-pong
-    this.progressiveStates = [new ProgressiveState(this._width, this._height),
-                              new ProgressiveState(this._width, this._height)];
-
-    this.quadVbo = this.createQuadVbo();
     this.reset();
 }
 
+///////////////////////////////////////////////////////////////
+// Resources
+///////////////////////////////////////////////////////////////
 
+/** Set the size of the canvas in pixels */
+Renderer.prototype.resize = function(width, height)
+{
+    this.width = width;
+    this.height = height;
+    this.allocateImages();
+}
+
+Renderer.prototype.setResolutionScale = function(scale)
+{
+    if (scale == this.resolution_scale) return;
+    this.resolution_scale = scale;
+    this.allocateImages();
+}
+
+Renderer.prototype.allocateImages = function()
+{
+    let size = [this.width, this.height].map(x => Math.max(1, Math.round(x*this.resolution_scale)));
+    if (this.image_size && this.image_size[0] == size[0] && this.image_size[1] == size[1]) return;
+    this.image_size = size;
+
+    for (const target of [].concat(this.images || [], this.scene || [], this.bloomDown || [], this.bloomUp || [])) target.dispose();
+
+    let format = GLU.floatLinearExt ? 'rgba32f' : 'rgba16f';
+    this.images = [0, 1].map(() => {
+        let t = new GLU.Texture(size, format);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        return new GLU.RenderTarget([t]);
+    });
+    this.scene = new GLU.RenderTarget([new GLU.Texture(size, 'rgba32f')]);
+
+    this.bloomDown = [];
+    this.bloomUp = [];
+    let [w, h] = size;
+    while (Math.min(w, h) > 8 && this.bloomDown.length < 8)
+    {
+        w = Math.ceil(w/2);
+        h = Math.ceil(h/2);
+        this.bloomDown.push(new GLU.RenderTarget([new GLU.Texture([w, h], 'rgba16f', {linear: true})]));
+        this.bloomUp.push(new GLU.RenderTarget([new GLU.Texture([w, h], 'rgba16f', {linear: true})]));
+    }
+    this.spp = 0;
+}
+
+/** (Re)allocate the textures which tabulate the lighting, if the resolution of the simulation changed */
+Renderer.prototype.allocateLighting = function(domain)
+{
+    let key = domain.N.join();
+    if (key == this.domain_key) return;
+    this.domain_key = key;
+
+    for (const texture of [].concat(this.proxy || [], this.fluence || [], this.shadow || [])) texture.dispose();
+
+    let divisor = Math.ceil(Math.max(...domain.N)/160);
+    this.lightN = domain.N.map(n => Math.ceil(n/divisor));
+    this.fluenceN = this.lightN.map(n => Math.ceil(n/2));
+    this.proxy = [0, 1, 2].map(() => new GLU.Texture3D(this.lightN, 'rgba16f', {linear: true, mips: true}));
+    this.shadow = new GLU.Texture3D(this.lightN, 'rgba16f', {linear: true});
+    this.fluence = [0, 1].map(() => new GLU.Texture3D(this.fluenceN, 'rgba16f', {linear: true}));
+    this.lighting_age = 0;
+    this.fields_dirty = true;
+}
+
+/** Total size of the lighting tables on the GPU, in bytes */
+Renderer.prototype.bytes = function()
+{
+    return [].concat(this.proxy || [], this.fluence || [], this.shadow || []).reduce((sum, t) => sum + t.bytes()*((t.levels>1) ? 8/7 : 1), 0);
+}
+
+///////////////////////////////////////////////////////////////
+// Rendering
+///////////////////////////////////////////////////////////////
+
+/** Call when the simulation or any setting has changed */
 Renderer.prototype.reset = function()
+{
+    this.spp = 0;
+    this.fields_dirty = true;
+}
+
+/** Call when only the camera has changed */
+Renderer.prototype.resetImage = function()
 {
     this.spp = 0;
 }
 
-
-//////////////////////////////////////////////////
-// ProgressiveState
-//////////////////////////////////////////////////
-
-var ProgressiveState = function(width, height)
+/** Call when starting an entirely different scene */
+Renderer.prototype.resetLighting = function()
 {
-    var radianceData = new Float32Array(width*height*4); // Path radiance, and sample count
-    var rngData      = new Float32Array(width*height*4); // Random number seed
-    for (var i=0; i<width*height; ++i)
+    this.reset();
+    this.lighting_age = 0;
+    this.exposure_age = 0;
+}
+
+Renderer.prototype.getSunDirection = function()
+{
+    let theta = (90.0 - this.settings.sunLatitude)*Math.PI/180.0;
+    let phi = this.settings.sunLongitude*Math.PI/180.0;
+    return [Math.sin(theta)*Math.cos(phi), Math.cos(theta), Math.sin(theta)*Math.sin(phi)];
+}
+
+/** Fraction of sunlight which reaches the ground through the atmosphere modelled in render-sky.glsl */
+Renderer.prototype.sunTransmittance = function(sunDir)
+{
+    const R = 6.36e6;
+    let y = R + 100.0;
+    let mu = Math.max(sunDir[1], -0.02);
+    let tmax = -y*mu + Math.sqrt(y*y*mu*mu + 6.46e6*6.46e6 - y*y);
+    let depth = [0, 0, 0];
+    const steps = 400;
+    for (let n=0; n<steps; ++n)
     {
-        rngData[i*4 + 0] = Math.random()*4194167.0;
-        rngData[i*4 + 1] = Math.random()*4194167.0;
-        rngData[i*4 + 2] = Math.random()*4194167.0;
-        rngData[i*4 + 3] = Math.random()*4194167.0;
+        let s0 = n/steps, s1 = (n + 1)/steps;
+        let dt = tmax*(s1*s1 - s0*s0);
+        let t = tmax*0.5*(s0*s0 + s1*s1);
+        let altitude = Math.max(0.0, Math.sqrt(y*y + t*t + 2.0*y*t*mu) - R);
+        let air = Math.exp(-altitude/8.0e3);
+        let haze = this.settings.turbidity*Math.exp(-altitude/1.2e3);
+        let ozone = Math.max(0.0, 1.0 - Math.abs(altitude - 25.0e3)/15.0e3);
+        [5.802e-6, 13.558e-6, 33.1e-6].forEach((rayleigh, c) => {
+            depth[c] += dt*(air*rayleigh + haze*4.44e-6 + ozone*[0.65e-6, 1.881e-6, 0.085e-6][c]);
+        });
     }
-    this.radianceTex = new GLU.Texture(width, height, 4, true, false, true, radianceData);
-    this.rngTex      = new GLU.Texture(width, height, 4, true, false, true, rngData);
+    return depth.map(d => Math.exp(-d));
 }
 
-ProgressiveState.prototype.bind = function(shader)
+Renderer.prototype.setSceneUniforms = function(solver)
 {
-    this.radianceTex.bind(0);
-    this.rngTex.bind(1);
-    shader.uniformTexture("Radiance", this.radianceTex);
-    shader.uniformTexture("RngData", this.rngTex);
-}
-
-ProgressiveState.prototype.attach = function(fbo)
-{
-    var gl = GLU.gl;
-    fbo.attachTexture(this.radianceTex, 0);
-    fbo.attachTexture(this.rngTex, 1);
-    /*
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) != gl.FRAMEBUFFER_COMPLETE)
+    let S = this.settings;
+    let domain = solver.getDomain();
+    let sunDir = this.getSunDirection();
+    let power = Math.pow(10.0, S.sunPower);
+    let sunLight = S.sunColor.map(c => c*power);
+    let skyColor = S.skyColor;
+    let atmosphere = (S.sky == 'atmosphere');
+    if (atmosphere)
     {
-        GLU.fail("Invalid framebuffer");
+        skyColor = skyColor.map((c, i) => c*sunLight[i]);
+        // (the view changes with the height of the camera, but not by much)
+        let height = Math.min(2.0e4, Math.max(2.0, trinity.getCamera().position.y - domain.boundsMin[1]));
+        height = Math.pow(2.0, Math.round(2.0*Math.log2(height))/2.0);
+        let key = [sunDir[1], S.turbidity, height].join();
+        if (key != this.sky_key)
+        {
+            this.sky_key = key;
+            this.transmittance = this.sunTransmittance(sunDir);
+            this.sky.bind();
+            this.programs['sky'].bind().set({ uSunElevation: Math.asin(sunDir[1]), uTurbidity: S.turbidity, uHeight: height });
+            GLU.drawFullscreen();
+        }
+        sunLight = sunLight.map((c, i) => c*this.transmittance[i]);
     }
-    */
+
+    this.uniforms = Object.assign({}, solver.getUserUniforms(), this.mediumUniforms(), solver.atmosphereUniforms(), {
+        uVolMin: domain.boundsMin,
+        uVolMax: domain.boundsMax,
+        uL: domain.L,
+        uDL: domain.dL,
+        uN: domain.N,
+        uTime: solver.time,
+        uSunDir: sunDir,
+        uSunLight: sunLight,
+        uSkyColor: skyColor,
+        uAtmosphere: atmosphere,
+        sky_sampler: this.sky.textures[0],
+        uGround: S.ground,
+        uGroundColor: S.groundColor,
+        uGroundRange: domain.L[0],
+        uAnisotropy: S.anisotropy,
+        uMultipleScattering: S.multiple_scattering,
+        uLightN: this.lightN,
+        uFluenceN: this.fluenceN,
+        T_sampler: solver.getTemperature(),
+        extinction_sampler: this.proxy[0],
+        scatter_sampler: this.proxy[1],
+        emission_sampler: this.proxy[2],
+        shadow_sampler: this.shadow
+    });
+    if (solver.getBricks()) Object.assign(this.uniforms, solver.getBricks().getUniforms(), solver.billowUniforms());
+    Object.assign(this.uniforms, solver.groundUniforms(solver.time));
+    if (solver.settings.use_medium)
+    {
+        this.uniforms.absorption_sampler = solver.getAbsorption();
+        this.uniforms.scattering_sampler = solver.getScattering();
+    }
 }
 
-ProgressiveState.prototype.detach = function(fbo)
+/** Uniforms used to evaluate the optical properties of the gas (see render-medium.glsl) */
+Renderer.prototype.mediumUniforms = function()
 {
-    var gl = GLU.gl;
-    fbo.detachTexture(0);
-    fbo.detachTexture(1);
+    let S = this.settings;
+    return { uExtinctionScale: Math.pow(10.0, S.extinctionScale),
+             uEmissionScale: Math.pow(10.0, S.emissionScale),
+             uLightLevel: Math.max(1.0e-6, Math.pow(10.0, S.sunPower)) };
 }
 
-ProgressiveState.prototype.clear = function(fbo)
+/** A uniformly random rotation, as a column-major 3x3 matrix */
+Renderer.randomRotation = function()
 {
-    // clear radiance buffer
-    var gl = GLU.gl;
-    fbo.bind();
-    fbo.drawBuffers(1);
-    fbo.attachTexture(this.radianceTex, 0);
-    gl.clearColor(0.0, 0.0, 0.0, 0.0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    fbo.unbind();
+    let [u, v, w] = [Math.random(), 2*Math.PI*Math.random(), 2*Math.PI*Math.random()];
+    let [a, b] = [Math.sqrt(1 - u), Math.sqrt(u)];
+    let [x, y, z, s] = [a*Math.sin(v), a*Math.cos(v), b*Math.sin(w), b*Math.cos(w)]; // quaternion
+    return [1-2*(y*y+z*z), 2*(x*y+z*s), 2*(x*z-y*s),
+            2*(x*y-z*s), 1-2*(x*x+z*z), 2*(y*z+x*s),
+            2*(x*z+y*s), 2*(y*z-x*s), 1-2*(x*x+y*y)];
 }
 
+Renderer.prototype.updateLighting = function*(running)
+{
+    if (this.fields_dirty)
+    {
+        let [extinction, scattering, emission] = this.proxy;
+        yield* this.kernels['proxy'].jobs([extinction, scattering], this.uniforms);
+        this.kernels['opacity'].mips(extinction, { uVoxel: this.uniforms.uL[0]/this.lightN[0] });
+        scattering.generateMips();
+        yield* this.kernels['emission'].jobs([emission], this.uniforms);
+        emission.generateMips();
+        yield* this.kernels['shadow'].jobs([this.shadow], this.uniforms);
+        if (this.uniforms.summary_sampler) this.uniforms.summary_sampler.generateMips();
+        let domain = trinity.getSolver().getDomain();
+        this.fireball.bind();
+        this.programs['fireball'].bind().set({
+            emission_sampler: this.proxy[2], uLevel: Math.max(0, Math.ceil(Math.log2(Math.max(...this.lightN)/16))), uVolMin: domain.boundsMin, uL: domain.L,
+            uDefault: domain.boundsMin.map((x, a) => x + [0.5, 0.15, 0.5][a]*domain.L[a]) });
+        GLU.drawFullscreen();
+        this.fields_dirty = false;
+    }
 
+    // Each iteration of the indirect lighting accounts for one more bounce, so a new scene needs a few to get going.
+    // After that it keeps up with the changes from frame to frame.
+    let iterations = (this.lighting_age == 0) ? 6 : 1;
+    let cones = Math.min(24, Math.max(10, Math.round(1.5e6/this.fluenceN.reduce((a, b) => a*b))));
+    for (let n=0; n<iterations; ++n)
+    {
+        let blend = (this.lighting_age < 4) ? 1.0/(1.0 + 0.5*this.lighting_age) : 0.25;
+        if (!running) blend = Math.max(0.02, Math.min(blend, 1.0/(1.0 + 0.5*this.spp)));
+        let u = Object.assign({}, this.uniforms, {
+            fluence_sampler: this.fluence[0], ground_sampler: this.groundMap[0].textures[0], fireball_sampler: this.fireball.textures[0],
+            uRotation: Renderer.randomRotation(), uRandom: [Math.random(), Math.random(), Math.random(), Math.random()], uBlend: blend, uCones: cones });
+        this.intensity[1].bind();
+        this.programs['intensity'].bind().set(u).set({ previous_sampler: this.intensity[0].textures[0], uBlend: (this.lighting_age < 8) ? 1.0/(1.0 + this.lighting_age) : 0.5*blend });
+        GLU.drawFullscreen();
+        this.intensity.reverse();
+        u.intensity_sampler = this.intensity[0].textures[0];
+        yield 8.0e6;
+        for (const work of this.kernels['fluence'].jobs([this.fluence[1]], u)) yield 2.5*cones*work;
+        if (this.settings.ground)
+        {
+            this.groundMap[1].bind();
+            this.programs['ground'].bind().set(u);
+            GLU.drawFullscreen();
+            this.groundMap.reverse();
+            yield 1.0e6;
+        }
+        this.fluence.reverse();
+        this.lighting_age++;
+    }
+}
 
+/** Render everything in one go */
+Renderer.prototype.render = function(solver)
+{
+    GLU.complete(this.renderJobs(solver));
+}
 
+/** Is there nothing left to do until something changes? */
+Renderer.prototype.isFinished = function(solver)
+{
+    return solver.paused && this.spp >= this.settings.max_spp;
+}
 
+/** Add another sample to the image, and show it. (This is a generator, see GLU.Pacer) */
+Renderer.prototype.renderJobs = function*(solver)
+{
+    if (!this.compiled_successfully || !solver.textures || !this.images)
+        return;
 
+    let S = this.settings;
+    let running = !solver.paused;
+    if (!running && this.spp >= S.max_spp)
+        return;
 
+    let domain = solver.getDomain();
+    this.allocateLighting(domain);
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+
+    if (this.lighting_age == 0)
+    {
+        for (const target of this.groundMap) target.clear();
+        for (const texture of this.fluence) texture.clear();
+        for (const target of this.intensity) target.clear();
+    }
+    this.setSceneUniforms(solver);
+    yield* this.updateLighting(running);
+
+    let camera = trinity.getCamera();
+    camera.updateMatrixWorld();
+    let camDir = camera.getWorldDirection();
+    let camUp = camera.up.clone().transformDirection(camera.matrixWorld);
+    let camX = new THREE.Vector3().crossVectors(camDir, camUp).normalize();
+    let air = (S.sky == 'atmosphere') ? 1.0 : 0.0;
+
+    // Raymarch, in horizontal bands so that each draw call is short
+    let viewUniforms = Object.assign({ uHills: [0.0, 0.03] }, this.uniforms, {
+        uResolution: this.image_size,
+        uCamPos: camera.position.toArray(),
+        uCamDir: camDir.toArray(),
+        uCamX: camX.toArray(),
+        uCamY: camUp.toArray(),
+        uTanHalfFov: Math.tan(0.5*camera.fov*Math.PI/180.0),
+        uVoxel: domain.dL/(solver.getBricks() ? solver.getBricks().scale : 1.0),
+        uStepSize: S.step_size,
+        uShadowSteps: S.shadow_steps,
+        uAirScattering: [5.802e-6, 13.558e-6, 33.1e-6].map(x => air*x), // (as in render-sky.glsl)
+        uHazeExtinction: air*S.turbidity*4.44e-6,
+        uClouds: air*S.clouds,
+        uMountains: S.mountains && S.ground,
+        uSea: S.sea,
+        uCraterColor: S.craterColor,
+        uTransparent: this.transparent,
+        uColliderDiffuse: S.colliderDiffuse,
+        uColliderSpec: S.colliderSpec,
+        uColliderRoughness: S.colliderRoughness,
+        fluence_sampler: this.fluence[0],
+        ground_sampler: this.groundMap[0].textures[0],
+        fireball_sampler: this.fireball.textures[0]
+    });
+    let [width, height] = this.image_size;
+    let rows = Math.max(16, Math.ceil(2.0e5/width));
+    for (let n=0; n<S.spp_per_frame; ++n)
+    {
+        let sample = { radiance_sampler: this.images[0].textures[0], scene_sampler: this.scene.textures[0], uSampleIndex: this.sample_index++, uBlend: 1.0/(this.spp + 1.0) };
+        for (let y=0; y<height; y+=rows)
+            for (const [target, program] of [[this.scene, 'scene'], [this.images[1], 'volume']])
+            {
+                target.bind();
+                this.programs[program].bind().set(viewUniforms).set(sample);
+                gl.enable(gl.SCISSOR_TEST);
+                gl.scissor(0, y, width, rows);
+                GLU.drawFullscreen();
+                gl.disable(gl.SCISSOR_TEST);
+                yield 30*width*rows;
+            }
+        this.images.reverse();
+        this.spp++;
+    }
+
+    this.display(running);
+    if (S.show_bounds && !this.transparent) this.drawBounds(camera, domain);
+}
+
+/** Post-process the image, and show it on the canvas (or write it to another render target) */
+Renderer.prototype.display = function(running, target=null)
+{
+    let S = this.settings;
+    let image = this.images[0].textures[0];
+    let bloom = image;
+    let levels = this.bloomDown.length;
+    if ((S.bloom > 0.0 || S.auto_exposure) && levels > 1)
+    {
+        // Blur at all scales, with a pyramid of images at successively lower resolution
+        this.programs['bloom-down'].bind();
+        for (let n=0; n<levels; ++n)
+        {
+            this.bloomDown[n].bind();
+            this.programs['bloom-down'].set({ image_sampler: (n == 0) ? image : this.bloomDown[n-1].textures[0] });
+            GLU.drawFullscreen();
+        }
+        this.programs['bloom-up'].bind();
+        for (let n=levels-2; n>=0; --n)
+        {
+            let coarse = (n == levels-2) ? this.bloomDown[n+1] : this.bloomUp[n+1];
+            this.bloomUp[n].bind();
+            this.programs['bloom-up'].set({ image_sampler: this.bloomDown[n].textures[0], coarse_sampler: coarse.textures[0], uSpread: 0.6 });
+            GLU.drawFullscreen();
+        }
+        bloom = this.bloomUp[0].textures[0];
+
+        if (S.auto_exposure && (running || !this.exposure_age))
+        {
+            this.exposure[1].bind();
+            this.programs['exposure'].bind().set({
+                image_sampler: this.bloomDown[levels-1].textures[0], exposure_sampler: this.exposure[0].textures[0],
+                uAdaptation: this.exposure_age ? S.adaptation : 1.0, uHighlights: S.highlights });
+            GLU.drawFullscreen();
+            this.exposure.reverse();
+            this.exposure_age = (this.exposure_age || 0) + 1;
+        }
+    }
+
+    if (target) target.bind();
+    else
+    {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.width, this.height);
+    }
+
+    // (Against a transparent background the exposure is fixed, for daylight)
+    let adaptive = S.auto_exposure && !this.transparent;
+    this.programs['tonemap'].bind().set({
+        image_sampler: image, bloom_sampler: bloom, exposure_sampler: this.exposure[0].textures[0],
+        uBloom: this.transparent ? 0.0 : S.bloom, // (which would spill over from one sprite to the next)
+        uAutoExposure: adaptive,
+        uFilmic: (S.tonemapper == 'filmic'),
+        uExposure: S.exposure + ((S.auto_exposure && !adaptive) ? 0.7 : 0.0),
+        uTransparent: this.transparent,
+        uInvGamma: 1.0/Math.max(0.01, S.gamma),
+        uSaturation: Math.max(0.01, S.saturation),
+        uContrast: S.contrast });
+    GLU.drawFullscreen();
+}
+
+/** Read back the image without its background
+* @returns {ImageData} */
+Renderer.prototype.readTransparent = function()
+{
+    let target = new GLU.RenderTarget([new GLU.Texture([this.width, this.height], 'rgba8')]);
+    this.display(false, target);
+    let pixels = target.read(new Uint8Array(4*this.width*this.height));
+    target.dispose();
+    let image = new ImageData(this.width, this.height);
+    for (let y=0; y<this.height; ++y) // (images are stored from the top down)
+        image.data.set(pixels.subarray(4*this.width*y, 4*this.width*(y + 1)), 4*this.width*(this.height - 1 - y));
+    return image;
+}
+
+Renderer.prototype.drawBounds = function(camera, domain)
+{
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    let view = new THREE.Matrix4().getInverse(camera.matrixWorld);
+    this.programs['lines'].bind().set({
+        uProjection: camera.projectionMatrix.toArray(), uView: view.toArray(),
+        uVolMin: domain.boundsMin, uVolMax: domain.boundsMax, uColor: [0.5, 0.5, 0.6, 0.25] });
+    gl.bindVertexArray(GLU.emptyVAO);
+    gl.drawArrays(gl.LINES, 0, 24);
+    gl.bindVertexArray(null);
+    gl.disable(gl.BLEND);
+}

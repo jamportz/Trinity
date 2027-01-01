@@ -1,0 +1,162 @@
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Second stage of scalar advection (MacCormack, see sim-correct-velocity.glsl), then apply the user's sources.
+// This is compiled in two versions: for the regular grid, and for the bricks of the sparse fine grid.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D V_sampler;
+uniform sampler3D back_sampler;
+uniform sampler3D forward_sampler;
+uniform sampler3D T_sampler;    // at the start of the step
+uniform sampler3D T1_sampler;   // result of the first stage
+#ifdef BRICKS
+uniform sampler3D pool_sampler;
+uniform usampler3D table_sampler;
+uniform sampler3D pool1_sampler;
+uniform usampler3D table1_sampler;
+uniform sampler3D T2_sampler;   // updated coarse field
+uniform bool uBlast;            // is the coarse temperature that of compressible gas, calculated separately?
+uniform float uHeatSmoothing;   // fraction of any detail in the temperature to remove
+#else
+const int uScale = 1;
+#endif
+#ifdef HAS_MEDIUM
+uniform sampler3D absorption_sampler;
+uniform sampler3D scattering_sampler;
+uniform sampler3D absorption1_sampler;
+uniform sampler3D scattering1_sampler;
+#endif
+
+#ifdef SI_UNITS
+uniform float uExcessHeat;      // fraction of the heat in mixing gas to remove, see sim-budget.glsl
+#endif
+
+// Limit a value to the range of the 8 texels surrounding a point, i.e. those interpolated by the first stage
+vec4 limit(in vec4 q, in sampler3D Q, in ivec3 a, in ivec3 b)
+{
+    vec4 q000 = texelFetch(Q, a, 0);
+    vec4 q100 = texelFetch(Q, ivec3(b.x, a.y, a.z), 0);
+    vec4 q010 = texelFetch(Q, ivec3(a.x, b.y, a.z), 0);
+    vec4 q110 = texelFetch(Q, ivec3(b.x, b.y, a.z), 0);
+    vec4 q001 = texelFetch(Q, ivec3(a.x, a.y, b.z), 0);
+    vec4 q101 = texelFetch(Q, ivec3(b.x, a.y, b.z), 0);
+    vec4 q011 = texelFetch(Q, ivec3(a.x, b.y, b.z), 0);
+    vec4 q111 = texelFetch(Q, b, 0);
+    vec4 lo = min(min(min(q000, q100), min(q010, q110)), min(min(q001, q101), min(q011, q111)));
+    vec4 hi = max(max(max(q000, q100), max(q010, q110)), max(max(q001, q101), max(q011, q111)));
+    return clamp(q, lo, hi);
+}
+
+vec4 correct(in sampler3D Q0, in sampler3D Q1, in ivec3 X, in vec3 x, in vec3 back, in vec3 forward)
+{
+    vec4 q0  = texelFetch(Q0, X, 0);
+    vec4 q1  = texelFetch(Q1, X, 0);
+    vec4 q0r = textureLod(Q1, (x + forward)/vec3(uN), 0.0);
+    ivec3 a = ivec3(floor(x + back - 0.5));
+    return limit(q1 + 0.5*(q0 - q0r), Q0, clamp(a, ivec3(0), uN - 1), clamp(a + 1, ivec3(0), uN - 1));
+}
+
+#ifdef BRICKS
+vec4 correctBricks(in ivec3 X, in vec3 x, in vec3 back, in vec3 forward)
+{
+    vec4 q1 = texelFetch(pool1_sampler, brickTexel, 0);
+
+    // If the flow came from somewhere that was not stored at high resolution, there is no detail to recover
+    vec3 P = clamp((x + back)*float(uScale), vec3(0.0), vec3(uN*uScale));
+    ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+    uvec4 tile = findBrick(table_sampler, brick);
+    if (tile.a == 0u) return q1;
+
+    vec4 q0  = fetchBricks(pool_sampler, table_sampler, T_sampler, X);
+    vec4 q0r = sampleBricks(pool1_sampler, table1_sampler, T1_sampler, x + forward);
+    ivec3 a = ivec3(tile.xyz)*TILE + 1 - brick*BRICK + ivec3(floor(P - 0.5));
+    return limit(q1 + 0.5*(q0 - q0r), pool_sampler, a, a + 1);
+}
+#endif
+
+// In SI units, T.r is the temperature relative to the undisturbed air at the same height. Gas expands in proportion as it is heated,
+// at a rate which is recorded for use when solving for the pressure.
+#if defined(SI_UNITS) && !defined(BRICKS)
+    #define RECORD_HEATING
+#endif
+
+#if defined(HAS_MEDIUM) && defined(RECORD_HEATING)
+void kernel(in ivec3 X, out vec4 T_out, out vec4 absorption_out, out vec4 scattering_out, out vec4 heating_out)
+#elif defined(HAS_MEDIUM)
+void kernel(in ivec3 X, out vec4 T_out, out vec4 absorption_out, out vec4 scattering_out)
+#elif defined(RECORD_HEATING)
+void kernel(in ivec3 X, out vec4 T_out, out vec4 heating_out)
+#else
+void kernel(in ivec3 X, out vec4 T_out)
+#endif
+{
+    vec3 invN = 1.0/vec3(uN);
+    vec3 x = (vec3(X) + 0.5)/float(uScale);
+    vec3 back    = textureLod(back_sampler,    x*invN, 0.0).xyz;
+    vec3 forward = textureLod(forward_sampler, x*invN, 0.0).xyz;
+#ifdef HAS_TURBULENCE
+    vec3 displacement = turbulentDisplacement(x);
+    back -= displacement;
+    forward += displacement;
+#endif
+
+    // Fluid which just entered has no history to correct with
+    vec3 p = x + back;
+    bool entered = any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(uN)));
+
+#ifdef BRICKS
+    vec4 T = entered ? texelFetch(pool1_sampler, brickTexel, 0) : correctBricks(X, x, back, forward);
+#else
+    vec4 T = entered ? texelFetch(T1_sampler, X, 0) : correct(T_sampler, T1_sampler, X, x, back, forward);
+#endif
+#ifdef SI_UNITS
+    T.x -= uExcessHeat*max(0.0, T.x*(1.0 - T.x));
+#endif
+#ifdef HAS_MEDIUM
+    vec3 absorption = entered ? texelFetch(absorption1_sampler, X, 0).rgb : correct(absorption_sampler, absorption1_sampler, X, x, back, forward).rgb;
+    vec3 scattering = entered ? texelFetch(scattering1_sampler, X, 0).rgb : correct(scattering_sampler, scattering1_sampler, X, x, back, forward).rgb;
+#endif
+
+    vec3 wsP = x*uDL;
+    float dL = uDL/float(uScale);
+#ifdef RECORD_HEATING
+    heating_out = vec4(0.0);
+#endif
+    if (collisionSDF(wsP, uTime, uL, dL) >= 0.0)
+    {
+        vec3 v = sampleVelocity(V_sampler, x);
+        vec3 vInflow      = vec3(0.0);
+        vec4 Tinflow      = vec4(0.0);
+        vec3 mediumInflow = vec3(0.0);
+        vec3 mediumAlbedo = vec3(0.5);
+        T = unpackFields(T, wsP.y);
+#ifdef SI_UNITS
+        float ambient = airTemperature(wsP.y);
+        float before = T.r;
+        float rising = v.y;
+#endif
+        inject(wsP, uTime, uL, dL, v, vInflow, T, Tinflow, mediumInflow, mediumAlbedo);
+        T += uDt*Tinflow;
+#ifdef SI_UNITS
+    #ifdef RECORD_HEATING
+        heating_out.x = clamp(log(max(0.2, (ambient + T.r)/max(50.0, ambient + before))), -0.3, 0.3)/uDt;
+    #endif
+        // Rising gas cools as it expands, by more than the undisturbed air does with height. This is what eventually stops clouds from rising
+        T.r -= uDt*rising*risingCools(wsP.y, T.r);
+#endif
+        T = packFields(T, wsP.y);
+#ifdef HAS_MEDIUM
+        vec3 scatteringInflow = mediumAlbedo*mediumInflow;
+        scattering += uDt*scatteringInflow;
+        absorption += uDt*(mediumInflow - scatteringInflow);
+#endif
+    }
+
+#ifdef BRICKS
+    T.r = mix(T.r, textureLod(T2_sampler, x*invN, 0.0).r, uBlast ? 1.0 : uHeatSmoothing);
+#endif
+    T_out = toHalf(T);
+#ifdef HAS_MEDIUM
+    absorption_out = toHalf(vec4(absorption, 0.0));
+    scattering_out = toHalf(vec4(scattering, 0.0));
+#endif
+}

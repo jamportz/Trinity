@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Trinity solver tests</title>
+<style>
+body { font: 14px/1.5 monospace; background: #15171c; color: #d8dbe2; margin: 2em; }
+canvas { display: none; }
+.pass { color: #5fd38d; } .fail { color: #ff6b6b; }
+</style>
+</head>
+<body>
+<h2>Trinity solver tests</h2>
+<p>Numerical checks of the fluid solver, run on this machine's GPU. Add ?N=96 to change the resolution.</p>
+<canvas id="canvas" width="64" height="64"></canvas>
+<pre id="log"></pre>
+<script src="../js/gl.js"></script>
+<script src="../js/shaders.js"></script>
+<script src="../js/multigrid.js"></script>
+<script src="../js/bricks.js"></script>
+<script src="../js/blast.js"></script>
+<script src="../js/solver.js"></script>
+<script src="tests.js"></script>
+</body>
+</html>

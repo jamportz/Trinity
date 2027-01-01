@@ -1,418 +1,604 @@
 
-/** @constructor 
-* Interface to the dat.GUI UI.
-*/
-var GUI = function(visible = true) 
-{
-	// Create dat gui
-	this.gui = new dat.GUI();
-	this.gui.domElement.id = 'gui';
-	var gui = this.gui;
-	this.visible = visible;
-	if (!visible)
-		this.gui.__proto__.constructor.toggleHide();
-}
-
-function updateDisplay(gui) 
-{
-    for (var i in gui.__controllers) {
-        gui.__controllers[i].updateDisplay();
-    }
-    for (var f in gui.__folders) {
-        updateDisplay(gui.__folders[f]);
-    }
-}
-
 /**
-* Call to explicitly force the GUI to synchronize with the
-* current parameter values, if they have been changed programmatically.
+* The interface around the simulation: the panels of scenes, settings, and things to save, and the caption with the time and a scale bar.
+*
+* The settings specific to a scene come from its programs, where they are declared like this:
+*
+*     // Explosion
+*     uniform float yield_kt;   // {"name":"yield_kt", "label":"Yield (kilotons)", "min":1.0, "max":1000.0, "default":21.0, "log":true}
+*     uniform vec3 smoke_color; // {"name":"smoke_color", "default":[0.5, 0.4, 0.3]}
+*
+* i.e. with a JSON object in a comment after the declaration. A comment on the line above a group of them gives it a heading.
+*
+* @constructor
+* @param {boolean} visible - show the settings to start with?
 */
-GUI.prototype.sync = function()
+var GUI = function(visible)
 {
-	updateDisplay(this.gui);
+    this.visible = visible;
+    this.parameters = {};    // current values of the scene's own settings
+    this.controls = [];      // functions which update each control to match the value it shows
+
+    this.scenePanel    = GUI.find('scenes');
+    this.adjustPanel   = GUI.find('adjust');
+    this.exportPanel   = GUI.find('export');
+    this.codePanel     = GUI.find('code');
+    this.panels = { scenes: this.scenePanel, adjust: this.adjustPanel, export: this.exportPanel, code: this.codePanel };
+
+    this.buildTransport();
+    this.buildScenes();
+    this.buildSettings();
+    this.buildExport();
+    this.buildCode();
+    this.buildDropTarget();
+    if (visible) this.show('adjust', true);
 }
 
-dat.GUI.prototype.removeFolder = function(name) {
-	var folder = this.__folders[name];
-	if (!folder) {
-	  return;
-	}
-	folder.close();
-	this.__ul.removeChild(folder.domElement.parentNode);
-	delete this.__folders[name];
-	this.onResize();
-  }
+GUI.find = function(id) { return document.getElementById(id); }
 
-
-GUI.prototype.wipe = function()
+/** Make an element, given its properties and children. Properties starting with "on" are event handlers. */
+GUI.element = function(tag, properties={}, children=[])
 {
-    if (this.presetsFolder    != undefined) this.gui.removeFolder(this.presetsFolder.name);
-    this.gui.removeFolder('Simulation');
-    if (this.solverFolder     != undefined) this.gui.removeFolder(this.solverFolder.name);
-    if (this.rendererFolder   != undefined) this.gui.removeFolder(this.rendererFolder.name);
+    let element = document.createElement(tag);
+    for (const name in properties)
+    {
+        if (name.startsWith('on')) element.addEventListener(name.slice(2), properties[name]);
+        else if (name in element && name != 'list') element[name] = properties[name];
+        else element.setAttribute(name, properties[name]);
+    }
+    for (const child of [].concat(children)) element.append(child);
+    return element;
 }
 
-GUI.prototype.refresh = function()
-{
-    if (this.simulationFolder != undefined)
-        this.simulationFolderParametersCached = jQuery.extend(true, {}, this.simulationFolder.parameters);
+GUI.icons = {
+    play:    '<path d="M6 4l13 8-13 8z"/>',
+    pause:   '<path d="M8 5v14M16 5v14"/>',
+    restart: '<path d="M4 12a8 8 0 1 0 2.6-5.9M4 4v4.5h4.5"/>',
+    save:    '<path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14"/>',
+    code:    '<path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5"/>',
+    adjust:  '<path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.5" cy="7" r="2.4"/><circle cx="8.5" cy="17" r="2.4"/>',
+    close:   '<path d="M6 6l12 12M18 6L6 18"/>',
+    stop:    '<path d="M6.5 6.5h11v11h-11z"/>',
+    down:    '<path d="M4 8.5l8 8 8-8"/>'
+};
 
-    this.wipe();
-    this.addPresetsFolder();
-    this.generateSimulationSettings();
-    this.createSolverSettings();
-    this.createRendererSettings();
+GUI.icon = function(name)
+{
+    let svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.innerHTML = GUI.icons[name];
+    return svg;
 }
 
+///////////////////////////////////////////////////////////////
+// Panels
+///////////////////////////////////////////////////////////////
+
+GUI.small = function() { return window.innerWidth < 800; }
+
+/** Show or hide one of the panels. There is only room for one at a time on a phone */
+GUI.prototype.show = function(name, shown=true)
+{
+    for (const other in this.panels)
+        if (other == name || (shown && (GUI.small() || (other != 'adjust' && name != 'adjust'))))
+            this.panels[other].hidden = !(shown && other == name);
+    for (const button of document.querySelectorAll('[data-panel]'))
+        button.setAttribute('aria-expanded', String(!this.panels[button.dataset.panel].hidden));
+    document.body.classList.toggle('coding', !this.codePanel.hidden);
+    this.visible = !this.adjustPanel.hidden;
+    if (name == 'code' && shown && window.trinity) { trinity.editor.refresh(); if (!GUI.small()) trinity.editor.focus(); }
+    if (name == 'adjust' && shown) this.sync();
+    if (name == 'export' && shown) this.updateExport();
+}
+
+GUI.prototype.toggle = function(name) { this.show(name, this.panels[name].hidden); }
+
+/** Hide everything except the picture and its caption, or show it again */
 GUI.prototype.toggleHide = function()
 {
-	this.visible = !this.visible;
+    document.body.classList.toggle('clean');
 }
 
-function hexToRgb(hex) 
+/** Fill a panel with a heading and some content. Returns the element which scrolls */
+GUI.prototype.fillPanel = function(panel, title, content)
 {
-    var result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-    return result ? {
-        r: parseInt(result[1], 16),
-        g: parseInt(result[2], 16),
-        b: parseInt(result[3], 16)
-    } : null;
+    let name = Object.keys(this.panels).find(n => this.panels[n] == panel);
+    let close = GUI.element('button', { type: 'button', 'aria-label': 'Close', onclick: () => this.show(name, false) }, GUI.icon('close'));
+    let scroll = GUI.element('div', { className: 'scroll' }, content);
+    panel.replaceChildren(GUI.element('header', {}, [GUI.element('h2', { textContent: title }), close]), scroll);
+    return scroll;
 }
 
-GUI.prototype.generateSimulationSettings = function()
+GUI.prototype.buildTransport = function()
 {
-    let simulationFolder = this.gui.addFolder('Simulation');
-    this.simulationFolder = simulationFolder;
-    simulationFolder.parameters = {};
-
-    let glsl = '';
-    glsl += trinity.getGlsl('common') + '\n';
-    glsl += trinity.getGlsl('initial') + '\n';
-    glsl += trinity.getGlsl('inject') + '\n';
-    glsl += trinity.getGlsl('influence') + '\n';
-    glsl += trinity.getGlsl('collide') + '\n';
-
-    // Parse code for uniform bindings:
-    let SOLVER = trinity.getSolver();
-    let GUI = this;
-    let CACHED_PARAMS = this.simulationFolderParametersCached;
-
-    let lines = glsl.split("\n");
-    lines.forEach(function(line) {
-        line = line.trim();
-        if (line.startsWith('uniform'))
-        {
-            // find beginning of comment
-            let bind_statement = line.substr(line.indexOf('//')+2);
-            try {
-                let bind_object   = JSON.parse(bind_statement);
-                let param_name    = bind_object.name;
-                let param_default = bind_object.default;
-                if ((param_name    !== undefined) &&
-                    (param_default !== undefined))
-                {
-                    if (typeof param_default == 'number')
-                    {
-                        // add numeric slider
-                        let min_val = 0.0;
-                        let max_val = param_default * 5.0;
-                        let step_val = 0.001;
-                        if (typeof bind_object.min == 'number') min_val = bind_object.min;
-                        if (typeof bind_object.max == 'number') max_val = bind_object.max;
-                        if (typeof bind_object.step == 'number') step_val = bind_object.step;
-
-                        let param_value = param_default;
-                        if (CACHED_PARAMS != undefined)
-                        {
-                            if (CACHED_PARAMS.hasOwnProperty(param_name))
-                                param_value = CACHED_PARAMS[param_name];
-                        }
-                        simulationFolder.parameters[param_name] = param_value;
-
-                        let syncToShader = true;
-                        GUI.addSlider(simulationFolder.parameters,
-                                                   {name: param_name, min: min_val, max: max_val, step: step_val},
-                                                   simulationFolder,
-                                                   syncToShader);
-                        SOLVER.syncFloatToShader(param_name, param_value);
-                    }
-                    else if (Array.isArray(param_default) && param_default.length==3)
-                    {
-                        // add color picker
-                        let scale = 1.0;
-                        if (typeof bind_object.scale == 'number')
-                            scale = bind_object.scale;
-
-                        let param_value = param_default;
-                        if (CACHED_PARAMS != undefined)
-                        {
-                            if (CACHED_PARAMS.hasOwnProperty(param_name))
-                                param_value = CACHED_PARAMS[param_name];
-                        }
-                        simulationFolder.parameters[param_name] = param_value;
-
-                        let syncToShader = true;
-                        GUI.addColor(simulationFolder.parameters,
-                                                  param_name,
-                                                  scale,
-                                                  simulationFolder,
-                                                  syncToShader);
-                        SOLVER.syncColorToShader(param_name, param_value);
-                    }
-                }
-            } catch(e) {
-                console.log(e);
-            }
-        }
+    let button = (icon, label, action, properties={}) => {
+        let text = GUI.element('span', { textContent: label });
+        let element = GUI.element('button', Object.assign({ type: 'button', 'aria-label': label, title: label, onclick: action }, properties), [GUI.icon(icon), text]);
+        element.update = (icon, label) => {
+            if (text.textContent == label) return;
+            element.replaceChild(GUI.icon(icon), element.firstChild);
+            text.textContent = label;
+            element.setAttribute('aria-label', label);
+            element.title = label;
+        };
+        return element;
+    };
+    let panel = (icon, label, name) => button(icon, label, () => this.toggle(name), { 'data-panel': name, 'aria-expanded': 'false' });
+    this.playButton = button('pause', 'Pause', () => {
+        if (trinity.recorder.active) trinity.recorder.stop();
+        else trinity.pauseSimToggle();
     });
-
-    // Retain UI simulation parameters after a recompile
-    if (this.simulationFolderParametersCached != undefined)
-    {
-        for (const param_name of Object.keys(this.simulationFolderParametersCached))
-        {
-            if (!simulationFolder.parameters.hasOwnProperty(param_name))
-                continue;
-            let param_value = this.simulationFolderParametersCached[param_name];
-            simulationFolder.parameters[param_name] = param_value;
-            if (typeof param_value == 'number')
-            {
-                SOLVER.syncFloatToShader(param_name, param_value);
-            }
-            if (Array.isArray(param_value) && param_value.length==3)
-            {
-                SOLVER.syncColorToShader(param_name, param_value);
-            }
-        }
-        this.sync();
-    }
-
-    simulationFolder.open();
+    GUI.find('transport').replaceChildren(this.playButton,
+                                          button('restart', 'Restart', () => trinity.restartSim()),
+                                          panel('save', 'Save', 'export'),
+                                          panel('code', 'Code', 'code'),
+                                          panel('adjust', 'Settings', 'adjust'));
 }
 
-GUI.prototype.addPresetsFolder = function()
+///////////////////////////////////////////////////////////////
+// Scenes
+///////////////////////////////////////////////////////////////
+
+GUI.prototype.buildScenes = function()
 {
-    // Presets folder
-    this.presetsFolder = this.gui.addFolder('Presets');
-    let preset_names = trinity.presets.get_preset_names();
-    this.presetSettings = {};
-    this.presetSettings["preset"] = trinity.preset_selection;
-    var presetItem = this.presetsFolder.add(this.presetSettings, 'preset', preset_names);
-    presetItem.onChange(function(preset_name) { trinity.presets.load_preset(preset_name); });
-    this.presetSettings["load scene"] = function() { trinity.load_scene(); }
-    this.presetSettings["save scene"] = function() { trinity.save_scene(); }
-    this.presetsFolder.add(this.presetSettings, 'load scene');
-    this.presetsFolder.add(this.presetSettings, 'save scene');
-    this.presetsFolder.open();
+    let button = GUI.find('scene-button');
+    button.append(GUI.icon('down'));
+    button.addEventListener('click', () => this.toggle('scenes'));
+    let groups = new Map();
+    for (const name in Presets.table)
+    {
+        let preset = Presets.table[name];
+        if (preset.hidden) continue;
+        let group = preset.group || 'Other';
+        if (!groups.has(group)) groups.set(group, []);
+        let picture = `./thumbs/${GUI.slug(name)}.jpg`;
+        groups.get(group).push(GUI.element('button', { type: 'button', className: 'scene', title: preset.description || name, 'data-scene': name,
+            onclick: () => { this.show('scenes', false); trinity.choose_preset(name); }
+        }, [GUI.element('img', { src: picture, alt: '', loading: 'lazy', onerror: e => { e.target.style.visibility = 'hidden'; } }), GUI.element('span', { textContent: name })]));
+    }
+    this.fillPanel(this.scenePanel, 'Scenes', [...groups].flatMap(([group, scenes]) => [
+        GUI.element('h3', { textContent: group }), GUI.element('div', { className: 'scene-list' }, scenes)]));
 }
 
-GUI.prototype.createSolverSettings = function()
+GUI.slug = function(name) { return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }
+
+///////////////////////////////////////////////////////////////
+// Controls
+///////////////////////////////////////////////////////////////
+
+GUI.format = function(x)
+{
+    if (x == 0) return '0';
+    let a = Math.abs(x);
+    if (a >= 1.0e6 || a < 1.0e-3) return x.toExponential(2).replace(/\.?0+e/, 'e');
+    return String(Number(x.toPrecision(4)));
+}
+
+/** A slider, next to the value as text which can also be edited (and may then go beyond the ends of the slider) */
+GUI.prototype.slider = function(label, options, get, set)
+{
+    let {min, max, log} = options;
+    let step = options.step || (max - min)/1000;
+    let toSlider   = x => log ? Math.log(Math.max(x, min)/min)/Math.log(max/min) : (x - min)/(max - min);
+    let fromSlider = s => {
+        if (log) return Number((min*Math.pow(max/min, s)).toPrecision(3));
+        return Number((min + step*Math.round(s*(max - min)/step)).toPrecision(8));
+    };
+    let id = 'control-' + (this.count = (this.count || 0) + 1);
+    let text = GUI.element('input', { type: 'text', id: id, inputMode: 'decimal', autocomplete: 'off' });
+    let range = GUI.element('input', { type: 'range', min: 0, max: 1, step: 'any', 'aria-label': label });
+    let update = () => {
+        let x = get();
+        if (document.activeElement != text) text.value = GUI.format(x);
+        range.value = toSlider(x);
+        range.style.setProperty('--fill', `${100*Math.min(1, Math.max(0, toSlider(x)))}%`);
+    };
+    range.addEventListener('input', () => { set(fromSlider(Number(range.value))); update(); });
+    text.addEventListener('change', () => { let x = parseFloat(text.value); if (isFinite(x)) set(x); text.blur(); update(); });
+    update();
+    return { row: GUI.element('div', { className: 'row' }, [GUI.element('label', { htmlFor: id, textContent: label, title: options.hint || label }), text, range]), update: update };
+}
+
+GUI.prototype.toggleSwitch = function(label, get, set, hint)
+{
+    let id = 'control-' + (this.count = (this.count || 0) + 1);
+    let input = GUI.element('input', { type: 'checkbox', id: id, onchange: () => set(input.checked) });
+    let update = () => { input.checked = get(); };
+    update();
+    return { row: GUI.element('div', { className: 'row' }, [GUI.element('label', { htmlFor: id, textContent: label, title: hint || label }), input]), update: update };
+}
+
+GUI.prototype.colorPicker = function(label, get, set)
+{
+    let id = 'control-' + (this.count = (this.count || 0) + 1);
+    let hex = c => '#' + c.map(x => Math.round(255*Math.min(1, Math.max(0, x))).toString(16).padStart(2, '0')).join('');
+    let input = GUI.element('input', { type: 'color', id: id, oninput: () => set([1, 3, 5].map(i => parseInt(input.value.slice(i, i + 2), 16)/255)) });
+    let update = () => { input.value = hex(get()); };
+    update();
+    return { row: GUI.element('div', { className: 'row' }, [GUI.element('label', { htmlFor: id, textContent: label }), input]), update: update };
+}
+
+GUI.prototype.menu = function(label, options, get, set)
+{
+    let id = 'control-' + (this.count = (this.count || 0) + 1);
+    let input = GUI.element('select', { id: id, onchange: () => set(options[input.selectedIndex][1]) }, options.map(([text]) => GUI.element('option', { textContent: text })));
+    let update = () => { input.selectedIndex = options.findIndex(([text, value]) => value == get()); };
+    update();
+    return { row: GUI.element('div', { className: 'row' }, [GUI.element('label', { htmlFor: id, textContent: label }), input]), update: update };
+}
+
+///////////////////////////////////////////////////////////////
+// Settings
+///////////////////////////////////////////////////////////////
+
+GUI.prototype.section = function(title, open=false)
+{
+    let body = GUI.element('div');
+    let element = GUI.element('details', { className: 'section', open: open }, [GUI.element('summary', { textContent: title }), body]);
+    return { element: element, body: body };
+}
+
+// How finely to simulate: [name, resolution relative to that of the scene, resolution of the smoke relative to the flow, memory budget in GB]
+GUI.resolutions = [
+    ['Quick look', 0.4,  4, 0.7],
+    ['Low',        0.6,  4, 1.2],
+    ['Medium',     0.8,  4, 2.0],
+    ['High',       1.2,  4, 3.5],
+    ['Very high',  1.6,  4, 6.0],
+    ['Extreme',    1.6,  8, 9.0]
+];
+
+GUI.prototype.buildSettings = function()
+{
+    let solver = () => trinity.getSolver();
+    let renderer = () => trinity.getRenderer();
+    let look = (label, name, options) => this.slider(label, options, () => renderer().settings[name], x => { renderer().settings[name] = x; trinity.render_dirty(); });
+    let physics = (label, name, options) => this.slider(label, options, () => solver().settings[name], x => { solver().settings[name] = options.integer ? Math.round(x) : x; });
+
+    this.sceneSection = this.section('This scene', true);
+
+    // Resolution
+    let detail = this.section('Detail', true);
+    this.resolutionMenu = this.menu('Resolution', GUI.resolutions.map((r, n) => [r[0], n]).concat([['Custom', -1]]),
+                                    () => trinity.quality_level, n => trinity.set_quality_level(n));
+    this.facts = GUI.element('dl', { className: 'facts' });
+    detail.body.append(this.resolutionMenu.row, this.facts);
+
+    let simulation = this.section('Simulation');
+    this.simulationControls = [
+        physics('Largest timestep', 'timestep', { min: 1.0e-3, max: 10.0, log: true, hint: 'In seconds, for the scenes in real units' }),
+        this.slider('Stop after', { min: 1.0, max: 300.0, log: true, hint: 'Simulated time after which to start again' }, () => solver().settings.max_time || 300.0, x => { solver().settings.max_time = x; }),
+        physics('Small-scale turbulence', 'turbulence', { min: 0.0, max: 1.5, hint: 'Strength of the vortices added below the scale of the grid' }),
+        physics('Vorticity boost', 'vorticity_scale', { min: 0.0, max: 1.0, hint: 'Vorticity confinement, which sharpens the vortices the grid can resolve' }),
+        physics('Pressure accuracy', 'pressure_cycles', { min: 1, max: 8, step: 1, integer: true, hint: 'Number of multigrid cycles per step' })
+    ];
+    simulation.body.append(...this.simulationControls.map(c => c.row));
+
+    let appearance = this.section('Look');
+    this.lookControls = [
+        look('Exposure', 'exposure', { min: -8.0, max: 8.0 }),
+        this.toggleSwitch('Automatic exposure', () => renderer().settings.auto_exposure, x => { renderer().settings.auto_exposure = x; trinity.render_dirty(); }),
+        look('Height of the sun', 'sunLatitude', { min: -4.0, max: 90.0 }),
+        look('Direction of the sun', 'sunLongitude', { min: 0.0, max: 360.0 }),
+        look('Haze', 'turbidity', { min: 0.5, max: 100.0, log: true }),
+        look('Clouds', 'clouds', { min: 0.0, max: 1.0 }),
+        look('Bloom', 'bloom', { min: 0.0, max: 0.4 }),
+        look('Contrast', 'contrast', { min: 0.5, max: 2.0 }),
+        look('Saturation', 'saturation', { min: 0.0, max: 2.0 }),
+        this.slider('Billows', { min: 0.0, max: 4.0, hint: 'Detail added to the surface of the smoke, which is finer than the grid' }, () => solver().settings.billows, x => {
+            let S = solver().settings;
+            let toggled = (x > 0.0) != (S.billows > 0.0);
+            S.billows = x;
+            if (toggled) trinity.compile();
+            trinity.render_dirty();
+        }),
+        look('Density', 'extinctionScale', { min: -3.0, max: 3.0, hint: 'As a power of ten' }),
+        look('Glow', 'emissionScale', { min: -3.0, max: 6.0, hint: 'As a power of ten' }),
+        look('Forward scattering', 'anisotropy', { min: -0.9, max: 0.9 }),
+        this.toggleSwitch('Outline of the domain', () => renderer().settings.show_bounds, x => { renderer().settings.show_bounds = x; trinity.render_dirty(); })
+    ];
+    appearance.body.append(...this.lookControls.map(c => c.row));
+
+    let scroll = this.fillPanel(this.adjustPanel, 'Settings', [this.sceneSection.element, detail.element, simulation.element, appearance.element]);
+    if (!GUI.small())
+        scroll.append(GUI.element('div', { className: 'section' }, GUI.element('p', { className: 'note',
+            textContent: 'Keys: space to pause, escape to restart, F to reset the view, H to hide everything, P to save a picture.' })));
+}
+
+/** Read the declarations of the scene's own settings from its programs */
+GUI.prototype.parse = function()
+{
+    let bindings = [];
+    for (const name of Trinity.program_names)
+    {
+        let heading = null;
+        for (const line of trinity.getGlsl(name).split('\n'))
+        {
+            let comment = /^\s*\/\/\s*([^\/{].*?)\s*$/.exec(line);
+            let uniform = /^\s*uniform\s+\w+\s+\w+\s*;.*?\/\/\s*(\{.*\})\s*$/.exec(line);
+            if (uniform)
+            {
+                try
+                {
+                    let binding = JSON.parse(uniform[1]);
+                    if (binding.name !== undefined && binding.default !== undefined) bindings.push(Object.assign({ heading: heading }, binding));
+                }
+                catch (e) { trinity.errors.push(`${name}: could not read the settings of "${line.trim()}"`); }
+            }
+            else heading = comment ? comment[1].replace(/^"|"$/g, '') : line.trim() ? null : heading;
+        }
+    }
+    return bindings;
+}
+
+/** Recreate the controls of the scene's own settings (keeping their values), and pass these on to the solver. Called before compiling. */
+GUI.prototype.refresh = function()
 {
     let solver = trinity.getSolver();
-    let renderer = trinity.getRenderer();
-
-    this.solverFolder = this.gui.addFolder('Solver');
-
-    this.solverFolder.Nx = solver.settings.Nx;
-    this.solverFolder.Ny = solver.settings.Ny;
-    this.solverFolder.Nz = solver.settings.Nz;
-
-    this.solverFolder.add(this.solverFolder, 'Nx', 2, 2048).onChange(             function(Nx) { solver.resize(Math.floor(Nx), solver.settings.Ny, solver.settings.Nz); } );
-    this.solverFolder.add(this.solverFolder, 'Ny', 2, 2048).onChange(             function(Ny) { solver.resize(solver.settings.Nx, Math.floor(Ny), solver.settings.Nz); } );
-    this.solverFolder.add(this.solverFolder, 'Nz', 2, 2048).onChange(             function(Nz) { solver.resize(solver.settings.Nx, solver.settings.Ny, Math.floor(Nz)); } );
-    this.solverFolder.add(solver.settings, 'NprojSteps', 1, 256).onChange(         function(NprojSteps) { solver.settings.NprojSteps = Math.floor(NprojSteps); trinity.render_dirty(); } );
-    this.solverFolder.add(solver.settings, 'max_timesteps', 0.0, 10000.0).onChange( function(max_timesteps) { solver.settings.max_timesteps = Math.floor(max_timesteps); trinity.render_dirty(); } );
-    this.solverFolder.add(solver.settings, 'vorticity_scale', 0.0, 0.99).onChange( function() { trinity.render_dirty(); } );
-    this.solverFolder.add(solver.settings, 'expansion', 0.0, 0.05).onChange(       function() { trinity.render_dirty(); } );
-    this.solverFolder.add(solver.settings, 'timestep', 0.0, 10.0).onChange(        function() { trinity.render_dirty(); } );
-
-    this.solverFolder.open();
-}
-
-GUI.prototype.createRendererSettings = function()
-{
-    this.rendererFolder = this.gui.addFolder('Raymarcher');
-    var renderer = trinity.getRenderer();
-    var camera = trinity.getCamera();
-
-    this.rendererFolder.add(renderer.settings, 'extinctionScale', -6.0, 6.0).onChange(function() { trinity.render_dirty(); });
-    this.rendererFolder.add(renderer.settings, 'emissionScale', -10.0, 10.0).onChange(function() { trinity.render_dirty(); });
-    this.rendererFolder.add(renderer.settings, 'anisotropy', -1.0, 1.0).onChange(     function() { trinity.render_dirty(); });
-    this.rendererFolder.add(renderer.settings, 'exposure', -10.0, 10.0).onChange(     function() { trinity.render_dirty(); });
-    this.rendererFolder.add(renderer.settings, 'gamma', 0.0, 3.0).onChange(           function() { trinity.render_dirty(); });
-    this.rendererFolder.add(renderer.settings, 'saturation', 0.0, 3.0).onChange(      function() { trinity.render_dirty(); });
-    this.rendererFolder.add(renderer.settings, 'sunLatitude', -90.0, 90.0).onChange(  function() { trinity.render_dirty(); });
-    this.rendererFolder.add(renderer.settings, 'sunLongitude', 0.0, 360.0).onChange(  function() { trinity.render_dirty(); });
-    this.rendererFolder.add(renderer.settings, 'sunPower', -3.0, 3.0).onChange(       function() { trinity.render_dirty(); });
-
-    this.rendererFolder.sunColor = [renderer.settings.sunColor[0]*255.0,
-                                    renderer.settings.sunColor[1]*255.0,
-                                    renderer.settings.sunColor[2]*255.0];
-    let sunColorItem = this.rendererFolder.addColor(this.rendererFolder, 'sunColor');
-    sunColorItem.onChange( function(C) {
-                            if (typeof C==='string' || C instanceof String)
-                            {
-                                var color = hexToRgb(C);
-                                renderer.settings.sunColor[0] = color.r / 255.0;
-                                renderer.settings.sunColor[1] = color.g / 255.0;
-                                renderer.settings.sunColor[2] = color.b / 255.0;
-                            }
-                            else
-                            {
-                                renderer.settings.sunColor[0] = C[0] / 255.0;
-                                renderer.settings.sunColor[1] = C[1] / 255.0;
-                                renderer.settings.sunColor[2] = C[2] / 255.0;
-                            }
-                            trinity.render_dirty();
-                        } );
-
-    this.rendererFolder.skyColor = [renderer.settings.skyColor[0]*255.0,
-                                    renderer.settings.skyColor[1]*255.0,
-                                    renderer.settings.skyColor[2]*255.0];
-    let skyColorItem = this.rendererFolder.addColor(this.rendererFolder, 'skyColor');
-    skyColorItem.onChange( function(C) {
-                            if (typeof C==='string' || C instanceof String)
-                            {
-                                var color = hexToRgb(C);
-                                renderer.settings.skyColor[0] = color.r / 255.0;
-                                renderer.settings.skyColor[1] = color.g / 255.0;
-                                renderer.settings.skyColor[2] = color.b / 255.0;
-                            }
-                            else
-                            {
-                                renderer.settings.skyColor[0] = C[0] / 255.0;
-                                renderer.settings.skyColor[1] = C[1] / 255.0;
-                                renderer.settings.skyColor[2] = C[2] / 255.0;
-                            }
-                            trinity.render_dirty();
-                        } );
-
-    this.rendererFolder.add(renderer.settings, 'Nraymarch', 8, 1024).onChange(       function(Nraymarch)     { renderer.settings.Nraymarch     = Math.floor(Nraymarch);     trinity.render_dirty(); });
-    this.rendererFolder.add(renderer.settings, 'max_spp', 1, 1024).onChange(           function(max_spp)       { renderer.settings.max_spp       = Math.floor(max_spp);       trinity.render_dirty(); });
-    this.rendererFolder.add(renderer.settings, 'spp_per_frame', 1, 8).onChange(       function(spp_per_frame) { renderer.settings.spp_per_frame = Math.floor(spp_per_frame); trinity.render_dirty(); });
-    this.rendererFolder.add(renderer.settings, 'show_bounds').onChange(               function() { trinity.render_dirty(); });
-
-    this.rendererFolder.colliderDiffuse = [renderer.settings.colliderDiffuse[0]*255.0,
-                                           renderer.settings.colliderDiffuse[1]*255.0,
-                                           renderer.settings.colliderDiffuse[2]*255.0];
-    let colliderDiffuseItem = this.rendererFolder.addColor(this.rendererFolder, 'colliderDiffuse');
-    colliderDiffuseItem.onChange( function(C) {
-                            if (typeof C==='string' || C instanceof String)
-                            {
-                                var color = hexToRgb(C);
-                                renderer.settings.colliderDiffuse[0] = color.r / 255.0;
-                                renderer.settings.colliderDiffuse[1] = color.g / 255.0;
-                                renderer.settings.colliderDiffuse[2] = color.b / 255.0;
-                            }
-                            else
-                            {
-                                renderer.settings.colliderDiffuse[0] = C[0] / 255.0;
-                                renderer.settings.colliderDiffuse[1] = C[1] / 255.0;
-                                renderer.settings.colliderDiffuse[2] = C[2] / 255.0;
-                            }
-                            trinity.render_dirty();
-                        } );
-
-
-    this.rendererFolder.colliderSpec = [renderer.settings.colliderSpec[0]*255.0,
-                                        renderer.settings.colliderSpec[1]*255.0,
-                                        renderer.settings.colliderSpec[2]*255.0];
-    let colliderSpecItem = this.rendererFolder.addColor(this.rendererFolder, 'colliderSpec');
-    colliderSpecItem.onChange( function(C) {
-                        if (typeof C==='string' || C instanceof String)
-                        {
-                            var color = hexToRgb(C);
-                            renderer.settings.colliderSpec[0] = color.r / 255.0;
-                            renderer.settings.colliderSpec[1] = color.g / 255.0;
-                            renderer.settings.colliderSpec[2] = color.b / 255.0;
-                        }
-                        else
-                        {
-                            renderer.settings.colliderSpec[0] = C[0] / 255.0;
-                            renderer.settings.colliderSpec[1] = C[1] / 255.0;
-                            renderer.settings.colliderSpec[2] = C[2] / 255.0;
-                        }
-                        trinity.render_dirty();
-                    } );
-
-    this.rendererFolder.add(renderer.settings, 'colliderRoughness', 0.0, 1.0).onChange( function() { trinity.render_dirty(); });
-
-    this.rendererFolder.close();
-}
-
-GUI.prototype.addSlider = function(parameters, param, folder=undefined, syncToShader=false)
-{
-    let _f = this.userFolder;
-    if (typeof folder !== 'undefined') _f = folder;
-    var name = param.name;
-    var min  = param.min;
-    var max  = param.max;
-    var step = param.step;
-    var item;
-    if (step==null || step==undefined) { item = _f.add(parameters, name, min, max, step); }
-    else                               { item = _f.add(parameters, name, min, max);       }
-    item.onChange( function(value) {
-        trinity.camera.enabled = false;
-        if (syncToShader) trinity.getSolver().syncFloatToShader(name, value);
-        trinity.render_dirty();
+    let previous = this.parameters;
+    this.parameters = {};
+    this.sceneControls = [];
+    let elements = [];
+    let heading = null;
+    let preset = Presets.table[trinity.preset_selection] || {};
+    if (preset.description) elements.push(GUI.element('p', { className: 'note', textContent: preset.description }));
+    if (preset.explosions && preset.explosions[solver.settings.explosion]) elements.push(...this.explosionPicker(preset));
+    let city = solver.settings.structure;
+    if (city) elements.push(...this.cityPicker(city));
+    GUI.find('attribution').hidden = !(city && City.isReal(city));
+    for (const b of this.parse())
+    {
+        let name = b.name;
+        let isColor = Array.isArray(b.default);
+        if (b.hidden)
+        {
+            this.parameters[name] = (name in previous) ? previous[name] : b.default;
+            solver.syncFloatToShader(name, this.parameters[name]);
+            continue;
+        }
+        this.parameters[name] = (name in previous) ? previous[name] : b.default;
+        let set = value => {
+            this.parameters[name] = value;
+            if (isColor) solver.syncColorToShader(name, value);
+            else         solver.syncFloatToShader(name, value);
+            trinity.render_dirty();
+        };
+        set(this.parameters[name]);
+        let label = b.label || (name.charAt(0).toUpperCase() + name.slice(1)).replace(/_/g, ' ');
+        let control = isColor ? this.colorPicker(label, () => this.parameters[name], set)
+                              : this.slider(label, { min: (typeof b.min == 'number') ? b.min : 0.0, max: (typeof b.max == 'number') ? b.max : 5.0*b.default,
+                                                     step: b.step, log: b.log, hint: b.hint }, () => this.parameters[name], set);
+        if (b.heading && b.heading != heading) elements.push(GUI.element('h3', { textContent: b.heading }));
+        heading = b.heading;
+        elements.push(control.row);
+        this.sceneControls.push(control);
     }
-    );
-    item.onFinishChange( function(value) {
-        if (syncToShader) trinity.getSolver().syncFloatToShader(name, value);
-        trinity.render_dirty();
-        trinity.camera.enabled = true; } );
-    return item;
+    if (!elements.length) elements.push(GUI.element('p', { className: 'note', textContent: 'This scene has no settings of its own.' }));
+    this.sceneSection.body.replaceChildren(...elements);
 }
 
-GUI.prototype.addColor = function(parameters, name, scale=1.0, folder=undefined, syncToShader=false)
+/** Yield and height of an explosion, in words */
+GUI.describeExplosion = function(bomb)
 {
-    let _f = this.userFolder;
-    if (typeof folder !== 'undefined') _f = folder;
-    _f[name] = [parameters[name][0]*255.0, parameters[name][1]*255.0, parameters[name][2]*255.0];
-    var item = _f.addColor(_f, name);
-    item.onChange( function(color) {
-                                if (typeof color==='string' || color instanceof String)
-                                {
-                                    var C = hexToRgb(color);
-                                    parameters[name][0] = scale * C.r / 255.0;
-                                    parameters[name][1] = scale * C.g / 255.0;
-                                    parameters[name][2] = scale * C.b / 255.0;
-                                }
-                                else
-                                {
-                                    parameters[name][0] = scale * color[0] / 255.0;
-                                    parameters[name][1] = scale * color[1] / 255.0;
-                                    parameters[name][2] = scale * color[2] / 255.0;
-                                }
-                                if (syncToShader) trinity.getSolver().syncColorToShader(name, parameters[name]);
-                                trinity.render_dirty();
-                            } );
-    item.onFinishChange( function(value) {
-        if (syncToShader) trinity.getSolver().syncColorToShader(name, parameters[name]);
-        trinity.render_dirty();
-        trinity.render_dirty();
+    let size = (bomb.yield_kt >= 1000.0) ? `${bomb.yield_kt/1000.0} megatons` : `${bomb.yield_kt} kilotons`;
+    let height = (bomb.burst_height >= 10.0) ? `${bomb.burst_height} m above the ground` : 'on the ground';
+    return `${size}, ${height}: ${bomb.about}`;
+}
+
+/** Controls to choose between the historical explosions */
+GUI.prototype.explosionPicker = function(preset)
+{
+    let current = trinity.getSolver().settings.explosion;
+    let select = GUI.element('select', { 'aria-label': 'Explosion', onchange: () => trinity.choose_explosion(select.value) },
+        Object.keys(preset.explosions).map(name => GUI.element('option', { value: name, textContent: name, selected: name == current })));
+    return [GUI.element('h3', { textContent: 'Explosion' }), GUI.element('div', { className: 'picker' }, select),
+            GUI.element('p', { className: 'note', textContent: GUI.describeExplosion(preset.explosions[current]) })];
+}
+
+/** Controls to choose which city to build */
+GUI.prototype.cityPicker = function(city)
+{
+    let load = async description => {
+        controls.forEach(c => { c.disabled = true; });
+        try { await trinity.load_city(description); }
+        catch (e) { trinity.notify(e.message, true); }
+        controls.forEach(c => { c.disabled = false; });
+    };
+    let other = city.place ? city.place.name : '';
+    let options = Object.keys(City.packed).map(name => [name, City.packed[name]]);
+    if (other) options.push(['', other]);
+    options.push(['invented', 'Invented city']);
+    let select = GUI.element('select', { 'aria-label': 'City', onchange: () => {
+        if (select.value) load((select.value == 'invented') ? { seed: 1 + Math.floor(10000*Math.random()) } : { city: select.value });
+    } }, options.map(([value, text]) => GUI.element('option', { value: value, textContent: text, selected: value == (city.city || (other ? '' : 'invented')) })));
+
+    let input = GUI.element('input', { type: 'text', className: 'wide', placeholder: 'Any other city', 'aria-label': 'Name of any other city', autocomplete: 'off', enterKeyHint: 'go' });
+    let search = async () => {
+        let name = input.value.trim();
+        if (!name) return;
+        let place = await City.search(name).catch(e => { trinity.notify(e.message, true); });
+        if (place === null) trinity.notify(`There is no city called ${name} on OpenStreetMap`, true);
+        if (place) await load({ place: place });
+    };
+    let go = GUI.element('button', { type: 'submit', textContent: 'Build it' });
+    let form = GUI.element('form', { className: 'picker', onsubmit: e => { e.preventDefault(); search(); } }, [input, go]);
+    let controls = [select, input, go];
+    return [GUI.element('h3', { textContent: 'City' }), GUI.element('div', { className: 'picker' }, select), form];
+}
+
+GUI.prototype.getParameters = function() { return this.parameters; }
+
+/** Set the values of the scene's own settings. This takes effect when the scene is next compiled */
+GUI.prototype.setParameters = function(parameters) { this.parameters = parameters; }
+
+/** Update all the controls to match the current settings */
+GUI.prototype.sync = function()
+{
+    if (!window.trinity || !trinity.solver) return;
+    for (const control of [].concat(this.sceneControls || [], this.simulationControls, this.lookControls, [this.resolutionMenu])) control.update();
+
+    GUI.find('scene-name').textContent = trinity.preset_selection;
+    for (const button of this.scenePanel.querySelectorAll('.scene'))
+        button.setAttribute('aria-current', String(button.dataset.scene == trinity.preset_selection));
+}
+
+///////////////////////////////////////////////////////////////
+// Saving and recording
+///////////////////////////////////////////////////////////////
+
+GUI.prototype.buildExport = function()
+{
+    let settings = () => trinity.recorder.settings;
+    let button = (label, action, main=false) => GUI.element('button', { type: 'button', textContent: label, className: main ? 'main' : '', onclick: action });
+    let choice = (title, note, ...content) => GUI.element('div', { className: 'choice' }, [GUI.element('h3', { textContent: title }), GUI.element('p', { className: 'note', textContent: note }), ...content]);
+    let record = kind => { this.show('export', false); trinity.recorder.start(kind); };
+
+    this.videoSize = this.menu('Size', Recorder.sizes, () => settings().size, x => { settings().size = x; });
+    this.pace = this.slider('Seconds simulated per frame', { min: 0.002, max: 2.0, log: true }, () => settings().interval, x => { settings().interval = x; });
+    this.pace.row.title = 'At 30 frames per second, 0.033 plays in real time';
+    this.recordingControls = [this.videoSize, this.pace];
+
+    this.choices = GUI.element('div', {}, [
+        choice('Record from the start', 'Every frame is finished properly before the next, however long that takes.',
+            this.pace.row, this.videoSize.row,
+            GUI.element('div', { className: 'buttons' }, [button('Video', () => record('video'), true), button('VDB sequence', () => record('vdb')), button('Sprite sheet', () => record('sprites'))])),
+        choice('Save this moment', 'A VDB file holds the smoke, heat and motion in 3D, for a renderer or to carry on from later. A scene is only the settings and programs.',
+            GUI.element('div', { className: 'buttons' }, [button('Picture', () => trinity.save_screenshot()), button('VDB file', () => trinity.io.exportVDB()), button('Scene', () => trinity.save_scene())])),
+        choice('Open', 'Volumes from Houdini, Blender, EmberGen and others can be opened here, then set in motion.',
+            GUI.element('div', { className: 'buttons' }, [button('VDB or scene file', () => trinity.open_file())]))
+    ]);
+    this.progressBar = GUI.element('div');
+    this.progressText = GUI.element('p', { className: 'note' });
+    this.progress = GUI.element('div', { className: 'choice', hidden: true }, [
+        GUI.element('h3', { textContent: 'Recording' }), GUI.element('div', { className: 'progress' }, this.progressBar), this.progressText,
+        GUI.element('div', { className: 'buttons' }, button('Stop and save', () => trinity.recorder.stop(), true))]);
+    this.fillPanel(this.exportPanel, 'Save', [this.progress, this.choices]);
+}
+
+GUI.prototype.updateExport = function()
+{
+    if (!window.trinity || !trinity.recorder) return;
+    let recorder = trinity.recorder;
+    this.progress.hidden = !recorder.active;
+    this.choices.hidden = recorder.active;
+    if (recorder.active)
+    {
+        this.progressBar.style.width = `${100*recorder.progress()}%`;
+        this.progressText.textContent = recorder.describe();
+    }
+    else this.recordingControls.forEach(control => control.update());
+}
+
+///////////////////////////////////////////////////////////////
+// Code
+///////////////////////////////////////////////////////////////
+
+GUI.programs = {
+    common:    'Settings and functions used by the others',
+    initial:   'The state at the start',
+    inject:    'Sources of gas, heat and motion',
+    influence: 'Forces',
+    collide:   'Solid obstacles',
+    render:    'What it looks like'
+};
+
+GUI.prototype.buildCode = function()
+{
+    let tabs = Trinity.program_names.map(name => GUI.element('button', { type: 'button', role: 'tab', title: GUI.programs[name], textContent: name,
+        'aria-selected': String(name == 'common'), onclick: e => {
+            tabs.forEach(tab => tab.setAttribute('aria-selected', String(tab == e.target)));
+            trinity.editor.swapDoc(trinity.getDoc(name));
+        } }));
+    this.errors = GUI.element('pre', { id: 'errors', hidden: true });
+    let close = GUI.element('button', { type: 'button', 'aria-label': 'Close', onclick: () => this.show('code', false) }, GUI.icon('close'));
+    this.codePanel.replaceChildren(
+        GUI.element('header', {}, [GUI.element('h2', { textContent: 'Programs' }), close]),
+        GUI.element('div', { id: 'tabs', role: 'tablist' }, tabs), GUI.find('editor'), this.errors);
+    this.errorButton = GUI.find('error-button');
+    this.errorButton.addEventListener('click', () => this.show('code', true));
+}
+
+GUI.prototype.showErrors = function(errors)
+{
+    this.errors.hidden = !errors.length;
+    this.errors.textContent = [...new Set(errors)].join('\n');
+    this.errorButton.hidden = !errors.length;
+}
+
+/** Let files be dropped anywhere on the page */
+GUI.prototype.buildDropTarget = function()
+{
+    let target = GUI.find('drop');
+    let hasFiles = e => [...(e.dataTransfer ? e.dataTransfer.types : [])].includes('Files');
+    window.addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); target.hidden = false; } });
+    window.addEventListener('dragleave', e => { if (!e.relatedTarget) target.hidden = true; });
+    window.addEventListener('drop', e => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        target.hidden = true;
+        if (e.dataTransfer.files[0]) trinity.load_file(e.dataTransfer.files[0]);
     });
-    return item;
 }
 
+///////////////////////////////////////////////////////////////
+// Caption
+///////////////////////////////////////////////////////////////
 
-/**
-* Access to internal dat.GUI object
-* @returns {dat.GUI}
-*/
-GUI.prototype.getGUI = function()
+/** The text of the caption: the time, and the length and name of the scale bar */
+GUI.caption = function()
 {
-	return this.gui;
+    let solver = trinity.getSolver();
+    let S = solver.settings;
+    if (!S.si_units || S.scale_bar === false) return { time: S.si_units ? GUI.captionTime(solver.time) : `Step ${solver.frame}`, pixels: 0, scale: '' };
+
+    // At the distance of the point which the camera looks at
+    let camera = trinity.getCamera();
+    let distance = camera.position.distanceTo(trinity.getCameraControls().target);
+    let height = trinity.recorder && trinity.recorder.active && trinity.fixed_size ? trinity.fixed_size[1] : window.innerHeight;
+    let metersPerPixel = 2.0*distance*Math.tan(0.5*camera.fov*Math.PI/180.0)/height;
+    let most = 0.16*height*camera.aspect*metersPerPixel;
+    let power = Math.pow(10.0, Math.floor(Math.log10(most)));
+    let meters = [5, 2, 1].map(x => x*power).find(x => x <= most);
+    let scale = (meters >= 1000.0) ? `${meters/1000} ${(meters == 1000.0) ? 'kilometer' : 'kilometers'}` :
+                (meters < 1.0)     ? `${Math.round(100*meters)} centimeters` : `${meters} ${(meters == 1.0) ? 'meter' : 'meters'}`;
+    return { time: GUI.captionTime(solver.time), pixels: meters/metersPerPixel, scale: scale.toUpperCase() };
 }
 
-/**
-* Access to dat.GUI object folder object containing user UI parameters
-* @returns {dat.GUI}
-*/
-GUI.prototype.getUserFolder = function()
+GUI.captionTime = function(t) { return `${t.toFixed(t < 0.9995 ? 3 : t < 9.995 ? 2 : 1)} SEC.`; }
+
+/** Called after each frame */
+GUI.prototype.update = function()
 {
-	return this.userFolder;
+    let solver = trinity.getSolver();
+    if (!solver.N) return;
+    let caption = GUI.caption();
+    let set = (element, text) => { if (element.textContent != text) element.textContent = text; };
+    set(GUI.find('caption-time'), caption.time);
+    set(GUI.find('caption-label'), caption.scale);
+    GUI.find('caption-scale').hidden = !caption.pixels;
+    GUI.find('caption-bar').style.width = `${caption.pixels.toFixed(0)}px`;
+
+    let recording = trinity.recorder.active;
+    this.playButton.classList.toggle('recording', recording);
+    if (recording)              this.playButton.update('stop', 'Stop recording');
+    else if (solver.paused)     this.playButton.update('play', (solver.frame == 0 && solver.settings.start_paused) ? 'Detonate' : 'Play');
+    else                        this.playButton.update('pause', 'Pause');
+
+    let now = performance.now();
+    if (now - (this.factsTime || 0) < 500.0) return;
+    this.factsTime = now;
+    if (!this.exportPanel.hidden) this.updateExport();
+    if (this.adjustPanel.hidden) return;
+    let size = n => n.join(' × ');
+    let facts = { 'Air flow': size(solver.N) };
+    if (solver.getBricks())
+    {
+        let bricks = solver.getBricks();
+        facts['Smoke'] = size(solver.getFineResolution());
+        facts['Voxels stored'] = `${(bricks.stored*4096/1.0e6).toFixed(1)} million` + (bricks.stored < bricks.wanted ? ` of ${(bricks.wanted*4096/1.0e6).toFixed(1)}` : '');
+    }
+    facts['Graphics memory'] = `${((solver.bytes() + trinity.getRenderer().bytes())/1.0e9).toFixed(1)} GB`;
+    facts['Time per step'] = trinity.step_time ? `${(trinity.step_time < 0.1) ? (1000*trinity.step_time).toFixed(0) + ' ms' : trinity.step_time.toFixed(1) + ' s'}` : '';
+    this.facts.replaceChildren(...Object.entries(facts).flatMap(([name, value]) => [GUI.element('dt', { textContent: name }), GUI.element('dd', { textContent: value })]));
 }
-
-
-

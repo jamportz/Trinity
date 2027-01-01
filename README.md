@@ -1,99 +1,160 @@
-
 # Trinity
 
-<a href="https://jamportz.github.io/Trinity/">Trinity</a> is a programmable 3D fluid simulator which runs in the browser on GPU via WebGL. The fluid simulation logic is fully customizable via GLSL programs coded directly into the browser (using [CodeMirror](https://codemirror.net)). Click the thumbnails below for a selection of the preset simulations, running live in the browser:
+[Trinity](https://jamportz.github.io/Trinity/) simulates explosions, fire, smoke and ink in 3D, in your browser. It solves the equations of gas dynamics on the graphics card through WebGL, draws the result with volumetric lighting, and lets you reprogram all of it while it runs.
 
-<a href='https://jamportz.github.io/Trinity/?preset="Basic plume"'><img src="./thumbs/Basic-plume.png" width="33%"/></a><a href='https://jamportz.github.io/Trinity/?preset="Plume + sphere collider I"'><img src="./thumbs/Plume-sphere.png" width="33%"/></a><a href='https://jamportz.github.io/Trinity/?preset="Plume + walls"'><img src="./thumbs/Plume-walls.png" width="33%"/></a>
-<a href='https://jamportz.github.io/Trinity/?preset="Nuke III"'><img src="./thumbs/nuke.png" width="33%"/></a><a href='https://jamportz.github.io/Trinity/?preset="Nuke"'><img src="./thumbs/nuke-II.png" width="33%"/></a><a href='https://jamportz.github.io/Trinity/?preset="Moving fireball III"'><img src="./thumbs/fireball.png" width="33%"/></a>
-<a href='https://jamportz.github.io/Trinity/?preset="Dust devil"'><img src="./thumbs/dust-devil.png" width="33%"/></a><a href='https://jamportz.github.io/Trinity/?preset="Dye collision"'><img src="./thumbs/Dye-collision.png" width="33%"/></a><a href='https://jamportz.github.io/Trinity/?preset="Vortex street"'><img src="./thumbs/vortex-street.png" width="33%"/></a>
+<a href='https://jamportz.github.io/Trinity/?preset=Trinity'><img src="./thumbs/trinity.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=City'><img src="./thumbs/city.jpg" width="49%"/></a>
+<a href='https://jamportz.github.io/Trinity/?preset=Fuel%20explosion'><img src="./thumbs/fuel-explosion.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=Moving%20fireball%20III'><img src="./thumbs/moving-fireball-iii.jpg" width="49%"/></a>
 
-## Overview
+There is also a [version for the command line](#on-the-cpu), which runs the same simulation on all the cores of a CPU, for sizes which do not fit on a graphics card.
 
-### Simulation and Rendering
+## What it can do
 
-Trinity is a WebGL application which solves the [Navier–Stokes equations](https://en.wikipedia.org/wiki/Navier%E2%80%93Stokes_equations) of fluid/gas dynamics on GPU, and volume renders the resulting fields. 
+- **Nuclear explosions**, including the shock wave, in real units. The default scene is the Trinity test of July 1945, which the project is named after. Others to choose from are the bombs dropped on Hiroshima and Nagasaki, and tests up to the 50 megatons of the Tsar Bomba.
+- **Real cities**, built out of voxels from map data, on their real terrain: New York, London, Hong Kong, Paris, Tokyo, Shanghai, Chicago, San Francisco, Dubai, Sydney and Singapore, or any other by name. The blast knocks them down, covers them in dust and sets them on fire.
+- **Ordinary explosions**, as a starting point for making your own.
+- **Plumes, fireballs, dust devils, ink and vortex streets**: the scenes of the first version, now on the new solver.
+- **OpenVDB** import and export. Save a moment or a whole sequence to render in Arnold, Houdini, Blender and so on. Or open volumes made elsewhere, and set them in motion.
+- **Videos and sprite sheets**, recorded frame by frame, so they play smoothly however long each frame took.
 
-Only the core simulation logic is hard-coded, while most of the dynamics is determined by user-written GLSL programs (written in the browser) which specify the injection of fluid velocity and temperature, application of external forces, and the presence of solid obstacles which the fluid collides with. Hot fluid is simulated by injection of a scalar field representing temperature, which is then passively advected and made to affect the dynamics according to buoyancy forces. In general, up to four scalar fields (collectively referred to as "the temperature") may be passively advected and used to drive the dynamics.
+It needs a browser with WebGL2, and a reasonably fast graphics card for the higher resolutions. Choose the resolution under Settings. If the graphics driver gives up, reload the page and it carries on at a lower one.
 
-For rendering, two color fields representing the extinction (i.e. density) and albedo of an absorbing/scattering/emitting medium, such as dust or ink, are injected and passively advected. These are volume rendered via raymarching, illuminated by a single distant light (the "sun"). The map from the temperature field to emission radiance, to simulate blackbody radiation for example, is provided by the user.
+## How it works
 
-The following 6 user-written GLSL programs (as well as various in-built parameters of the [solver](#solver-parameters) and [renderer](#renderer-parameters)) specify the dynamics and rendering:
+### Solver
 
-  - <a href="#common">Common</a>: declare uniform float and vec3 quantities, and bind them to UI sliders and color pickers.
-  - <a href="#initial">Initial</a>: specify initial conditions for velocity, temperature and medium density and albedo.
-  - <a href="#inject">Inject</a>: inject velocity, heat or media into the simulation.
-  - <a href="#influence">Influence</a>: apply external forces (due to e.g. buoyancy, wind).
-  - <a href="#collide">Collide</a>: specify collision geometry via an SDF.
-  - <a href="#render">Render</a>: specify how temperature maps to emission, and the phase-function.
-  
-The programs and full state of the UI can be  [saved/loaded](#Saving-and-loading-the-scene) as a JSON file.
+The gas is stored on a grid of voxels, as 3D textures. WebGL2 can not write to those directly from a shader, but it can attach their layers to a framebuffer, so each draw call updates up to 8 layers at once (see `GLU.Kernel` in [`js/gl.js`](js/gl.js)).
 
-### Grid geometry
+- **Pressure** is found with a [multigrid solver](js/multigrid.js). Two cycles leave a few percent of any large scale compression, where the 32 Jacobi iterations more usual in graphics leave most of it. It allows for the density of the gas, as hot gas can be 10 times lighter than cold, and for solid obstacles which cover part of a voxel ([Batty et al. 2007](https://doi.org/10.1145/1276377.1276502)).
+- **The air** gets thinner and colder with height, so gas expands and cools as it rises, and the cloud of a large explosion stops at the stratosphere. This uses the pseudo-incompressible equations ([Durran 1989](https://doi.org/10.1175/1520-0469(1989)046%3C1453:ITAA%3E2.0.CO;2)), which leave out sound but allow any change of density.
+- **Advection** uses the MacCormack scheme ([Selle et al. 2008](https://doi.org/10.1007/s10915-007-9166-4)) along third order Runge-Kutta trajectories. Velocity is advected after being reflected by the pressure projection, which is second order accurate in time, so the flow keeps its energy ([Zehnder et al. 2018](https://doi.org/10.1145/3197517.3201324)).
+- **Smoke** can be stored at up to 8 times the resolution of the flow, on a [sparse grid of bricks](js/bricks.js). Memory goes first to the parts which can be seen. With a flow of 256³ and smoke at 8 times that, the effective resolution is 2048³.
+- **Billows** finer than that are added to the surface of dense smoke when it is drawn, or saved. They come from a [pattern](shaders/billows.glsl) which is carried along by the gas, so they are made up, but move as they should.
+- **Turbulence** smaller than the grid is made from noise, whose strength comes from that of the vortices which the grid can just resolve (in the spirit of [Kim et al. 2008](https://doi.org/10.1145/1360612.1360649)).
+- **The domain** can expand during the simulation, to follow a rising cloud.
 
-The simulation is done on a fixed size Eulerian grid.
-In all programs, the variable `vec3 wsP` refers to the world space position in coordinates which range from the origin to `vec3 L`, where `L` is in units of voxels.
-For example a grid of resolution `(128, 512, 128)` has its lower left corner at `(0, 0, 0)` and its upper right corner at `L=(128.0, 512.0, 128.0)`.
-The center of the grid is at `L/2`.
+### Explosions
 
-### Technical details
+For the first second or so of a nuclear explosion, a [second solver](js/blast.js) handles the full equations of compressible gas dynamics, including the shock wave (MUSCL-Hancock with an HLLC Riemann solver). It starts when the shock has grown to 59 m (for 21 kilotons), from the similarity solution which G. I. Taylor used to work out the yield of the test from photographs. Once the pressure has evened out, the main solver takes over.
 
- - As WebGL does not currently support writing to 3D textures from within fragment shaders, the 3D grid has to be represented via 2D textures.
-   This is done similarly to the ["flat 3D textures"](https://dl.acm.org/doi/10.5555/844174.844189) of Harris et al (2003). See the commentary [here](https://github.com/jamportz/Trinity/blob/master/js/solver.js#L144) for a detailed description of the scheme used.
- - Pressure projection is currently rather simplistic and done via Jacobi iteration. The scheme for handling pressure projection in the presence of solid boundaries is taken from ["Real-Time Simulation and Rendering of 3D Fluids"](http://developer.download.nvidia.com/books/gpu_gems_3/samples/gems3_ch30.pdf) by Crane et al (2008).
- - Semi-Lagrangian advection is done via a 4th order Runge-Kutta method.
- - Colliders are currently assumed to be static (i.e. if the SDF is time-dependent, the velocity of the walls will not be transferred to the fluid).
- - Diffusion of the advected terms, as well as fluid viscosity, is ignored (as is common in CFD for graphics).
- - "Neumann" boundary conditions are applied at the edges of the grid (i.e. derivatives are zero at the boundaries, so material flows out freely).
- - Trinity is named after the code name of the [first nuclear weapon test](https://en.wikipedia.org/wiki/Trinity_(nuclear_test)).
+Each explosion on the menu has its historical yield and height. Everything else follows from those, and from the air.
 
+The fireball cools by radiating like a black body. Air hotter than about 7000 K is opaque, but below that it turns almost transparent, until vaporized debris condenses into smoke. So to begin with, all that can be seen is white hot. Then a crust of smoke forms, and turbulence tears it open. The colors come from Planck's law, and the brightness is relative to that of the sun.
 
-## Programs
+### Cities
 
-The simulation is specified in detail by the following six GLSL programs (here with example implementations):
+A city is a [grid of voxels](js/structure.js) of its own, 4 m across or smaller, of which only the parts near a surface are stored. Those on the menu cover 6 km, with water, parks, bridges and trees. They come from [Overture Maps](https://overturemaps.org), most of which is OpenStreetMap, and are packed into files of about 1 MB by [`scripts/pack_city.py`](scripts/pack_city.py), along with the height of the ground out to 16 km. The buildings out there are made up, to match what covers the land. Any other city is fetched from the OpenStreetMap servers when you ask for it.
+
+The blast and the buildings [act on each other](shaders/structure-update.glsl):
+
+- The pressure and wind of the simulated shock wave act on each block of a building. Sides which face it feel more, as it is reflected from them, and those behind other buildings feel less.
+- Walls and windows break first. That leaves a bare frame in buildings of concrete or steel, which take about 110 kPa or more to bring down. Brick buildings fall at about 45 kPa, and wooden ones at 28 kPa (roughly, from *The Effects of Nuclear Weapons* by Glasstone and Dolan).
+- Whatever is left without support falls, and crushes the floors below it. Tall buildings with badly damaged frames also give way after a while.
+- Most of what falls turns to dust, which goes into the gas along with its weight. The wind carries it, and the rising fireball draws it up.
+- The heat of the flash starts fires, whose heat and smoke also go into the gas.
+- Explosions on the ground dig a crater, as large as the real ones did, and throw the soil into the cloud.
+
+This is meant to look and behave plausibly. It is not a tool for predicting damage or casualties. Strengths are typical values for each material, fire is speeded up, heights missing from the maps are guessed, and the shock wave goes around hills but straight through buildings.
+
+### Drawing
+
+The volume is raymarched, lit by the sun, a physically based sky, and its own glow. Light scattered many times is found by tracing cones through a low resolution copy of the volume, one bounce per frame. That is too coarse to show a fireball through the cracks in its crust, so the light which that casts on its surroundings comes from looking at it from many directions at full resolution. The same model of the atmosphere gives the color of the sky and the haze in front of distant things.
+
+### Checks
+
+[`tests/index.html`](tests/index.html) compares the solver with exact solutions and conservation laws, on your graphics card. `node cpu/test.js` does the same on the CPU. They cover the pressure solver, advection, a decaying vortex, a buoyant thermal, a layered atmosphere, a shock tube and a point explosion.
+
+Some of the results can also be compared with measurements. These are for a flow of 80 to 96 voxels a side (the shock wave gets sharper, and its peak higher, with more):
+
+| | Simulated | Measured |
+| --- | --- | --- |
+| Radius of the Trinity shock after 15, 25 and 62 ms | 107, 135 and 199 m | 106.5, 130 and 185 m, from photographs ([Taylor 1950](https://doi.org/10.1098/rspa.1950.0050)) |
+| Peak pressure 415 m from 1 kiloton in open air | 27 kPa | 29 kPa (Glasstone and Dolan) |
+| Peak pressure on the ground, 120 m from a point 150 m below 1 kiloton | 330 kPa | 345 kPa (the same) |
+| Rise of the glowing Trinity cloud, from 3 to 15 s | 47 m/s | 35 m/s (Taylor) |
+
+Air is treated as an ideal gas throughout, which is part of why the shock gets ahead: in reality some of the energy goes into tearing molecules apart. The details of the fireball (how opaque it is, and how fast it cools) are only rough, and adjusted to look like the films.
+
+## On the CPU
+
+A graphics card has limited memory. The program in [`cpu/`](cpu) runs the same simulation on the CPU, and saves it as OpenVDB files:
+
+```
+cd cpu
+npm install
+node trinity.js Trinity --resolution 512 --interval 0.1 --until 30 --output ~/trinity
+```
+
+or drop a bomb on a city with
+
+```
+node trinity.js City --city london --explosion Nagasaki --resolution 384 --until 60 --output ~/london
+```
+
+It needs Linux (or WSL on Windows), [Node](https://nodejs.org) 18 or later, a C++ compiler (`clang++` or `g++`), and a CPU with AVX2. `node trinity.js --help` lists the options.
+
+The cities are the names of the files in [`cities/`](cities).
+
+It loads the same JavaScript as the page. Only the lowest layer is different: each GLSL kernel is translated to C++ (which takes little more than [a header](cpu/glsl.h)), then compiled and run on all cores. It works through the grid in layers, so that temporary data only exists for the part being worked on.
+
+As a guide to speed, the first 24 seconds of Trinity at a resolution of 96 take 340 timesteps of about 3 seconds each, on 2 cores at 2.1 GHz. The time per step is in proportion to the number of voxels, so it takes 8 times longer at 192, and above 160 there are also more steps. It should be nearly in inverse proportion to the number of cores, but that has not been tested with more than 2.
+
+With `--resume`, the files can be opened in the browser version, which then carries on from there.
+
+## Saving and opening
+
+Everything is under Save:
+
+- **VDB files** contain `density` (optical depth per meter), `temperature` (in kelvin, for scenes in real units) and `v` (velocity). Those saved one at a time also contain the complete state and scene, so opening one carries on from that moment. Cities are included as `structure`, a vector of (what it is, damage, fire).
+- **VDB sequences** go to a folder of your choice in Chrome and Edge, or to a ZIP file in other browsers.
+- **Videos** are MP4 files.
+- **Sprite sheets** are PNG files with a transparent background, containing 8 × 8 frames.
+- **Scenes** are JSON files containing the programs and all the settings.
+
+To open a VDB or scene file, drop it on the page. Volumes from other software should have a grid called `density` or similar, and optionally `temperature` (or `heat`, `flame`) and a velocity. Level sets are turned into smoke of the same shape.
+
+## Writing your own scenes
+
+Click Code to see the programs of the current scene. Changes take effect as you type. There are six, written in GLSL:
+
+- [Common](#common): declares settings, and anything shared by the others
+- [Initial](#initial): the state at the start
+- [Inject](#inject): sources of velocity, heat and smoke
+- [Influence](#influence): forces, such as buoyancy and wind
+- [Collide](#collide): solid obstacles, as a signed distance field
+- [Render](#render): what it looks like
+
+In all of them, `wsP` is the position, which goes from zero to `L`, the size of the domain. The gas carries four numbers along with it, called `T`. The first is normally the temperature, and the others can be whatever a scene needs, such as smoke, fuel or dust.
+
+There are two kinds of scene:
+
+- The older ones use arbitrary units, with voxels of size 1. Smoke has separate colors (`medium`), which cost more memory.
+- The newer ones (with the setting `si_units`) use meters, seconds and kelvin. `T.r` is the temperature relative to the undisturbed air at the same height, and gas expands when it is heated. All the programs can call `airTemperature(height)`, `airPressure(height)` and `airDensity(height)`, and `groundLevel(xz)` for the height of the ground at a position relative to the center.
 
 ### Common
 
-To allow for real-time interaction with the simulation, there is a simple system for declaring "uniform" float and vec3 variables in the user-code,
-and binding them to UI sliders and color-pickers which control them:
+Quantities declared here as uniforms can be adjusted from the page while the simulation runs. Each is described by a JSON object in a comment after the declaration. It becomes a slider if the default is a number, and a color picker if it is a list of three. A comment on the line above a group of them becomes its heading:
 
 ```glsl
-//////////////////////////////////////////////////////////////////////////////////////////////////////
-// Bind UI parameters to uniforms used in the various programs
-// The metadata after the // on each line containing a uniform declaration is a JSON object which is used to
-// generate a uniform variable for the shader, which is "bound" to (i.e. driven by) a UI slider or color picker
-// (depending on whether "default" is a number or array).
-//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Explosion
+uniform float yield_kt;     // {"name":"yield_kt", "label":"Yield (kilotons)", "min":1.0, "max":1000.0, "default":21.0, "log":true}
+uniform float burst_height; // {"name":"burst_height", "label":"Height (meters)", "min":0.0, "max":800.0, "step":1.0, "default":30.0}
 
-// "Physics"
-uniform float gravity;          // {"name":"gravity",          "min":0.0, "max":1.0,   "step":0.01, "default":0.05}
-uniform float buoyancy;         // {"name":"buoyancy",         "min":0.0, "max":0.5,   "step":0.01, "default":0.5}
-uniform float radiationLoss;    // {"name":"radiationLoss",    "min":0.9, "max":1.0,   "step":0.01,  "default":0.99}
+// Appearance
+uniform vec3 smoke_color;   // {"name":"smoke_color", "label":"Color of smoke", "default":[0.55, 0.38, 0.27]}
 
-// Blast geometry
-uniform float blast_height;     // {"name":"blast_height",     "min":0.1, "max":0.9,   "step":0.01, "default":0.25}
-uniform float blast_radius;     // {"name":"blast_radius",     "min":0.0, "max":0.1,   "step":0.01, "default":0.1}
-uniform float blast_velocity;   // {"name":"blast_velocity",   "min":0.0, "max":100.0, "step":0.1,  "default":50.0}
-uniform float blast_heat_flux;  // {"name":"blast_heat_flux",  "min":0.0, "max":100.0, "step":1.0,  "default":100.0}
-
-// Dust
-uniform float dust_inflow_rate; // {"name":"dust_inflow_rate", "min":0.0, "max":10.0,   "step":0.01, "default":1.0}
-uniform vec3  dust_absorption;  // {"name":"dust_absorption",  "default":[0.5,0.5,0.5], "scale":1.0}
-uniform vec3  dust_scattering;  // {"name":"dust_scattering",  "default":[0.5,0.5,0.5], "scale":1.0}
-
-// Rendering
-uniform float TtoKelvin;        // {"name":"TtoKelvin",        "min":0.0, "max":300.0,  "step":0.01, "default":10.0}
-
-float Tambient;
+float scale;
 
 /******************************************************/
 /*                 mandatory function                 */
 /******************************************************/
 void init()
 {
-    // Any global constants defined here are available in all functions
-    Tambient = 1.0;
+    // Any global variables set here are available in all the programs
+    scale = pow(yield_kt/21.0, 1.0/3.0);
 }
 ```
+
+(`label`, `min`, `max`, `step` and `log` are optional.)
 
 ### Initial
 
@@ -275,57 +336,43 @@ float phaseFunction(float mu,         // cosine of angle between incident and sc
 }
 ```
 
-## Parameters
+### Optional functions
 
-For reference, these are the parameters of the solver and volume renderer:
+These are used if a scene defines them:
 
-### Solver parameters
+| Function | Program | Purpose |
+| --- | --- | --- |
+| `float fluidDensity(wsP, time, L, dL, T, medium)` | Influence | Density relative to normal air. Light gas is easier to push around |
+| `float expansionRate(wsP, time, L, dL, T)` | Influence | Rate at which the gas expands, in addition to that caused by heat in real units |
+| `void initial_blast(wsP, L, dL, pressure, density, v, T)` | Initial | Start with a shock wave. See the Trinity scene |
+| `void mediumFromFields(wsP, time, L, dL, T, medium, mediumAlbedo)` | Render | Get the thickness and color of the smoke from `T`. This is needed to store smoke at higher resolution than the flow |
+| `void groundRemap(X, time, albedo)` | Render | Change the color of the ground |
 
-The fluid solver has the following parameters:
+and these can be called from the Inject program:
 
-- *Nx*, *Ny*, *Nz*: the voxel resolution on each axis.
-- *NprojSteps*: the number of Jacobi iterations for the pressure projection step
-- *max_timesteps*: the maximum timestep count, after which the simulation loops
-- *vorticity_scale*: controls the amount of "vorticity confinement" applied, which enhances detail at the expense of simulation stability and correctness (see [Fedkiw & Stam](https://dl.acm.org/doi/10.1145/383259.383260)).
-- *expansion*: simulates local fluid expansion due to heating.
-- *timestep*: timestep value, normally fixed at 1.0
+| Function | Result |
+| --- | --- |
+| `openness(wsP)` | Fraction of the heat radiated from here which escapes, rather than being absorbed again nearby |
+| `sampleStructure(X)` | In a city: how much of this place is solid, the fraction which just turned to dust, and how fiercely it is burning |
 
-### Renderer parameters
+### Settings
 
-Volume rendering parameters:
-
-- *extinctionScale*: scale the medium density (extinction) value
-- *emissionScale*: scale the emission radiance
-- *anisotropy*: set the anisotropy of the phase-function
-- *exposure*: tonemapping exposure
-- *gamma*: tonemapping gamma
-- *saturation*: tonemapping color saturation
-- *sunLatitude*: latitude angle of directional light
-- *sunLongitude*: longitude angle of directional light
-- *sunPower*: power of directional light
-- *sunColor*: color of directional light
-- *skyColor*: color of (uniform) sky dome light
-- *Nraymarch*: number of raymarch steps
-- *max_spp*: maximum number of samples to average the jittered raymarch over
-- *spp_per_frame*: number of spp to run for each frame
-- *show_bounds*: show wireframe grid bounds
-- *colliderDiffuse*: collision SDF diffuse reflection color
-- *colliderSpec*: collision SDF specular reflection color
-- *colliderRoughness*: collision SDF specular roughness
-
-### Saving and loading the scene
-
- - *save scene*: save scene out to a JSON file (filename auto-generated with a timestamp)
- - *load scene*: load a previously saved JSON scene file
+The settings of the solver and renderer are described where they are defined, in `Solver.defaults` ([`js/solver.js`](js/solver.js)) and `Renderer.defaultSettings` ([`js/renderer.js`](js/renderer.js)). Built-in scenes are in [`js/presets/`](js/presets).
 
 ### Keys
 
-  - Space bar: toggle the simulation play/pause state
-  - ESC key: restart the simulation from time 0.0
-  - F11 key: go fullscreen
-  - O key: dump JSON application state to console, used to generate new presets.
-  - F key: move camera to the standard orientation
-  - H key: toggle the menus and HUD
-  - P key: export current framebuffer to PNG image
+- Space: pause or carry on
+- Escape: start again
+- F: reset the view
+- H: hide everything except the picture
+- P: save a picture
+- O: print the scene to the console as JSON
+- F11: full screen
 
+## Working on the code
 
+There is nothing to build or install for the page: serve the folder with any web server, e.g. `python3 -m http.server`. After editing `shaders/*.glsl`, run `./scripts/build`, which collects them into `js/shaders.js`.
+
+## Credits
+
+By Jamie Portsmouth, under the [MIT license](LICENSE). It uses [three.js](https://threejs.org) for the camera, [CodeMirror](https://codemirror.net) for the editor, the [Routed Gothic](https://webonastick.com/fonts/routed-gothic/) typeface by Darren Embry ([OFL](css/fonts/OFL.txt)), and the AgX tone mapping of Troy Sobotka, in the form fitted by Benjamin Wrensch. Map data is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) and the [Overture Maps Foundation](https://overturemaps.org), and the height of the ground comes from [Terrain Tiles](https://registry.opendata.aws/terrain-tiles). The files in [`cities/`](cities) have [their own license](cities/README.md).

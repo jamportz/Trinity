@@ -1,0 +1,43 @@
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Detail finer than the grid, on the surface of dense smoke.
+//
+// Smoke which is rising or mixing quickly is covered in billows at all scales. The simulation makes the large ones. The rest are added here, by cutting
+// creases into the surface, between the balls of a pattern which moves along with the gas (see sim-billows.glsl and sim-coordinates.glsl).
+// This is like the "pyroclastic" noise used in films. See also evaluateMedium, in render-medium.glsl.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+#define HAS_BILLOWS
+
+uniform sampler3D billows_sampler;
+uniform sampler3D surface_sampler;    // (see sim-surface.glsl)
+uniform sampler3D offsets0_sampler;
+uniform sampler3D offsets1_sampler;
+uniform vec2  uBillowWeights;         // of the two sets of coordinates
+uniform vec3  uBillowShift0;
+uniform vec3  uBillowShift1;
+uniform float uBillowSize;            // size of the largest, in voxels of the coarse grid
+uniform float uBillowDepth;           // depth of the creases relative to that
+uniform float uBillowContrast;        // how much the parts which stick out have cooled, as a fraction of their temperature
+
+// Given a point in texture coordinates, returns how far to shift it to find which smoke to put there. Also returns how
+// deep this is within a crease, from zero to about one, and whether there is a surface nearby.
+vec3 billows(in vec3 uvw, out float deep, out float near)
+{
+    deep = 0.0;
+    near = 0.0;
+    vec4 surface = textureLod(surface_sampler, uvw, 0.0);
+    if (surface.w*uBillowDepth < 0.01) return vec3(0.0);
+    near = surface.w;
+
+    vec3 x = uvw*vec3(uN);
+    vec3 c0 = (x + textureLod(offsets0_sampler, uvw, 0.0).xyz)/(8.0*uBillowSize) + uBillowShift0;
+    vec3 c1 = (x + textureLod(offsets1_sampler, uvw, 0.0).xyz)/(8.0*uBillowSize) + uBillowShift1;
+
+    // (where the sets overlap, old billows sink as new ones swell up)
+    vec3 large = max(uBillowWeights.x*textureLod(billows_sampler, c0, 0.0).xyz, uBillowWeights.y*textureLod(billows_sampler, c1, 0.0).xyz);
+    vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, 0.0).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, 0.0).xyz);
+    deep = dot(1.0 - large, vec3(0.50, 0.27, 0.14)) + dot(1.0 - small.xy, vec2(0.08, 0.04));
+    vec3 shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize*surface.xyz/vec3(uN); // (on average, the surface stays where it was)
+    deep *= surface.w*min(1.0, uBillowDepth);
+    return shift;
+}
