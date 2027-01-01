@@ -256,7 +256,7 @@ Presets.add('Fuel explosion', {
     group: 'Explosions',
     description: 'A cloud of petrol vapor catches fire, of the sort seen in every action film',
     solver: {
-        Nx: 160, Ny: 144, Nz: 160, voxel_size: 0.14, growth_time: 2.2, growth_power: 1.0,
+        Nx: 160, Ny: 144, Nz: 160, voxel_size: 0.10, growth_time: 2.2, growth_power: 1.0,
         timestep: 1.0/60.0, pace: 30.0, max_timesteps: 100000, max_time: 9.0,
         detail: 4, billows: 1.8, billow_contrast: 0.25, heat_smoothing: 0.05, vorticity_scale: 0.1, pressure_cycles: 2, si_units: true,
         air_pressure: 1.013e5, air_temperature: 290.0,
@@ -266,13 +266,13 @@ Presets.add('Fuel explosion', {
     renderer: {
         extinctionScale: 0.0, emissionScale: 0.0, anisotropy: 0.2, shadow_steps: 5,
         sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.0, 1.0, 1.0], sunPower: 0.0,
-        sunLatitude: 32.0, sunLongitude: 150.0, turbidity: 10.0, clouds: 0.3,
-        ground: true, mountains: false, groundColor: [0.30, 0.27, 0.23],
+        sunLatitude: 32.0, sunLongitude: 150.0, turbidity: 5.0, clouds: 0.3,
+        ground: true, mountains: true, groundColor: [0.30, 0.27, 0.23],
         tonemapper: 'filmic', exposure: 1.0, auto_exposure: true, highlights: 0.6, saturation: 1.2, contrast: 1.45, bloom: 0.05,
         show_bounds: false
     },
     parameters: {},
-    camera: { pos: [11.2, 2.4, 36.0], tar: [11.2, 6.6, 11.2], near: 0.05, far: 2.0e4, fov: 36.0 },
+    camera: { pos: [8.0, 1.8, 25.0], tar: [8.0, 4.9, 8.0], near: 0.05, far: 2.0e4, fov: 36.0 },
     programs: { common, initial, inject, influence, collide, render }
 });
 
