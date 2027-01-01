@@ -137,3 +137,53 @@ Profile.variants = async function(name, versions, repeats=4)
     }
     return results.join(' | ') + ` (${trinity.solver.bricks ? trinity.solver.bricks.stored : 0} bricks)`;
 }
+
+/** The same for one of the programs which draw the picture, by drawing the current state several times with each version */
+Profile.pictures = async function(name, versions, repeats=4)
+{
+    let timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    trinity.cancel_job();
+    trinity.terminated = true;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    let renderer = trinity.renderer, original = renderer.programs[name], bind = GLU.Program.prototype.bind;
+    let results = [];
+    for (const label in versions)
+    {
+        let variant = new GLU.Program('variant', versions[label](original.source));
+        if (!variant.finish()) { results.push(`${label}: failed`); continue; }
+        renderer.programs[name] = variant;
+        let draw = () => { renderer.resetImage(); renderer.render(trinity.solver); };
+        draw();
+        let queries = [], open = false;
+        let end = () => { if (open) gl.endQuery(timer.TIME_ELAPSED_EXT); open = false; };
+        GLU.Program.prototype.bind = function()
+        {
+            end();
+            if (this.name == 'variant') { queries.push(gl.createQuery()); gl.beginQuery(timer.TIME_ELAPSED_EXT, queries[queries.length - 1]); open = true; }
+            return bind.call(this);
+        };
+        for (let n=0; n<repeats; ++n) draw();
+        end();
+        GLU.Program.prototype.bind = bind;
+        gl.flush();
+        let total = 0.0;
+        for (const query of queries)
+        {
+            while (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) await new Promise(resolve => setTimeout(resolve, 2));
+            total += gl.getQueryParameter(query, gl.QUERY_RESULT)/1.0e6;
+            gl.deleteQuery(query);
+        }
+        results.push(`${label}: ${(total/repeats).toFixed(2)}`);
+        renderer.programs[name] = original;
+        variant.dispose();
+    }
+    return results.join(' | ') + ` (${renderer.image_size.join('x')})`;
+}
+
+/** A change for these: write the sizes of the textures into the source, instead of asking for them */
+Profile.fixedSizes = function(source)
+{
+    let bricks = trinity.solver.bricks;
+    let vector = v => `ivec3(${v.join()})`;
+    return source.replace(/textureSize\(table, 0\)/g, vector(bricks.size)).replace(/textureSize\(pool, 0\)/g, vector(bricks.pools[0].size));
+}
