@@ -20,7 +20,7 @@ const common = `
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // Explosion
-uniform float size;            // {"name":"size", "label":"Size at the end (light years)", "min":1.0, "max":4.8, "step":0.01, "default":3.6}
+uniform float size;            // {"name":"size", "label":"Size at the end (light years)", "min":1.0, "max":4.8, "step":0.01, "default":2.7}
 uniform float brake;           // {"name":"brake", "label":"Time to slow down (s)", "min":0.1, "max":4.0, "step":0.01, "default":0.5}
 uniform float instability;     // {"name":"instability", "label":"Instability", "min":0.0, "max":20.0, "step":0.01, "default":2.5}
 uniform float heaviness;       // {"name":"heaviness", "label":"Density of the shell", "min":1.0, "max":30.0, "step":0.01, "default":9.0}
@@ -28,10 +28,10 @@ uniform float lumps;           // {"name":"lumps", "label":"Unevenness", "min":0
 uniform float shape;           // {"name":"shape", "label":"Random shape", "min":0.0, "max":100.0, "step":1.0, "default":7.0}
 
 // Light
-uniform vec3 hydrogen_color;   // {"name":"hydrogen_color", "label":"Hydrogen", "default":[1.0, 0.16, 0.10]}
-uniform vec3 oxygen_color;     // {"name":"oxygen_color", "label":"Oxygen", "default":[0.10, 0.80, 0.72]}
-uniform vec3 core_color;       // {"name":"core_color", "label":"Heavy elements", "default":[1.0, 0.62, 0.18]}
-uniform vec3 inner_color;      // {"name":"inner_color", "label":"Glow inside", "default":[0.30, 0.42, 1.0]}
+uniform vec3 hydrogen_color;   // {"name":"hydrogen_color", "label":"Hydrogen", "default":[1.0, 0.22, 0.16]}
+uniform vec3 oxygen_color;     // {"name":"oxygen_color", "label":"Oxygen", "default":[0.16, 0.72, 0.80]}
+uniform vec3 core_color;       // {"name":"core_color", "label":"Heavy elements", "default":[1.0, 0.70, 0.36]}
+uniform vec3 inner_color;      // {"name":"inner_color", "label":"Glow inside", "default":[0.36, 0.48, 1.0]}
 uniform float filaments;       // {"name":"filaments", "label":"Brightness of filaments", "min":0.0, "max":10.0, "step":0.01, "default":2.0}
 uniform float inner_glow;      // {"name":"inner_glow", "label":"Brightness inside", "min":0.0, "max":10.0, "step":0.01, "default":1.0}
 uniform float dust;            // {"name":"dust", "label":"Dust", "min":0.0, "max":10.0, "step":0.01, "default":0.5}
@@ -111,17 +111,20 @@ void initial_conditions(in vec3 wsP,               // world space center of curr
     if (length(r) > 1.6*R) return;
     vec3 dir = r/max(1.0e-6, length(r));
     vec3 seed = vec3(7.1, 3.7, 5.3)*shape;
-    float uneven = lumps*(0.35*fbm(2.1*dir + seed) + 0.25*noise(9.0*dir - seed) + 0.20*noise(21.0*dir + seed) + 0.12*noise(47.0*dir - 2.0*seed));
+    float uneven = lumps*(0.22*fbm(2.1*dir + seed) + 0.22*noise(8.0*dir - seed) + 0.25*noise(19.0*dir + seed) + 0.20*noise(43.0*dir - 2.0*seed));
     float s = length(r)/(R*(1.0 + uneven));
     float edge = 0.7*dL/R;
 
     // Its layers, whose boundaries are uneven too
-    float a = 0.50 + 0.30*lumps*fbm(3.0*dir - seed), b = 0.76 + 0.25*lumps*fbm(4.0*dir + 2.0*seed);
+    float a = 0.42 + 0.50*lumps*fbm(5.0*dir - seed), b = 0.74 + 0.35*lumps*fbm(7.0*dir + 2.0*seed);
     float outside = smoothstep(1.0 + edge, 1.0 - edge, s);
     float middle = smoothstep(b + edge, b - edge, s);
     float core = smoothstep(a + edge, a - edge, s);
-    float clumpy = clamp(1.0 + 1.2*lumps*fbm(r/(0.16*R) + seed), 0.2, 2.0);
+    float clumpy = clamp(0.9 + 2.4*lumps*fbm(r/(0.13*R) + seed), 0.1, 2.0);
     T = vec4(smoothstep(1.0, 0.3, s), clumpy*(outside - middle), clumpy*(middle - core), clumpy*core);
+
+    // The explosion is not perfectly even inside either
+    v = 1.5*lumps*R*vec3(noise(r/(0.25*R) + seed), noise(r/(0.25*R) - seed), noise(r/(0.25*R) + 3.0*seed))*outside;
 }
 `;
 
@@ -178,10 +181,10 @@ float collisionSDF(in vec3 wsP,            // world space center of current voxe
 const render = `
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 // The gas gives out light of its own, whose color depends on what it is made of. Atoms have to collide to give out light, so its brightness goes up
-// with the square of the density, and the densest parts stand out as filaments.
+// steeply with the density, and the densest parts stand out as filaments.
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
-float collisions(in float q) { q = clamp(q, 0.0, 2.0); return q*q; }
+float collisions(in float q) { q = clamp(q, 0.0, 2.0); return 1.6*q*q*q; }
 
 vec3 temperatureToEmission(in vec4 T)
 {
@@ -226,8 +229,8 @@ Presets.add('Supernova', {
     },
     renderer: {
         extinctionScale: 0.0, emissionScale: 0.0, anisotropy: 0.0, multiple_scattering: 1.0, shadow_steps: 1,
-        sky: 'uniform', skyColor: [0.0, 0.0, 0.0], sunColor: [0.0, 0.0, 0.0], sunPower: -1.5, stars: 1.0, ground: false,
-        tonemapper: 'filmic', auto_exposure: true, exposure: 0.2, highlights: 0.8, saturation: 1.5, contrast: 1.3, bloom: 0.08, show_bounds: false
+        sky: 'uniform', skyColor: [0.0, 0.0, 0.0], sunColor: [0.0, 0.0, 0.0], sunPower: -1.5, stars: 2.0, ground: false,
+        tonemapper: 'filmic', auto_exposure: true, exposure: 0.5, highlights: 0.85, saturation: 1.25, contrast: 1.5, bloom: 0.10, show_bounds: false
     },
     parameters: {},
     camera: { pos: [8.2, 6.6, 17.6], tar: [5.0, 5.0, 5.0], near: 0.01, far: 1.0e4, fov: 40.0 },
