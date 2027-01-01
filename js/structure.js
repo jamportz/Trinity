@@ -283,8 +283,8 @@ Structure.prototype.findActive = function*(solver)
 {
     let [nx, ny, nz] = this.size;
     let [w, h] = this.activity.size;
-    yield* solver.run('structure-activity', this.activity, { blocks_sampler: this.blocks, uBricks: this.size, uColumns: this.columns });
-    let image = this.activity.read(new Uint8Array(4*w*h));
+    yield* solver.kernels['structure-activity'].request(this.activity, { blocks_sampler: this.blocks, uBricks: this.size, uColumns: this.columns });
+    let image = yield* this.activity.receive(new Uint8Array(4*w*h));
     let near = new Uint8Array(nx*ny*nz);
     for (let k=0, n=0; k<nz; ++k)
         for (let j=0; j<ny; ++j)
