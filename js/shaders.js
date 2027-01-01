@@ -5135,6 +5135,7 @@ uniform int   uSeed;
 uniform float uFireSpeed;         // speeds up the spread of fire
 uniform float uWindLoad;          // pressure of the wind, relative to rho v^2/2
 uniform float uPieceSize;         // in voxels
+uniform float uScatter;           // how fast they move apart when they break off, in m/s
 uniform float uReach;             // how far things can stick out, relative to the usual limit for each material
 
 const ivec3 UP = ivec3(0, 1, 0);
@@ -5233,7 +5234,7 @@ Block dust(in int material)
 }
 
 // Each piece sets off in a slightly different direction, which opens up cracks between them
-vec4 kick(in ivec3 piece) { return vec4(1.2*(randomAt(piece, 11) - 0.5), 0.0); }
+vec4 kick(in ivec3 piece) { return vec4(uScatter*(randomAt(piece, 11) - 0.5), 0.0); }
 
 /////////////////////////////// bearing weight ///////////////////////////////
 
@@ -5475,7 +5476,7 @@ Block react(in ivec3 X)
             join(west,  X - ivec3(1, 0, 0), piece, velocity, moved);
             join(south, X + ivec3(0, 0, 1), piece, velocity, moved);
             join(north, X - ivec3(0, 0, 1), piece, velocity, moved);
-            if (velocity.w < 2.5) rubble = 1.0; // (hardly any of the piece is left around it)
+            if (velocity.w < ((material == WOOD) ? 2.5 : 1.5)) rubble = 1.0; // (hardly any of the piece is left around it)
             v = velocity.xyz/velocity.w + clamp(8.0*uStructureH*(moved/velocity.w - vec3(b.moved)), vec3(-3.0), vec3(3.0));
             middle = (vec3(piece) + 0.5)*uPieceSize + vec3(b.moved);
         }
@@ -5506,6 +5507,7 @@ Block react(in ivec3 X)
         if (hit > 3.0) rubble = 1.0;
         hit = max(0.0, hit/toughness(material) - 0.25);
         if (random.x < 0.85*(1.0 - exp(-0.7*hit*hit))) return dust(material);
+        if (rubble > 0.5 && dot(v, v) > 16.0 && random.y < 1.0 - exp(-0.4*uDt*dusty(material))) return dust(material); // (which trails behind whatever is falling)
         b.motion = vec4(clamp(v, vec3(-120.0), vec3(120.0)), rubble);
     }
 

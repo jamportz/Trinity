@@ -293,7 +293,7 @@ function place(size, N, camera)
         group: 'Demolition (unfinished)',
         description: 'Explosives cut the legs on one side of each tower in turn. The rest of it has nothing left to stand on.',
         solver: Object.assign({}, solver, grid, {
-            timestep: 1.0/24.0, pace: 18.0, max_time: 26.0, piece_size: 12.0, start_label: 'Detonate',
+            timestep: 1.0/24.0, pace: 18.0, max_time: 26.0, piece_size: 45.0, scatter: 0.25, start_label: 'Detonate',
             structure: { model: 'Cooling towers', size: [352, 128, 192], voxel: 1.0 }
         }),
         renderer: Object.assign({}, renderer, { sunLatitude: 30.0, sunLongitude: 118.0 }),

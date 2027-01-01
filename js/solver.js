@@ -93,6 +93,7 @@ Solver.defaults = {
     fire_speed: 1.0,            // speeds up the spread of fire
     wind_load: 1.0,             // for objects defined by the scene: pressure of the wind on them, relative to rho v^2/2 (several times more if it can get inside)
     piece_size: 3.0,            // the same: typical size of the pieces which they break into, in meters
+    scatter: 1.2,               // the same: how fast these move apart to begin with, in m/s
     reach: 1.0,                 // the same: how far things can stick out without support, relative to what is usual for each material
 
     explosion: '',              // name of the historical explosion which this reproduces, if any (see js/presets/nuclear.js)

@@ -374,8 +374,8 @@ Structure.prototype.step = function*(solver, time, dt, V, T)
 Structure.prototype.updatePieces = function*(solver, settings)
 {
     let S = solver.settings;
-    let uniforms = Object.assign({ uFireSpeed: S.fire_speed, uWindLoad: S.wind_load, uReach: S.reach, uSeed: this.random++,
-                                   uPieceSize: Math.min(12.0, Math.max(1.5, S.piece_size/this.voxel)) }, this.getUniforms(), settings);
+    let uniforms = Object.assign({ uFireSpeed: S.fire_speed, uWindLoad: S.wind_load, uReach: S.reach, uScatter: S.scatter, uSeed: this.random++,
+                                   uPieceSize: Math.min(40.0, Math.max(1.5, S.piece_size/this.voxel)) }, this.getUniforms(), settings);
     yield* this.run(solver, 'structure-pieces', [this.state[1], this.origin[1], this.motion[1]], uniforms, this.active);
     [this.state, this.origin, this.motion].forEach(pair => pair.reverse());
 }
