@@ -1,112 +1,101 @@
 /**
-* Which way of storing the bricks of the sparse grid is the fastest to access? Compares a 3D texture with a 2D one, in which the layers of each brick are side by side.
-* To run this from the console:  await import('./tests/pools.js'); await comparePools();
+* Which way of storing the bricks of the sparse grid is the fastest to access? Compares a 3D texture with 2D ones, in which the layers of each brick are laid out
+* side by side. The outermost voxels of each brick are looked up in other bricks, which could be anywhere.
+* To run this from the console:  await import('./tests/profile.js'); await import('./tests/pools.js'); await comparePools();
 */
-window.comparePools = async function(tiles=[22, 22, 12], repeats=3)
+window.comparePools = async function(tiles=[22, 22, 12], rounds=4)
 {
     const TILE = 18;
-    let timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
     let count = tiles[0]*tiles[1]*tiles[2];
     let size3 = tiles.map(n => n*TILE);
-    let across = Math.floor(16384/(TILE*TILE));
-    let size2 = [across*TILE*TILE, Math.ceil(count/across)*TILE];
-    let pools3 = [0, 1].map(() => new GLU.Texture3D(size3, 'rgba16f', {linear: true}));
-    let pools2 = [0, 1].map(() => new GLU.Texture(size2, 'rgba16f', {linear: true}));
-    let results = [`${count} tiles, ${size3.join('x')} or ${size2.join('x')}`];
+    let pools3 = [0, 1, 2].map(() => new GLU.Texture3D(size3, 'rgba16f', {linear: true}));
+    let work = {}, results = [], garbage = pools3.slice();
 
-    let time = async (label, work) => {
-        work();
-        gl.finish();
-        let query = gl.createQuery();
-        gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
-        for (let n=0; n<repeats; ++n) work();
-        gl.endQuery(timer.TIME_ELAPSED_EXT);
-        gl.flush();
-        while (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) await new Promise(resolve => setTimeout(resolve, 2));
-        results.push(`${label}: ${(gl.getQueryParameter(query, gl.QUERY_RESULT)/1.0e6/repeats).toFixed(2)}`);
-    };
-
-    const access = `
+    // Each layout puts "columns" layers of a tile in a row
+    let access = (columns) => {
+        let w = columns*TILE, h = (TILE/columns)*TILE;
+        let across = Math.floor(8192/w);
+        return { w: w, h: h, across: across, size: [across*w, Math.ceil(count/across)*h], code: `
 const ivec3 TILES = ivec3(${tiles.join()});
-const int ACROSS = ${across};
-uniform highp sampler3D pool3;
-uniform highp sampler2D pool2;
-#ifdef FLAT
-vec4 samplePool(in int tile, in vec3 x)   // x in texels, from 0.5 to 17.5
+uniform highp sampler3D poolA3, poolB3;
+uniform highp sampler2D poolA2, poolB2;
+vec4 flatSample(in highp sampler2D pool, in int tile, in vec3 x)   // x in texels, from 0.5 to 17.5
 {
-    vec2 corner = vec2(float((tile % ACROSS)*324), float((tile/ACROSS)*18));
+    vec2 corner = vec2(float((tile % ${across})*${w}), float((tile/${across})*${h}));
     float z = x.z - 0.5;
-    float k = floor(z);
-    vec2 p = corner + x.xy + vec2(18.0*k, 0.0);
-    return mix(textureLod(pool2, p/vec2(${size2.join('.0,')}.0), 0.0), textureLod(pool2, (p + vec2(18.0, 0.0))/vec2(${size2.join('.0,')}.0), 0.0), z - k);
+    int k = int(z);
+    vec2 size = vec2(${across*w}.0, ${Math.ceil(count/across)*h}.0);
+    vec2 a = corner + x.xy + 18.0*vec2(float(k % ${columns}), float(k/${columns}));
+    k++;
+    vec2 b = corner + x.xy + 18.0*vec2(float(k % ${columns}), float(k/${columns}));
+    return mix(textureLod(pool, a/size, 0.0), textureLod(pool, b/size, 0.0), z - float(k - 1));
 }
-#else
-vec4 samplePool(in int tile, in vec3 x)
+vec4 deepSample(in highp sampler3D pool, in int tile, in vec3 x)
 {
     ivec3 t = ivec3(tile % TILES.x, (tile/TILES.x) % TILES.y, tile/(TILES.x*TILES.y));
-    return textureLod(pool3, (vec3(t*18) + x)/vec3(${size3.join('.0,')}.0), 0.0);
+    return textureLod(pool, (vec3(t*18) + x)/vec3(${size3.join('.0,')}.0), 0.0);
 }
-#endif
-`;
-
-    // Update every tile, with a number of samples for each voxel
-    for (const samples of [1, 4, 12])
-    {
-        let body = `
+// The tile next to another one, in some direction
+int neighbor(in int tile, in ivec3 d)
+{
+    int n = d.x + 3*d.y + 9*d.z;
+    return (n == 0) ? tile : (tile + 977*n + ${count}*16) % ${count};
+}
+` };
+    };
+    let body = (a, b, samples) => `
+    ivec3 d = ivec3(greaterThan(x, vec3(17.0))) - ivec3(lessThan(x, vec3(1.0)));
     vec4 sum = vec4(0.001);
-    for (int n=0; n<${samples}; ++n) sum += samplePool(tile, clamp(x + 0.37*vec3(n & 1, (n >> 1) & 1, (n >> 2) & 1) + 0.01*sum.xyz, 0.5, 17.5));
+    for (int n=0; n<${samples}; ++n)
+    {
+        vec3 p = x + 0.37*vec3(n & 1, (n >> 1) & 1, (n >> 2) & 1) + 0.01*sum.xyz;
+        #ifdef NEIGHBORS
+        int t = neighbor(tile, d);
+        p -= 16.0*vec3(d);
+        #else
+        int t = tile;
+        #endif
+        p = clamp(p, 0.5, 17.5);
+        sum += ((n & 1) == 0) ? ${a}, t, p) : ${b}, t, p);
+    }
     result = 0.1*sum;`;
-        let layered = new GLU.Kernel('layered', access + `
+    for (const neighbors of [false, true])
+    {
+        let samples = 4;
+        let name = `${samples} samples${neighbors ? ', neighbors' : ''}`;
+        let define = neighbors ? '#define NEIGHBORS\n' : '';
+        let layered = new GLU.Kernel('layered', define + access(18).code + `
 void kernel(in ivec3 X, out vec4 result)
 {
     ivec3 t = X/18;
     int tile = t.x + TILES.x*(t.y + TILES.y*t.z);
-    vec3 x = vec3(X - 18*t) + 0.5;${body}
+    vec3 x = vec3(X - 18*t) + 0.5;${body('deepSample(poolA3', 'deepSample(poolB3', samples)}
 }`, { slab: 6 });
         layered.program.finish();
-        await time(`3D, ${samples} samples`, () => layered.run([pools3[1]], { pool3: pools3[0] }));
-        layered.dispose();
+        work[`3D, ${name}`] = () => layered.run([pools3[2]], { poolA3: pools3[0], poolB3: pools3[1] });
+        garbage.push(layered);
 
-        let flat = new GLU.Program('flat', '#define FLAT\n' + access + `
+        for (const columns of [18, 6])
+        {
+            let layout = access(columns);
+            let flat = new GLU.Program('flat', define + layout.code + `
 layout(location = 0) out vec4 result;
 void main()
 {
     ivec2 ij = ivec2(gl_FragCoord.xy);
-    int tile = ij.x/324 + ACROSS*(ij.y/18);
-    vec3 x = vec3(ivec3(ij.x % 18, ij.y % 18, (ij.x % 324)/18)) + 0.5;${body}
+    ivec2 t = ij/ivec2(${layout.w}, ${layout.h});
+    int tile = t.x + ${layout.across}*t.y;
+    ij -= t*ivec2(${layout.w}, ${layout.h});
+    vec3 x = vec3(ij.x % 18, ij.y % 18, ij.x/18 + ${columns}*(ij.y/18)) + 0.5;${body('flatSample(poolA2', 'flatSample(poolB2', samples)}
 }`);
-        flat.finish();
-        let target = new GLU.RenderTarget([pools2[1]]);
-        await time(`2D, ${samples} samples`, () => { target.bind(); flat.bind().set({ pool2: pools2[0] }); GLU.drawFullscreen(); });
-        gl.deleteFramebuffer(target.fbo);
-        flat.dispose();
+            flat.finish();
+            let pools2 = [0, 1, 2].map(() => new GLU.Texture(layout.size, 'rgba16f', {linear: true}));
+            let target = new GLU.RenderTarget([pools2[2]]);
+            work[`2D in rows of ${columns}, ${name}`] = () => { target.bind(); flat.bind().set({ poolA2: pools2[0], poolB2: pools2[1] }); GLU.drawFullscreen(); };
+            garbage.push(flat, ...pools2);
+        }
     }
-
-    // March rays through a cube of 16^3 bricks, each stored in a random tile
-    let image = new GLU.RenderTarget([new GLU.Texture([800, 600], 'rgba16f')]);
-    for (const flat of [false, true])
-    {
-        let march = new GLU.Program('march', (flat ? '#define FLAT\n' : '') + access + `
-layout(location = 0) out vec4 result;
-void main()
-{
-    vec3 pos = vec3(gl_FragCoord.xy/vec2(800.0, 600.0)*200.0 + 20.0, 10.0);
-    vec3 dir = normalize(vec3(0.2, 0.1, 1.0));
-    vec4 sum = vec4(0.0);
-    for (int n=0; n<200; ++n)
-    {
-        ivec3 brick = ivec3(pos)/16;
-        int tile = ((brick.x + 16*(brick.y + 16*brick.z))*7919) % ${count};
-        sum += samplePool(tile, pos - vec3(16*brick) + 1.0);
-        pos += dir;
-    }
-    result = 0.01*sum;
-}`);
-        march.finish();
-        await time(`${flat ? '2D' : '3D'}, marching 200 steps for 800x600 pixels`, () => { image.bind(); march.bind().set({ pool2: pools2[0], pool3: pools3[0] }); GLU.drawFullscreen(); });
-        march.dispose();
-    }
-    image.dispose();
-    pools2.concat(pools3).forEach(t => t.dispose());
-    return results.join(' | ');
+    let result = await Profile.race(work, rounds);
+    garbage.forEach(t => t.dispose());
+    return `${count} tiles: ` + result;
 }
