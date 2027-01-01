@@ -285,3 +285,13 @@ Profile.restart = function(parameters={})
     Object.assign(trinity.solver.uniforms_user, parameters);
     trinity.restartSim();
 }
+
+/** Wait until the scene is ready, then start it (if it waits for the start button) */
+Profile.start = async function(seconds=30.0)
+{
+    let start = performance.now();
+    let busy = () => trinity.compiling || !trinity.solver.textures || (trinity.solver.paused && (trinity.rehearsal_due || trinity.rehearsing));
+    while (busy() && performance.now() - start < 1000.0*seconds) await new Promise(resolve => setTimeout(resolve, 50));
+    if (trinity.solver.paused) trinity.pauseSimToggle();
+    return `ready after ${((performance.now() - start)/1000.0).toFixed(1)} s`;
+}
