@@ -205,3 +205,49 @@ Profile.pictures = async function(name, versions, rounds=6)
     compiled.forEach(variant => variant.dispose());
     return result + failed + ` (${renderer.image_size.join('x')})`;
 }
+
+/** Show a vertical slice through the sparse grid on top of the page, one pixel for each voxel (or just part of it)
+*   @param {string} which - 'look' or 'smoke'
+*   @param {number} channel
+*   @param {number} z     - which slice, as a fraction of the depth of the domain
+*   @param {number[]} [region] - [left, bottom, width, height] in voxels
+*   @param {number} [zoom] */
+Profile.slice = function(which, channel, z=0.5, region=null, zoom=1)
+{
+    let bricks = trinity.solver.bricks, scale = bricks.scale, N = trinity.solver.N.map(n => n*scale);
+    let [left, bottom, width, height] = region || [0, 0, N[0], N[1]];
+    let texture = (which == 'look') ? bricks.look : bricks.pools[0];
+    let k = Math.floor(z*N[2]), bz = Math.floor(k/16);
+    let values = new Float32Array(width*height).fill(NaN);
+    let fbo = gl.createFramebuffer(), texels = new Float32Array(4*256);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    for (let by=Math.floor(bottom/16); by*16<bottom+height; ++by)
+        for (let bx=Math.floor(left/16); bx*16<left+width; ++bx)
+        {
+            let n = 4*(bx + bricks.size[0]*(by + bricks.size[1]*bz));
+            if (!bricks.current[n + 3]) continue;
+            let tile = [0, 1, 2].map(a => bricks.current[n + a]*18 + 1);
+            gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture.glName, 0, tile[2] + k - 16*bz);
+            gl.readPixels(tile[0], tile[1], 16, 16, gl.RGBA, gl.FLOAT, texels);
+            for (let j=0; j<16; ++j)
+                for (let i=0; i<16; ++i)
+                {
+                    let x = 16*bx + i - left, y = 16*by + j - bottom;
+                    if (x >= 0 && y >= 0 && x < width && y < height) values[y*width + x] = texels[4*(16*j + i) + channel];
+                }
+        }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fbo);
+    let sorted = values.filter(v => !isNaN(v)).sort(), low = sorted[Math.floor(0.01*sorted.length)], high = sorted[Math.floor(0.99*sorted.length)];
+    let canvas = document.getElementById('slice') || document.body.appendChild(Object.assign(document.createElement('canvas'), { id: 'slice' }));
+    canvas.width = width; canvas.height = height;
+    canvas.style = `position: fixed; left: 0; top: 0; z-index: 1000; width: ${width*zoom}px; height: ${height*zoom}px; image-rendering: pixelated; background: #204`;
+    let image = new ImageData(width, height);
+    values.forEach((v, n) => {
+        let p = 4*((height - 1 - Math.floor(n/width))*width + n % width);
+        let c = isNaN(v) ? [40, 0, 80] : Array(3).fill(255*Math.pow(Math.min(1.0, Math.max(0.0, (v - low)/(high - low))), 0.6));
+        image.data.set([...c, 255], p);
+    });
+    canvas.getContext('2d').putImageData(image, 0, 0);
+    return `from ${low} to ${high}`;
+}

@@ -46,8 +46,8 @@ uniform float humidity;       // {"name":"humidity", "label":"Humidity", "min":0
 uniform float smoke_opacity;  // {"name":"smoke_opacity", "label":"Thickness of smoke", "min":0.0, "max":2.0, "step":0.01, "default":0.5}
 uniform float hot_gas;        // {"name":"hot_gas", "label":"Thickness of hot gas", "min":0.0, "max":1.0, "step":0.01, "default":0.05}
 uniform float dust_opacity;   // {"name":"dust_opacity", "label":"Thickness of dust", "min":0.0, "max":2.0, "step":0.01, "default":0.3}
-uniform vec3 smoke_color;     // {"name":"smoke_color", "label":"Color of smoke", "default":[0.55, 0.38, 0.27]}
-uniform vec3 dust_color;      // {"name":"dust_color", "label":"Color of dust", "default":[0.72, 0.58, 0.43]}
+uniform vec3 smoke_color;     // {"name":"smoke_color", "label":"Color of smoke", "default":[0.72, 0.56, 0.43]}
+uniform vec3 dust_color;      // {"name":"dust_color", "label":"Color of dust", "default":[0.86, 0.73, 0.57]}
 
 const float STEFAN_BOLTZMANN = 5.67e-8;
 
@@ -422,7 +422,7 @@ const physics = {
 };
 
 add('Trinity', 'Trinity',
-    { N: [160, 144, 160], size: 740.0, smallest: 0.4, growing: 0.06, blast: 0.65, spreading: 8.0, timestep: 0.125, duration: 45.0, camera: { pos: [0.0, 52.0, 860.0], tar: [0.0, 225.0, 0.0] } },
+    { N: [160, 144, 160], size: 740.0, smallest: 0.4, growing: 0.06, blast: 0.65, spreading: 8.0, timestep: 0.125, duration: 45.0, camera: { pos: [0.0, 45.0, 700.0], tar: [0.0, 188.0, 0.0] } },
     {
         group: 'Nuclear',
         description: 'The first nuclear test: 21 kilotons, on a 30 m tower in the New Mexico desert, 16 July 1945. Or try one of the others in the same place.',
