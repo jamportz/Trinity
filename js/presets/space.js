@@ -233,7 +233,7 @@ Presets.add('Supernova', {
         tonemapper: 'filmic', auto_exposure: true, exposure: 0.5, highlights: 0.85, saturation: 1.25, contrast: 1.5, bloom: 0.10, show_bounds: false
     },
     parameters: {},
-    camera: { pos: [8.2, 6.6, 17.6], tar: [5.0, 5.0, 5.0], near: 0.01, far: 1.0e4, fov: 40.0 },
+    camera: { pos: [8.9, 7.0, 20.0], tar: [5.0, 5.0, 5.0], near: 0.01, far: 1.0e4, fov: 40.0 },
     programs: { common, initial, inject, influence, collide, render }
 });
 

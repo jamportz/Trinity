@@ -290,7 +290,7 @@ function place(size, N, camera)
 {
     let { solver: grid, camera } = place([576, 288, 432], [192, 96, 144], { pos: [-120, 17, 372], tar: [0, 58, 0], fov: 39 });
     Presets.add('Cooling towers', {
-        group: 'Demolition (unfinished)',
+        group: 'Demolition',
         description: 'Explosives cut the legs on one side of each tower in turn. The rest of it has nothing left to stand on.',
         solver: Object.assign({}, solver, grid, {
             timestep: 1.0/24.0, pace: 18.0, max_time: 26.0, piece_size: 45.0, scatter: 0.25, start_label: 'Detonate',
@@ -395,7 +395,7 @@ vec3 structureColor(in vec3 X, in vec3 normal, in int material, in float shade)
 {
     let { solver: grid, camera } = place([57.6, 24, 38.4], [192, 80, 128], { pos: [-29.5, 3.6, 21.0], tar: [-9.5, 3.9, 0.0], fov: 34 });
     Presets.add('Nevada test house', {
-        group: 'Demolition (unfinished)',
+        group: 'Demolition',
         description: 'A house like those in the films of 1953, about a kilometer from a 16 kiloton bomb, at a quarter of its real speed. First the flash scorches the paint, then the shock wave arrives.',
         solver: Object.assign({}, solver, grid, {
             timestep: 1.0/96.0, pace: 24.0, max_time: 5.0, piece_size: 1.5, wind_load: 2.5, start_label: 'Detonate',
@@ -583,7 +583,7 @@ void groundRemap(in vec3 X, in float time, inout vec3 albedo)
     let { solver: grid, camera } = place([128, 72, 96], [192, 108, 144], { pos: [-36, 8, 60], tar: [3, 13, 0], fov: 40 });
     Presets.add('Dragon and castle', {
         hidden: true, // (until it has been tested)
-        group: 'Demolition (unfinished)',
+        group: 'Unfinished',
         description: 'Stone walls are not much use against something which can fly. The roofs, floors and houses are made of wood, so the fire spreads.',
         solver: Object.assign({}, solver, grid, {
             timestep: 1.0/30.0, pace: 20.0, max_time: 30.0, piece_size: 2.4, fire_speed: 9.0,
@@ -828,7 +828,7 @@ void car(in vec3 c, in float paint, inout float d, inout int material, inout flo
     let { solver: grid, camera } = place([96, 72, 96], [176, 132, 176], { pos: [-25, 4.5, 37], tar: [-0.5, 7.5, 0], fov: 46 });
     Presets.add('Petrol station', {
         hidden: true, // (until it has been tested)
-        group: 'Demolition (unfinished)',
+        group: 'Demolition',
         description: 'A tanker catches fire next to the pumps. When it bursts, the fuel inside turns into a fireball and takes the building with it.',
         solver: Object.assign({}, solver, grid, {
             timestep: 1.0/48.0, pace: 24.0, max_time: 16.0, piece_size: 1.8, fire_speed: 6.0, wind_load: 1.5,
