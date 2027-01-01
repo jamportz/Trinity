@@ -251,3 +251,37 @@ Profile.slice = function(which, channel, z=0.5, region=null, zoom=1)
     canvas.getContext('2d').putImageData(image, 0, 0);
     return `from ${low} to ${high}`;
 }
+
+/** Show pictures of several moments next to each other, on top of the page. Keeps waiting for each of them, or gives up after some seconds */
+Profile.film = async function(times, columns=3, seconds=40.0)
+{
+    trinity.automatic_quality = false;
+    let sheet = document.getElementById('profile-film') || document.body.appendChild(document.createElement('canvas'));
+    sheet.id = 'profile-film';
+    sheet.width = window.innerWidth;
+    sheet.height = window.innerHeight;
+    sheet.style = 'position: fixed; left: 0; top: 0; z-index: 10000; background: black;';
+    let context = sheet.getContext('2d');
+    let source = trinity.render_canvas;
+    let w = sheet.width/columns, h = Math.min(w*source.height/source.width, sheet.height/Math.ceil(times.length/columns));
+    w = h*source.width/source.height;
+    let start = performance.now();
+    for (let n=0; n<times.length; ++n)
+    {
+        while (trinity.solver.shown_time < times[n] && performance.now() - start < 1000.0*seconds) await new Promise(resolve => setTimeout(resolve, 5));
+        if (!trinity.picture) trinity.renderer.display(!trinity.solver.paused);
+        let [x, y] = [(n % columns)*w, Math.floor(n/columns)*h];
+        context.drawImage(source, x, y, w, h);
+        context.fillStyle = 'white';
+        context.font = '14px sans-serif';
+        context.fillText(trinity.solver.shown_time.toFixed(2) + ' s', x + 8, y + 18);
+    }
+    return Profile.state();
+}
+
+/** Start the scene again with some of its parameters changed */
+Profile.restart = function(parameters={})
+{
+    trinity.gui.setParameters(Object.assign({}, trinity.gui.getParameters(), parameters));
+    trinity.restartSim();
+}
