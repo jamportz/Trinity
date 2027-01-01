@@ -99,3 +99,41 @@ Profile.passes = async function(steps=2, images=2)
     return `${total(0).toFixed(1)} ms and ${total(1).toFixed(0)} draw calls per step, with ${images} images: ` +
            rows.slice(0, 32).map(([name, [ms, draws]]) => `${name} ${ms.toFixed(2)}/${draws.toFixed(0)}`).join(', ') + '. ' + Profile.state();
 }
+
+/**
+* Compare versions of one of the kernels of the simulation. This takes one timestep, then runs the kernel again several times with the same arguments for each
+* version, given as a function which changes its source. (The simulation has to be started again afterwards)
+*/
+Profile.variants = async function(name, versions, repeats=4)
+{
+    let timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    trinity.cancel_job();
+    trinity.terminated = true;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    let kernel = trinity.solver.kernels[name];
+    if (!Profile.captured || Profile.captured.name != name)
+    {
+        kernel.jobs = function*(...args) { Profile.captured = { name: name, args: args }; yield* Object.getPrototypeOf(kernel).jobs.apply(kernel, args); };
+        GLU.complete(trinity.solver.stepJobs());
+        delete kernel.jobs;
+    }
+    let args = Profile.captured.args;
+    let results = [];
+    for (const label in versions)
+    {
+        let source = versions[label](kernel.source);
+        let options = { slab: kernel.slab, fields: kernel.fields, preamble: /void\s+init\s*\(/.test(source) ? 'init();' : '' };
+        let variant = new kernel.constructor('variant', source, options);
+        if (!variant.finish()) { results.push(`${label}: failed`); continue; }
+        GLU.complete(variant.jobs(...args)); // (the driver finishes compiling it)
+        let query = gl.createQuery();
+        gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
+        for (let n=0; n<repeats; ++n) GLU.complete(variant.jobs(...args));
+        gl.endQuery(timer.TIME_ELAPSED_EXT);
+        gl.flush();
+        while (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) await new Promise(resolve => setTimeout(resolve, 2));
+        results.push(`${label}: ${(gl.getQueryParameter(query, gl.QUERY_RESULT)/1.0e6/repeats).toFixed(2)}`);
+        variant.dispose();
+    }
+    return results.join(' | ') + ` (${trinity.solver.bricks ? trinity.solver.bricks.stored : 0} bricks)`;
+}
