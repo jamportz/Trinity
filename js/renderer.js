@@ -137,12 +137,13 @@ Renderer.prototype.compileShaders = function()
         'shadow':   [common, { slab: 8 }],
         'fluence':  [indirect, { slab: GLU.tiled ? 8 : 4 }]
     };
+    if (bricks) kernels['look'] = ['#define NEARBY\n' + indirect + user + bricks + billows + Shaders['render-medium'], { bricks: true, interior: true, preamble: 'init();' }];
     for (const name in kernels)
     {
         let [prefix, kernelOptions] = kernels[name];
         let source = prefix + Shaders['render-' + name];
         if (this.kernels[name] && this.kernels[name].source == source) continue;
-        this.new_kernels[name] = Object.assign(new GLU.Kernel(name, source, kernelOptions), { source: source });
+        this.new_kernels[name] = Object.assign(new (kernelOptions.bricks ? GLU.BrickKernel : GLU.Kernel)(name, source, kernelOptions), { source: source });
     }
 
     let view = indirect + Shaders['render-view'] + user;
@@ -156,6 +157,7 @@ Renderer.prototype.compileShaders = function()
     let programs = {
         'scene':      view + structure + scene,
         'volume':     view + bricks + billows + Shaders['render-medium'] + Shaders['render-volume'],
+        ...(bricks ? { 'march': view + bricks + Shaders['render-medium'] + Shaders['render-march'] } : {}),
         'fireball':   Shaders['render-fireball'],
         'intensity':  common + user + bricks + billows + Shaders['render-medium'] + Shaders['render-intensity'],
         'average':    Shaders['render-intensity-average'],
@@ -328,10 +330,10 @@ Renderer.prototype.sunTransmittance = function(sunDir)
     return depth.map(d => Math.exp(-d));
 }
 
-Renderer.prototype.setSceneUniforms = function(solver)
+/** The uniforms which describe the scene at some time, and the tables of the lighting */
+Renderer.prototype.sceneUniforms = function(solver, domain, time)
 {
     let S = this.settings;
-    let domain = solver.getShownDomain();
     let sunDir = this.getSunDirection();
     let power = Math.pow(10.0, S.sunPower);
     let sunLight = S.sunColor.map(c => c*power);
@@ -354,15 +356,15 @@ Renderer.prototype.setSceneUniforms = function(solver)
         }
         sunLight = sunLight.map((c, i) => c*this.transmittance[i]);
     }
-    if (S.sunCurve) sunLight = sunLight.map(c => c*Renderer.interpolate(S.sunCurve, solver.shown_time));
+    if (S.sunCurve) sunLight = sunLight.map(c => c*Renderer.interpolate(S.sunCurve, time));
 
-    this.uniforms = Object.assign({}, solver.getUserUniforms(), this.mediumUniforms(), solver.atmosphereUniforms(), {
+    return Object.assign({}, solver.getUserUniforms(), this.mediumUniforms(), solver.atmosphereUniforms(), solver.groundUniforms(time), {
         uVolMin: domain.boundsMin,
         uVolMax: domain.boundsMax,
         uL: domain.L,
         uDL: domain.dL,
         uN: domain.N,
-        uTime: solver.shown_time,
+        uTime: time,
         uSunDir: sunDir,
         uSunLight: sunLight,
         uSkyColor: skyColor,
@@ -375,19 +377,52 @@ Renderer.prototype.setSceneUniforms = function(solver)
         uMultipleScattering: S.multiple_scattering,
         uLightN: this.lightN,
         uFluenceN: this.fluenceN,
-        T_sampler: solver.getTemperature(),
         extinction_sampler: this.proxy[0],
         scatter_sampler: this.proxy[1],
         emission_sampler: this.proxy[2],
         shadow_sampler: this.shadow
     });
+}
+
+/** All the uniforms needed to draw the current state */
+Renderer.prototype.setSceneUniforms = function(solver)
+{
+    this.uniforms = this.sceneUniforms(solver, solver.getShownDomain(), solver.shown_time);
+    this.uniforms.T_sampler = solver.getTemperature();
     if (solver.getBricks()) Object.assign(this.uniforms, solver.getBricks().getUniforms(), solver.billowUniforms());
-    Object.assign(this.uniforms, solver.groundUniforms(solver.shown_time));
     if (solver.settings.use_medium)
     {
         this.uniforms.absorption_sampler = solver.getAbsorption();
         this.uniforms.scattering_sampler = solver.getScattering();
     }
+}
+
+/**
+* Work out what the gas looks like in each voxel of the sparse grid at the end of the step in progress, so that it can be drawn quickly from then on (see
+* render-look.glsl). The light which reaches each region is that of the last picture. Called by Solver.stepBricks, with the backward displacements.
+*/
+Renderer.prototype.tabulateLook = function*(solver, time, back)
+{
+    let bricks = solver.getBricks();
+    if (!this.compiled_successfully || !this.proxy || this.lighting_age == 0 || trinity.getRecorder().active) return;
+    let uniforms = Object.assign(this.sceneUniforms(solver, solver.domainAt(time), time), this.lookUniforms(solver), bricks.getNextUniforms(), solver.billowUniforms(time, true), {
+        T_sampler: solver.T[1],
+        fluence_sampler: this.fluence[0],
+        previous_table_sampler: bricks.tables[0],
+        uHasLook: bricks.looks_ready,
+        back_sampler: back,
+        uCamPos: trinity.getCamera().position.toArray(),
+        uShadowSteps: this.settings.shadow_steps
+    });
+    yield* this.kernels['look'].jobs(bricks.selected, bricks.pools[2], uniforms);
+    bricks.looks_next = true;
+}
+
+/** How to interpret that table */
+Renderer.prototype.lookUniforms = function(solver)
+{
+    let bricks = solver.getBricks();
+    return { look_sampler: bricks.look, uLookUnit: solver.dL0/bricks.scale, uLookGain: 1.0/(32.0*Math.max(1.0, Math.pow(10.0, this.settings.sunPower))) };
 }
 
 /** Value of a curve at some time, given a list of [time, value] in order */
@@ -570,13 +605,15 @@ Renderer.prototype.renderJobs = function*(solver)
         ground_sampler: this.groundMap[0].textures[0],
         fireball_sampler: this.fireball.textures[0]
     });
+    let quick = building && solver.getBricks() && solver.getBricks().looks_ready; // (see tabulateLook)
+    if (quick) Object.assign(viewUniforms, this.lookUniforms(solver));
     let [width, height] = this.image_size;
     let rows = Math.max(16, Math.ceil(2.0e5/width));
     for (let n=0; n<S.spp_per_frame; ++n)
     {
         let sample = { radiance_sampler: this.images[0].textures[0], scene_sampler: this.scene.textures[0], uSampleIndex: this.sample_index++, uBlend: building ? 1.0 : 1.0/(this.spp + 1.0) };
         for (let y=0; y<height; y+=rows)
-            for (const [target, program] of [[this.scene, 'scene'], [this.images[1], 'volume']])
+            for (const [target, program] of [[this.scene, 'scene'], [this.images[1], quick ? 'march' : 'volume']])
             {
                 target.bind();
                 this.programs[program].bind().set(viewUniforms).set(sample);

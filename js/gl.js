@@ -794,6 +794,7 @@ precision highp float;
 precision highp int;
 uniform vec3 uPoolTexels;
 uniform int uTileSize;
+uniform int uInset;
 layout(location = 0) in ivec2 aTile;     // position in the pool, within this row of tiles
 layout(location = 1) in ivec3 aBrick;    // position in the virtual grid
 flat out ivec2 vOrigin;
@@ -803,17 +804,18 @@ void main()
     vOrigin = aTile*uTileSize;
     vBrick = aBrick;
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
-    gl_Position = vec4(2.0*(vec2(vOrigin) + float(uTileSize)*corner)/uPoolTexels.xy - 1.0, 0.0, 1.0);
+    gl_Position = vec4(2.0*(vec2(vOrigin) + mix(vec2(uInset), vec2(uTileSize - uInset), corner))/uPoolTexels.xy - 1.0, 0.0, 1.0);
 }
 `;
 
     /**
     * Like GLU.Kernel, but evaluated at the voxels of a sparse grid (see js/bricks.js), writing to its pool texture.
     * Each draw call covers a slab of the pool, and draws one square for each of the tiles which it intersects.
-    * The kernel has the same form as for a regular grid. It also has access to the position of the texel being written, as brickTexel.
+    * The kernel has the same form as for a regular grid. It also has access to the position of the texel being written, as brickTexel, and
+    * that of the brick, as brickIndex.
     *
     * In the options, brick is the size of the bricks (by default 16^3 voxels), border the number of extra voxels stored all
-    * round each (by default 1), and fields the number of pools written (by default 1).
+    * round each (by default 1), interior whether to leave those out, and fields the number of pools written (by default 1).
     * @constructor
     */
     this.BrickKernel = function(name, source, options={})
@@ -821,11 +823,12 @@ void main()
         let brick = options.brick || 16;
         let border = (options.border === undefined) ? 1 : options.border;
         this.tile = brick + 2*border;
+        this.inset = options.interior ? border : 0;
         let fields = options.fields || 1;
         this.slab = [8, 6, 4, 3, 2, 1].find(n => this.tile % n == 0 && n <= Math.min(Math.floor(GLU.maxTargets/fields), options.slab || 6));
         let { outputs, zeros, results, store } = layeredOutputs(this.slab, fields);
         let main = `
-${/ivec3 brickTexel;/.test(source) ? '' : 'ivec3 brickTexel;'}
+${/ivec3 brickTexel;/.test(source) ? '' : 'ivec3 brickTexel, brickIndex;'}
 uniform int uLayer;       // first layer of the slab, in the pool
 uniform int uTileLayer;   // the same relative to the tiles
 uniform int uLayers;
@@ -836,10 +839,12 @@ void main()
 {
     ivec2 ij = ivec2(gl_FragCoord.xy);
     ivec3 X = vBrick*${brick} + ivec3(ij - vOrigin, uTileLayer) - ${border};
+    brickIndex = vBrick;
     ${options.preamble || ''}
 ${zeros}    for (int layer=0; layer<uLayers; ++layer)
     {
         vec4 ${results};
+        ${this.inset ? `if (uTileLayer + layer < ${this.inset} || uTileLayer + layer >= ${this.tile - this.inset}) continue;` : ''}
         brickTexel = ivec3(ij, uLayer + layer);
         kernel(X + ivec3(0, 0, layer), ${results});
 ${store}    }
@@ -857,7 +862,7 @@ ${store}    }
         let program = this.program;
         let begin = () => {
             program.bind().set(uniforms);
-            program.set({ uPoolTexels: pool.size, uTileSize: this.tile, uLayers: this.slab });
+            program.set({ uPoolTexels: pool.size, uTileSize: this.tile, uInset: this.inset, uLayers: this.slab });
             gl.viewport(0, 0, pool.size[0], pool.size[1]);
             gl.bindVertexArray(tiles.vao);
             gl.bindBuffer(gl.ARRAY_BUFFER, tiles.instances);

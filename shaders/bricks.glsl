@@ -7,6 +7,9 @@
 // The table gives the position of each brick in the pool (or zero in the last channel if it is not stored).
 //
 // Anywhere else, lookups fall back to the coarse version of the field.
+//
+// Looking something up in another tile takes much longer than in the same one, because it is usually far away in memory. So kernels which update
+// the tiles avoid it where they can: they use the extra voxels if possible, and only update the others (see sim-aprons.glsl).
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 const int BRICK = 16;
@@ -14,7 +17,8 @@ const int TILE = 18;
 
 uniform int uScale;
 
-ivec3 brickTexel; // (in kernels which update bricks: the texel being written)
+ivec3 brickTexel; // (in kernels which update bricks: the texel being written,
+ivec3 brickIndex; // and the brick which that tile holds)
 
 uvec4 findBrick(in usampler3D table, in ivec3 brick)
 {
@@ -30,6 +34,16 @@ vec4 sampleBricks(in sampler3D pool, in usampler3D table, in sampler3D coarse, i
     if (tile.a == 0u) return textureLod(coarse, x/vec3(uN), 0.0);
     vec3 texel = vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + X;
     return textureLod(pool, texel/vec3(textureSize(pool, 0)), 0.0);
+}
+
+// The same, in kernels which update bricks, for points which are likely to be in the same brick or right next to it
+vec4 sampleNearby(in sampler3D pool, in usampler3D table, in sampler3D coarse, in vec3 x)
+{
+    uvec4 tile = findBrick(table, brickIndex);
+    vec3 local = clamp(x, vec3(0.0), vec3(uN))*float(uScale) + 1.0 - vec3(brickIndex*BRICK);
+    if (tile.a != 0u && all(greaterThanEqual(local, vec3(0.5))) && all(lessThanEqual(local, vec3(TILE) - 0.5)))
+        return textureLod(pool, (vec3(ivec3(tile.xyz)*TILE) + local)/vec3(textureSize(pool, 0)), 0.0);
+    return sampleBricks(pool, table, coarse, x);
 }
 
 // Value at the center of a voxel of the fine grid

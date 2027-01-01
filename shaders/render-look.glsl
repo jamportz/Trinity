@@ -1,0 +1,90 @@
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// What does the gas look like, in each voxel of the sparse grid? This works out the light which it sends towards the camera, and how much it absorbs, once
+// for each timestep. Then drawing a picture only takes one lookup at each point along a ray (see render-march.glsl).
+//
+// This accounts for the billows (see billows.glsl), and the shadows which they cast on each other. The latter are found by stepping through the
+// same table for the previous state, which is moved along with the gas.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D look_sampler;            // the previous version of this, and
+uniform usampler3D previous_table_sampler; // where to find each brick in it
+uniform bool  uHasLook;
+uniform sampler3D back_sampler;            // where the gas was then, in voxels, relative to where it is now
+uniform float uLookUnit;                   // the table contains optical depths over this distance
+uniform float uLookGain;                   // scale of the brightness
+uniform vec3  uCamPos;
+uniform int   uShadowSteps;
+uniform float uAnisotropy;
+uniform ivec3 uFluenceN;
+
+// Optical depth of a voxel of the fine grid in the previous state, given a position in voxels of the coarse grid
+float thickness(in vec3 x)
+{
+    float voxel = uDL/float(uScale);
+    if (uHasLook)
+    {
+        vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
+        ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+        uvec4 tile = findBrick(previous_table_sampler, brick);
+        if (tile.a != 0u) return voxel/uLookUnit*textureLod(look_sampler, (vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + P)/vec3(textureSize(look_sampler, 0)), 0.0).a;
+    }
+    return voxel*dot(textureLod(extinction_sampler, x/vec3(uN), 0.0).rgb, vec3(1.0/3.0));
+}
+
+// Optical depth over the first part of the way from a point in some direction. The steps get longer with distance, by the given factor
+float depthTowards(in vec3 x, in vec3 dir, in int steps, in float first, in float growth, out float range)
+{
+    float depth = 0.0;
+    float t = 0.0;
+    float dt = first;
+    for (int n=ZERO; n<steps; ++n)
+    {
+        depth += dt*thickness(x + (t + 0.5*dt)*dir/float(uScale));
+        t += dt;
+        dt *= growth;
+    }
+    range = t*uDL/float(uScale);
+    return depth;
+}
+
+float brightness(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
+
+// Indirect light reaching a point, relative to that in the table. The table is too coarse to contain the shading of small features, so look for
+// whatever is in the way close by, in the direction from which most of the light comes
+float shelter(in vec3 uvw, in vec3 x)
+{
+    vec2 e = vec2(1.0, 0.0);
+    vec3 n = 1.0/vec3(uFluenceN);
+    float mean = brightness(uvw);
+    vec3 change = vec3(brightness(uvw + e.xyy*n) - brightness(uvw - e.xyy*n), brightness(uvw + e.yxy*n) - brightness(uvw - e.yxy*n), brightness(uvw + e.yyx*n) - brightness(uvw - e.yyx*n));
+    float steepness = length(change);
+    float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
+    if (directed < 0.02) return 1.0;
+    float range;
+    float depth = depthTowards(x, change/steepness, 4, 1.2, 2.0, range);
+    return mix(1.0, 0.15 + 1.6*exp(-0.35*depth), 0.8*directed);
+}
+
+void kernel(in ivec3 X, out vec4 look_out)
+{
+    look_out = vec4(0.0);
+    vec3 x = (vec3(X) + 0.5)/float(uScale);
+    vec3 uvw = x/vec3(uN);
+    vec3 extinction, scattering, emission;
+    evaluateMedium(uvw, extinction, scattering, emission);
+    if (dot(extinction + emission, vec3(1.0)) <= 0.0) return;
+
+    vec3 source = emission;
+    if (dot(scattering, vec3(1.0)) > 0.0)
+    {
+        vec3 pos = uVolMin + uvw*uL;
+        vec3 before = x + textureLod(back_sampler, uvw, 0.0).xyz;
+        float range;
+        float depth = depthTowards(before, uSunDir, uShadowSteps, 0.75, 1.8, range);
+        vec3 sunlight = uSunLight*exp(-depth)*sunTransmittance(pos + range*uSunDir);
+        vec3 fluence = uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb*exp(-1.5*crevice)*shelter(uvw, before);
+        float phase = phaseFunction(dot(normalize(pos - uCamPos), uSunDir), uAnisotropy);
+        source += scattering*(phase*sunlight + fluence/(4.0*PI_));
+    }
+    look_out = vec4(min(uLookGain*uLookUnit*source, vec3(6.0e4)), min(uLookUnit*dot(extinction, vec3(1.0/3.0)), 6.0e4));
+}

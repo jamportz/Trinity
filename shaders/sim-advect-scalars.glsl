@@ -64,7 +64,7 @@ void kernel(in ivec3 X, out vec4 T_out)
     }
 #endif
 #ifdef BRICKS
-    T_out = toHalf(sampleBricks(pool_sampler, table_sampler, T_sampler, p));
+    T_out = toHalf(sampleNearby(pool_sampler, table_sampler, T_sampler, p));
 #else
     T_out = toHalf(textureLod(T_sampler, p*invN, 0.0));
 #endif

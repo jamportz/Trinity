@@ -403,7 +403,7 @@ ${loop}}
     {
         constructor(name, source, options = {})
         {
-            if (!/ivec3 brickTexel;/.test(source)) source += '\nivec3 brickTexel;\n';
+            if (!/ivec3 brickTexel;/.test(source)) source += '\nivec3 brickTexel;\nivec3 brickIndex;\n';
             if (options.brick)
             {
                 // Tiles of some other size than those of the smoke are stored like any other texture
@@ -416,6 +416,7 @@ ${loop}}
         ivec3 tile = ivec3(tiles[6*n], tiles[6*n + 1], tiles[6*n + 2])*${size};
         ivec3 brick = ivec3(tiles[6*n + 3], tiles[6*n + 4], tiles[6*n + 5])*${options.brick};
         Shader s = prototype;
+        s.brickIndex = ivec3(tiles[6*n + 3], tiles[6*n + 4], tiles[6*n + 5]);
         ${options.preamble ? 's.' + options.preamble : ''}
         for (int z=0; z<${size}; ++z)
             for (int y=0; y<${size}; ++y)
@@ -440,6 +441,7 @@ ${loop}}
         ivec3 brick = ivec3(tiles[6*n + 3], tiles[6*n + 4], tiles[6*n + 5])*16;
         size_t index = outputs[0]->tiledIndex(tile.x, tile.y, tile.z);
         Shader s = prototype;
+        s.brickIndex = ivec3(tiles[6*n + 3], tiles[6*n + 4], tiles[6*n + 5]);
         ${options.preamble ? 's.' + options.preamble : ''}
         for (int z=0; z<TILE_SIZE; ++z)
             for (int y=0; y<TILE_SIZE; ++y)

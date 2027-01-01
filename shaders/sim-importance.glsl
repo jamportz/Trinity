@@ -10,6 +10,7 @@ uniform int uScale;
 uniform ivec3 uBricks;
 uniform int uColumns;
 uniform float uThreshold;
+uniform int uMargin;       // include bricks this close to anything visible, in coarse voxels
 uniform sampler3D activity_sampler;
 
 layout(location = 0) out vec4 importance_out;
@@ -23,11 +24,10 @@ void main()
     float depth = 0.0;
     if (brick.z < uBricks.z)
     {
-        // the brick, and a margin of one coarse voxel
         int size = 16/uScale;
-        for (int k=-1; k<=size; ++k)
-        for (int j=-1; j<=size; ++j)
-        for (int i=-1; i<=size; ++i)
+        for (int k=-uMargin; k<size+uMargin; ++k)
+        for (int j=-uMargin; j<size+uMargin; ++j)
+        for (int i=-uMargin; i<size+uMargin; ++i)
         {
             ivec3 o = ivec3(i, j, k);
             vec2 a = texelFetch(activity_sampler, clamp(brick*size + o, ivec3(0), uN - 1), 0).xy;

@@ -94,6 +94,9 @@ function load(options)
         }
     }
 
+    // (the second stage also fills in the voxels around the edges)
+    BrickGrid.prototype.finish = function*() { [this.pools[1], this.pools[2]] = [this.pools[2], this.pools[1]]; }
+
     const programs = {};
     const names = ['common', 'initial', 'inject', 'influence', 'collide', 'render'];
     let parameters = {};

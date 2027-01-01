@@ -526,6 +526,9 @@ void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 // The table gives the position of each brick in the pool (or zero in the last channel if it is not stored).
 //
 // Anywhere else, lookups fall back to the coarse version of the field.
+//
+// Looking something up in another tile takes much longer than in the same one, because it is usually far away in memory. So kernels which update
+// the tiles avoid it where they can: they use the extra voxels if possible, and only update the others (see sim-aprons.glsl).
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 const int BRICK = 16;
@@ -533,7 +536,8 @@ const int TILE = 18;
 
 uniform int uScale;
 
-ivec3 brickTexel; // (in kernels which update bricks: the texel being written)
+ivec3 brickTexel; // (in kernels which update bricks: the texel being written,
+ivec3 brickIndex; // and the brick which that tile holds)
 
 uvec4 findBrick(in usampler3D table, in ivec3 brick)
 {
@@ -549,6 +553,16 @@ vec4 sampleBricks(in sampler3D pool, in usampler3D table, in sampler3D coarse, i
     if (tile.a == 0u) return textureLod(coarse, x/vec3(uN), 0.0);
     vec3 texel = vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + X;
     return textureLod(pool, texel/vec3(textureSize(pool, 0)), 0.0);
+}
+
+// The same, in kernels which update bricks, for points which are likely to be in the same brick or right next to it
+vec4 sampleNearby(in sampler3D pool, in usampler3D table, in sampler3D coarse, in vec3 x)
+{
+    uvec4 tile = findBrick(table, brickIndex);
+    vec3 local = clamp(x, vec3(0.0), vec3(uN))*float(uScale) + 1.0 - vec3(brickIndex*BRICK);
+    if (tile.a != 0u && all(greaterThanEqual(local, vec3(0.5))) && all(lessThanEqual(local, vec3(TILE) - 0.5)))
+        return textureLod(pool, (vec3(ivec3(tile.xyz)*TILE) + local)/vec3(textureSize(pool, 0)), 0.0);
+    return sampleBricks(pool, table, coarse, x);
 }
 
 // Value at the center of a voxel of the fine grid
@@ -1383,6 +1397,220 @@ void main()
 }
 `,
 
+'render-look': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// What does the gas look like, in each voxel of the sparse grid? This works out the light which it sends towards the camera, and how much it absorbs, once
+// for each timestep. Then drawing a picture only takes one lookup at each point along a ray (see render-march.glsl).
+//
+// This accounts for the billows (see billows.glsl), and the shadows which they cast on each other. The latter are found by stepping through the
+// same table for the previous state, which is moved along with the gas.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D look_sampler;            // the previous version of this, and
+uniform usampler3D previous_table_sampler; // where to find each brick in it
+uniform bool  uHasLook;
+uniform sampler3D back_sampler;            // where the gas was then, in voxels, relative to where it is now
+uniform float uLookUnit;                   // the table contains optical depths over this distance
+uniform float uLookGain;                   // scale of the brightness
+uniform vec3  uCamPos;
+uniform int   uShadowSteps;
+uniform float uAnisotropy;
+uniform ivec3 uFluenceN;
+
+// Optical depth of a voxel of the fine grid in the previous state, given a position in voxels of the coarse grid
+float thickness(in vec3 x)
+{
+    float voxel = uDL/float(uScale);
+    if (uHasLook)
+    {
+        vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
+        ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+        uvec4 tile = findBrick(previous_table_sampler, brick);
+        if (tile.a != 0u) return voxel/uLookUnit*textureLod(look_sampler, (vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + P)/vec3(textureSize(look_sampler, 0)), 0.0).a;
+    }
+    return voxel*dot(textureLod(extinction_sampler, x/vec3(uN), 0.0).rgb, vec3(1.0/3.0));
+}
+
+// Optical depth over the first part of the way from a point in some direction. The steps get longer with distance, by the given factor
+float depthTowards(in vec3 x, in vec3 dir, in int steps, in float first, in float growth, out float range)
+{
+    float depth = 0.0;
+    float t = 0.0;
+    float dt = first;
+    for (int n=ZERO; n<steps; ++n)
+    {
+        depth += dt*thickness(x + (t + 0.5*dt)*dir/float(uScale));
+        t += dt;
+        dt *= growth;
+    }
+    range = t*uDL/float(uScale);
+    return depth;
+}
+
+float brightness(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
+
+// Indirect light reaching a point, relative to that in the table. The table is too coarse to contain the shading of small features, so look for
+// whatever is in the way close by, in the direction from which most of the light comes
+float shelter(in vec3 uvw, in vec3 x)
+{
+    vec2 e = vec2(1.0, 0.0);
+    vec3 n = 1.0/vec3(uFluenceN);
+    float mean = brightness(uvw);
+    vec3 change = vec3(brightness(uvw + e.xyy*n) - brightness(uvw - e.xyy*n), brightness(uvw + e.yxy*n) - brightness(uvw - e.yxy*n), brightness(uvw + e.yyx*n) - brightness(uvw - e.yyx*n));
+    float steepness = length(change);
+    float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
+    if (directed < 0.02) return 1.0;
+    float range;
+    float depth = depthTowards(x, change/steepness, 4, 1.2, 2.0, range);
+    return mix(1.0, 0.15 + 1.6*exp(-0.35*depth), 0.8*directed);
+}
+
+void kernel(in ivec3 X, out vec4 look_out)
+{
+    look_out = vec4(0.0);
+    vec3 x = (vec3(X) + 0.5)/float(uScale);
+    vec3 uvw = x/vec3(uN);
+    vec3 extinction, scattering, emission;
+    evaluateMedium(uvw, extinction, scattering, emission);
+    if (dot(extinction + emission, vec3(1.0)) <= 0.0) return;
+
+    vec3 source = emission;
+    if (dot(scattering, vec3(1.0)) > 0.0)
+    {
+        vec3 pos = uVolMin + uvw*uL;
+        vec3 before = x + textureLod(back_sampler, uvw, 0.0).xyz;
+        float range;
+        float depth = depthTowards(before, uSunDir, uShadowSteps, 0.75, 1.8, range);
+        vec3 sunlight = uSunLight*exp(-depth)*sunTransmittance(pos + range*uSunDir);
+        vec3 fluence = uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb*exp(-1.5*crevice)*shelter(uvw, before);
+        float phase = phaseFunction(dot(normalize(pos - uCamPos), uSunDir), uAnisotropy);
+        source += scattering*(phase*sunlight + fluence/(4.0*PI_));
+    }
+    look_out = vec4(min(uLookGain*uLookUnit*source, vec3(6.0e4)), min(uLookUnit*dot(extinction, vec3(1.0/3.0)), 6.0e4));
+}
+`,
+
+'render-march': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Draws the gas while it is moving: march a ray for each pixel through the table of what it looks like (see render-look.glsl), in front of what was
+// drawn by render-scene. This gives nearly the same result as render-volume, many times faster.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+layout(location = 0) out vec4 radiance_out;
+
+uniform sampler2D scene_sampler;   // the radiance of whatever is behind the gas, and its distance
+uniform sampler3D look_sampler;
+uniform float uLookUnit;
+uniform float uLookGain;
+uniform sampler3D motion_sampler;  // (see render-volume.glsl)
+uniform float uBehind;
+uniform float uVoxel;              // size of the finest voxels
+uniform float uStepSize;           // in units of that
+uniform float uAnisotropy;
+
+void main()
+{
+    init();
+    vec3 dir = cameraRay();
+    vec3 pos = uCamPos;
+    vec4 behind = texelFetch(scene_sampler, ivec2(gl_FragCoord.xy), 0);
+
+    vec3 L = vec3(0.0);
+    vec3 Tr = vec3(1.0);
+    float meanDepth = 0.0;
+    float meanWeight = 0.0;
+    float t0, t1;
+    bool hit = intersectBox(pos, dir, uVolMin, uVolMax, t0, t1);
+    t0 = max(t0, 0.0);
+    t1 = min(t1, behind.a);
+    if (hit && t1 > t0)
+    {
+        float phase = phaseFunction(dot(dir, uSunDir), uAnisotropy);
+        float pixel = uTanHalfFov/uResolution.y;
+        float h = max(uStepSize*uVoxel, pixel*t0);
+        float hLight = uL.x/float(uLightN.x);
+        float offset = dither();
+        float t = t0;
+        float dt = h*offset;
+        vec3 poolSize = vec3(textureSize(look_sampler, 0));
+        for (int n=ZERO; n<1024; ++n)
+        {
+            if (t >= t1) break;
+
+            // Take large steps through empty space
+            vec3 uvw = (pos + t*dir - uVolMin)/uL;
+            if (textureLod(extinction_sampler, uvw, 3.0).a < 1.0e-5)
+            {
+                t += 3.0*hLight;
+                dt = h*offset;
+                continue;
+            }
+
+            // and fairly large ones through the thin gas inside a fireball, as long as its crust is not too close
+            vec3 around = textureLod(extinction_sampler, uvw, 1.0).rgb;
+            dt *= clamp(0.06/max(1.0e-6, max(around.x, max(around.y, around.z))*h), 1.0, 4.0);
+            dt = min(dt, t1 - t);
+
+            // Where is the gas which is now at the next point in the current state?
+            uvw = (pos + (t + offset*dt)*dir - uVolMin)/uL;
+            vec3 x = uvw*vec3(uN);
+            if (uBehind > 0.0) x -= uBehind*textureLod(motion_sampler, uvw, 0.0).xyz;
+            vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
+            ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+            uvec4 tile = findBrick(table_sampler, brick);
+            vec3 extinction, source;
+            if (tile.a != 0u)
+            {
+                // (the table contains the average over the three colors, whose ratios vary slowly enough to take from the coarse grid)
+                vec4 look = textureLod(look_sampler, (vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + P)/poolSize, 0.0);
+                float mean = dot(around, vec3(1.0/3.0));
+                extinction = look.a/uLookUnit*((mean > 0.0) ? around/mean : vec3(1.0));
+                source = look.rgb/(uLookUnit*uLookGain);
+            }
+            else
+            {
+                vec3 scattering, emission;
+                uvw = x/vec3(uN);
+                evaluateCoarse(uvw, extinction, scattering, emission);
+                source = emission;
+                if (dot(scattering, vec3(1.0)) > 0.0)
+                    source += scattering*(phase*uSunLight*exp(-textureLod(shadow_sampler, uvw, 0.0).rgb) + uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb/(4.0*PI_));
+            }
+            float density = max(extinction.x, max(extinction.y, extinction.z));
+            if (density + dot(source, vec3(1.0)) > 0.0)
+            {
+                vec3 dTr = exp(-extinction*dt);
+                L += Tr*source*mix((1.0 - dTr)/max(extinction, vec3(1.0e-12)), vec3(dt), lessThan(extinction*dt, vec3(1.0e-4)));
+                float w = dot(Tr*(1.0 - dTr), vec3(1.0)) + 1.0e-6;
+                meanDepth += w*t;
+                meanWeight += w;
+                Tr *= dTr;
+                if (max(Tr.x, max(Tr.y, Tr.z)) < 0.005) { Tr = vec3(0.0); break; }
+            }
+            t += dt;
+            h = max(uStepSize*uVoxel, pixel*t);
+
+            // Take smaller steps through dense regions to resolve their surfaces, and larger ones once most of the light is blocked
+            dt = h*clamp(0.8/max(1.0e-6, density*h), 0.5, 1.0)*mix(2.0, 1.0, max(Tr.x, max(Tr.y, Tr.z)));
+        }
+    }
+
+    // Haze between the camera and the gas
+    vec3 opacity = 1.0 - Tr;
+    if (meanWeight > 0.0)
+    {
+        vec3 clear = airTransmittance(pos, dir, meanDepth/meanWeight);
+        L = L*clear + (1.0 - clear)*opacity*horizonRadiance(dir);
+    }
+    L += Tr*behind.rgb;
+    L = clamp(L, vec3(0.0), vec3(6.0e4));
+    if (any(isnan(L))) L = vec3(0.0);
+
+    // The distance is needed by render-upsample.glsl
+    radiance_out = vec4(L, (meanWeight > 0.0 && dot(opacity, vec3(1.0/3.0)) > 0.4) ? -min(meanDepth/meanWeight, 6.0e4) : min(behind.a, 6.0e4));
+}
+`,
+
 'render-medium': `
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 // Optical properties of the gas, as specified by the user's "render" program.
@@ -1433,7 +1661,9 @@ void evaluateCoarse(in vec3 uvw, out vec3 extinction, out vec3 scattering, out v
 // The stored fields at the highest resolution available
 vec4 fineFields(in vec3 uvw)
 {
-#ifdef HAS_BRICKS
+#ifdef NEARBY
+    return sampleNearby(pool_sampler, table_sampler, T_sampler, uvw*vec3(uN));
+#elif defined(HAS_BRICKS)
     return sampleBricks(pool_sampler, table_sampler, T_sampler, uvw*vec3(uN));
 #else
     return textureLod(T_sampler, uvw, 0.0);
@@ -3177,7 +3407,7 @@ void kernel(in ivec3 X, out vec4 T_out)
     }
 #endif
 #ifdef BRICKS
-    T_out = toHalf(sampleBricks(pool_sampler, table_sampler, T_sampler, p));
+    T_out = toHalf(sampleNearby(pool_sampler, table_sampler, T_sampler, p));
 #else
     T_out = toHalf(textureLod(T_sampler, p*invN, 0.0));
 #endif
@@ -3206,6 +3436,37 @@ void kernel(in ivec3 X, out vec4 V_out)
     V_out = toHalf(vec4(textureLod(V_sampler, (pu + vec3(0.5, 0.0, 0.0))*invN, 0.0).x,
                  textureLod(V_sampler, (pv + vec3(0.0, 0.5, 0.0))*invN, 0.0).y,
                  textureLod(V_sampler, (pw + vec3(0.0, 0.0, 0.5))*invN, 0.0).z, 0.0));
+}
+`,
+
+'sim-aprons': `
+// Copy the tiles of the sparse grid from one pool to another, while filling in the extra layer of voxels all round each of them from its neighbors
+
+uniform sampler3D pool_sampler;    // (where this layer is missing)
+uniform usampler3D table_sampler;
+uniform sampler3D T_sampler;       // what to use next to bricks which are not stored: this, at lower resolution,
+uniform bool uExtend;              // or the nearest voxel of the same brick
+
+void kernel(in ivec3 X, out vec4 result)
+{
+    ivec3 Y = clamp(X, ivec3(0), uN*uScale - 1);
+    ivec3 own = clamp(Y, brickIndex*BRICK, brickIndex*BRICK + BRICK - 1);
+    if (Y != own)
+    {
+        ivec3 brick = Y/BRICK;
+        uvec4 tile = findBrick(table_sampler, brick);
+        if (tile.a != 0u)
+        {
+            result = texelFetch(pool_sampler, ivec3(tile.xyz)*TILE + 1 - brick*BRICK + Y, 0);
+            return;
+        }
+        if (!uExtend)
+        {
+            result = toHalf(textureLod(T_sampler, (vec3(Y) + 0.5)/vec3(uN*uScale), 0.0));
+            return;
+        }
+    }
+    result = texelFetch(pool_sampler, brickTexel + own - X, 0);
 }
 `,
 
@@ -3536,15 +3797,24 @@ vec4 correctBricks(in ivec3 X, in vec3 x, in vec3 back, in vec3 forward)
 {
     vec4 q1 = texelFetch(pool1_sampler, brickTexel, 0);
 
-    // If the flow came from somewhere that was not stored at high resolution, there is no detail to recover
+    // Where did the flow come from? Use the same brick if possible, otherwise the one which contains that point
     vec3 P = clamp((x + back)*float(uScale), vec3(0.0), vec3(uN*uScale));
-    ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+    ivec3 cell = ivec3(floor(P - 0.5));
+    ivec3 brick = brickIndex;
+    ivec3 local = cell + 1 - brick*BRICK;
+    if (any(lessThan(local, ivec3(0))) || any(greaterThan(local, ivec3(TILE - 2))))
+    {
+        brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+        local = cell + 1 - brick*BRICK;
+    }
+
+    // If it was not stored at high resolution, there is no detail to recover
     uvec4 tile = findBrick(table_sampler, brick);
     if (tile.a == 0u) return q1;
 
     vec4 q0  = fetchBricks(pool_sampler, table_sampler, T_sampler, X);
-    vec4 q0r = sampleBricks(pool1_sampler, table1_sampler, T1_sampler, x + forward);
-    ivec3 a = ivec3(tile.xyz)*TILE + 1 - brick*BRICK + ivec3(floor(P - 0.5));
+    vec4 q0r = sampleNearby(pool1_sampler, table1_sampler, T1_sampler, x + forward);
+    ivec3 a = ivec3(tile.xyz)*TILE + local;
     return limit(q1 + 0.5*(q0 - q0r), pool_sampler, a, a + 1);
 }
 #endif
@@ -3833,6 +4103,7 @@ uniform int uScale;
 uniform ivec3 uBricks;
 uniform int uColumns;
 uniform float uThreshold;
+uniform int uMargin;       // include bricks this close to anything visible, in coarse voxels
 uniform sampler3D activity_sampler;
 
 layout(location = 0) out vec4 importance_out;
@@ -3846,11 +4117,10 @@ void main()
     float depth = 0.0;
     if (brick.z < uBricks.z)
     {
-        // the brick, and a margin of one coarse voxel
         int size = 16/uScale;
-        for (int k=-1; k<=size; ++k)
-        for (int j=-1; j<=size; ++j)
-        for (int i=-1; i<=size; ++i)
+        for (int k=-uMargin; k<size+uMargin; ++k)
+        for (int j=-uMargin; j<size+uMargin; ++j)
+        for (int i=-uMargin; i<size+uMargin; ++i)
         {
             ivec3 o = ivec3(i, j, k);
             vec2 a = texelFetch(activity_sampler, clamp(brick*size + o, ivec3(0), uN - 1), 0).xy;

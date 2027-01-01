@@ -190,8 +190,9 @@ Solver.prototype.compileShaders = function()
         Object.assign(programs, {
             'importance':      [common,            'sim-importance',      { image: true }],
             'advect-bricks':   ['#define BRICKS\n' + entering + bricks + turbulent, 'sim-advect-scalars',  { bricks: true, preamble: S.ambient_inflow ? init : '' }],
-            'correct-bricks':  ['#define BRICKS\n' + inject + bricks + turbulent,   'sim-correct-scalars', { bricks: true, preamble: init }],
-            'restrict-bricks': [common + bricks,   'sim-restrict-bricks', { slab: 8 }]
+            'correct-bricks':  ['#define BRICKS\n' + inject + bricks + turbulent,   'sim-correct-scalars', { bricks: true, interior: true, preamble: init }],
+            'restrict-bricks': [common + bricks,   'sim-restrict-bricks', { slab: 8 }],
+            'aprons':          [common + bricks,   'sim-aprons',          { bricks: true }]
         });
     }
 
@@ -489,9 +490,10 @@ Solver.prototype.tryAllocate = function(N, quality)
     if (detail > 1)
     {
         let bytes = Math.max(0.1e9, this.memory_budget - this.memoryNeeded(N) - (this.structure ? this.structure.bytes() : 0));
+        let renderer = trinity.getRenderer();
         while (bytes > 1.0e7)
         {
-            let bricks = new BrickGrid(N, detail, bytes);
+            let bricks = new BrickGrid(N, detail, bytes, !!(renderer && renderer.tabulateLook));
             if (bricks.allocate()) { this.bricks = bricks; break; }
             bytes *= 0.6;
         }
@@ -611,14 +613,18 @@ Solver.prototype.usesBillows = function()
 /** What is needed to evaluate the smoke with this added detail: the GLSL code, and uniforms for it */
 Solver.prototype.billowsShader = function() { return this.usesBillows() ? Shaders['billows'] : ''; }
 
-Solver.prototype.billowUniforms = function()
+Solver.prototype.billowUniforms = function(time=this.time, next=false)
 {
     if (!this.usesBillows() || !this.billow_pattern) return {};
     let S = this.settings;
     let weight = x => Math.min(1.0, 3.0*Math.abs(Math.sin(Math.PI*x)));
-    let phase = this.pattern_phase;
-    let grown = (S.blast_duration > 0.0) ? Math.min(1.0, this.time/(1.5*S.blast_duration)) : 1.0; // (a new fireball is smooth)
-    return { billows_sampler: this.billow_pattern, surface_sampler: this.surface[0], offsets0_sampler: this.offsets[0][0], offsets1_sampler: this.offsets[0][1],
+    let grown = (S.blast_duration > 0.0) ? Math.min(1.0, time/(1.5*S.blast_duration)) : 1.0; // (a new fireball is smooth)
+
+    // (either of the current state, or during a step, of the next)
+    let phase = this.pattern_phase, offsets = this.offsets[0], surface = this.surface[0];
+    if (next && this.pattern_phase_next !== null) [phase, offsets] = [this.pattern_phase_next, this.offsets[1]];
+    if (next && this.new_surface) surface = this.surface[1];
+    return { billows_sampler: this.billow_pattern, surface_sampler: surface, offsets0_sampler: offsets[0], offsets1_sampler: offsets[1],
              uBillowWeights: [weight(phase), weight(phase + 0.5)], uBillowShift0: Solver.patternShift(Math.floor(phase)), uBillowShift1: Solver.patternShift(0.5 + Math.floor(phase + 0.5)),
              uBillowSize: S.billow_size, uBillowDepth: S.billows*grown, uBillowContrast: S.billow_contrast*grown };
 }
@@ -857,10 +863,10 @@ Solver.prototype.restoreJobs = function*(state)
                         state.scalars(x, y, z, value);
                         for (let c=0; c<4; ++c) texels[t + c] = value[c];
                     }
-            bricks.pools[2].uploadBlock(tile.map(x => x*TILE), [TILE, TILE, TILE], texels);
+            bricks.pools[1].uploadBlock(tile.map(x => x*TILE), [TILE, TILE, TILE], texels);
             yield TILE*TILE*TILE;
         }
-        bricks.swap();
+        bricks.commit();
         yield* this.run('restrict-bricks', [this.T[1]], {
             uScale: bricks.scale, T_sampler: this.T[0], pool_sampler: bricks.pools[0], table_sampler: bricks.tables[0] });
         [this.T[0], this.T[1]] = [this.T[1], this.T[0]];
@@ -972,13 +978,17 @@ Solver.prototype.project = function*(Vin, Vout, scalars, cycles, guess, reflect,
 /** Make the patterns from which detail below the scale of the grid is made, if this has not been done yet */
 Solver.prototype.preparePatterns = function*()
 {
-    let make = function*(size, format, kernel) {
-        let texture = new GLU.Texture3D([size, size, size], format, {linear: true, repeat: true});
+    let make = function*(size, format, kernel, mips=false) {
+        let texture = new GLU.Texture3D([size, size, size], format, {linear: true, repeat: true, mips: mips});
         yield* kernel.jobs([texture], {});
         return texture;
     };
     if (!this.noise && this.settings.turbulence > 0.0) this.noise = yield* make(64, 'rgba16f', this.kernels['noise']);
-    if (!this.billow_pattern && this.usesBillows())    this.billow_pattern = yield* make(128, 'rgba8', this.kernels['billows']);
+    if (!this.billow_pattern && this.usesBillows())
+    {
+        this.billow_pattern = yield* make(128, 'rgba8', this.kernels['billows'], true);
+        this.billow_pattern.generateMips();
+    }
 }
 
 /** Forget how far the gas has moved */
@@ -1014,7 +1024,7 @@ Solver.prototype.requestBricks = function*()
 {
     let bricks = this.bricks;
     yield* this.kernels['importance'].request(bricks.importance, Object.assign({}, this.uniforms_grid, {
-        uScale: bricks.scale, uBricks: bricks.size, uColumns: bricks.columns, uThreshold: 4.0e-3, activity_sampler: this.activity }));
+        uScale: bricks.scale, uBricks: bricks.size, uColumns: bricks.columns, uThreshold: 4.0e-3, uMargin: this.usesBillows() ? 2 : 1, activity_sampler: this.activity }));
 }
 
 /** Advect the scalars on the sparse fine grid, and use the result to improve the coarse version.
@@ -1033,8 +1043,10 @@ Solver.prototype.stepBricks = function*(back, forward, time, dt, velocity)
         T2_sampler: this.T[2], uBlast: this.blasting, uExcessHeat: this.excess_heat, uHeatSmoothing: this.settings.heat_smoothing });
     yield* bricks.advect(this.kernels['advect-bricks'], this.kernels['correct-bricks'], Object.assign({}, this.uniforms_user, this.uniforms_grid, uniforms));
 
-    yield* this.run('restrict-bricks', [this.T[1]], {
-        uScale: bricks.scale, T_sampler: this.T[2], pool_sampler: bricks.pools[2], table_sampler: bricks.tables[1] });
+    yield* this.run('restrict-bricks', [this.T[1]], Object.assign({ T_sampler: this.T[2] }, bricks.unfinished()));
+    yield* bricks.finish(this.kernels['aprons'], Object.assign({ T_sampler: this.T[1], uExtend: false }, this.uniforms_grid));
+    let renderer = trinity.getRenderer();
+    if (bricks.looks) yield* renderer.tabulateLook(this, time + dt, back);
 }
 
 /** Advance the simulation by one timestep. (The current state remains available for rendering until this completes) */
@@ -1081,7 +1093,7 @@ Solver.prototype.stepJobs = function*()
     // Commit the new state
     for (const field of [this.T, this.absorption, this.scattering])
         if (field.length) [field[0], field[updated]] = [field[updated], field[0]];
-    if (this.bricks) this.bricks.swap();
+    if (this.bricks) this.bricks.commit(this.kernels['aprons'], this.uniforms_grid);
     if (this.pattern_phase_next !== null)
     {
         this.offsets.reverse();

@@ -47,7 +47,9 @@ void evaluateCoarse(in vec3 uvw, out vec3 extinction, out vec3 scattering, out v
 // The stored fields at the highest resolution available
 vec4 fineFields(in vec3 uvw)
 {
-#ifdef HAS_BRICKS
+#ifdef NEARBY
+    return sampleNearby(pool_sampler, table_sampler, T_sampler, uvw*vec3(uN));
+#elif defined(HAS_BRICKS)
     return sampleBricks(pool_sampler, table_sampler, T_sampler, uvw*vec3(uN));
 #else
     return textureLod(T_sampler, uvw, 0.0);

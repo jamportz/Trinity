@@ -84,15 +84,24 @@ vec4 correctBricks(in ivec3 X, in vec3 x, in vec3 back, in vec3 forward)
 {
     vec4 q1 = texelFetch(pool1_sampler, brickTexel, 0);
 
-    // If the flow came from somewhere that was not stored at high resolution, there is no detail to recover
+    // Where did the flow come from? Use the same brick if possible, otherwise the one which contains that point
     vec3 P = clamp((x + back)*float(uScale), vec3(0.0), vec3(uN*uScale));
-    ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+    ivec3 cell = ivec3(floor(P - 0.5));
+    ivec3 brick = brickIndex;
+    ivec3 local = cell + 1 - brick*BRICK;
+    if (any(lessThan(local, ivec3(0))) || any(greaterThan(local, ivec3(TILE - 2))))
+    {
+        brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+        local = cell + 1 - brick*BRICK;
+    }
+
+    // If it was not stored at high resolution, there is no detail to recover
     uvec4 tile = findBrick(table_sampler, brick);
     if (tile.a == 0u) return q1;
 
     vec4 q0  = fetchBricks(pool_sampler, table_sampler, T_sampler, X);
-    vec4 q0r = sampleBricks(pool1_sampler, table1_sampler, T1_sampler, x + forward);
-    ivec3 a = ivec3(tile.xyz)*TILE + 1 - brick*BRICK + ivec3(floor(P - 0.5));
+    vec4 q0r = sampleNearby(pool1_sampler, table1_sampler, T1_sampler, x + forward);
+    ivec3 a = ivec3(tile.xyz)*TILE + local;
     return limit(q1 + 0.5*(q0 - q0r), pool_sampler, a, a + 1);
 }
 #endif
