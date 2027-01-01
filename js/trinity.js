@@ -353,6 +353,7 @@ Trinity.prototype.start_compiling = function()
     this.cancel_job();
     this.errors = [];
     this.compiling = true;
+    this.preparing = true;
     this.compile_started = performance.now();
     this.solver.compileShaders();
     this.renderer.compileShaders();
@@ -494,19 +495,19 @@ Trinity.prototype.advance = function(next_frame)
     if (this.terminated || !this.solver.textures) return false; // (the map of a city could still be loading)
     if (this.compiling)
     {
-        if (!this.shaders_ready())
-        {
-            if (performance.now() - this.compile_started > 800.0 && !this.said_preparing) { this.said_preparing = true; this.notify('Preparing this scene…'); }
-            return false;
-        }
-        if (this.said_preparing) this.notify('');
-        this.said_preparing = false;
+        if (!this.shaders_ready()) return false;
         this.finish_compiling();
     }
     if (!this.job && !this.start_job(next_frame)) return false;
     if (!next_frame && !this.pacer.ready()) return true;
     if (!this.pacer.advance(this.job)) return true;
     this.job = null;
+    if (this.preparing)
+    {
+        console.log(`[Trinity] first image after ${((performance.now() - this.compile_started)/1000).toFixed(1)} s`);
+        if (this.preparing == 'slowly') this.notify('');
+        this.preparing = false;
+    }
     return true;
 }
 
@@ -537,6 +538,11 @@ Trinity.prototype.runFrame = function()
 {
     if (this.terminated) return false;
     let again = this.advance(true);
+    if (this.preparing === true && performance.now() - this.compile_started > 800.0)
+    {
+        this.preparing = 'slowly';
+        this.notify('Preparing this scene…');
+    }
 
     // Keep responding to the camera during slow timesteps, by drawing the current state again
     if (this.solving && ++this.job_age > 4 && this.camera_moved && !this.compiling) this.renderer.render(this.solver);
@@ -608,8 +614,6 @@ Trinity.remember = function(key, value)
 /** Choose a resolution which this machine is likely to cope with (see GUI.resolutions) */
 Trinity.prototype.choose_quality = function()
 {
-    let info = gl.getExtension('WEBGL_debug_renderer_info');
-    this.graphics_card = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '';
     let saved = Trinity.remember('resolution');
     this.automatic_quality = (saved === null);
     let level = 0;
@@ -678,7 +682,7 @@ Trinity.prototype.context_lost = async function()
     if (this.terminated) return;
     this.terminated = true;
     let level = this.quality_level;
-    let details = `${GUI.resolutions[level].name}, step ${this.solver.frame}, ${Math.round(GLU.allocatedBytes/1.0e6)} MB, ${Math.round(1000.0*(this.step_time || 0.0))} ms, ${this.graphics_card}`;
+    let details = `${GUI.resolutions[level].name}, step ${this.solver.frame}, ${Math.round(GLU.allocatedBytes/1.0e6)} MB, ${Math.round(1000.0*(this.step_time || 0.0))} ms, ${GLU.card}`;
     console.warn('[Trinity] the graphics card gave up:', details);
     this.times_lost = (this.times_lost || 0) + 1;
     if (this.times_lost > 3 || this.recorder.active)

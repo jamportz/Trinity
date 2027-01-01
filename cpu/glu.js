@@ -332,6 +332,8 @@ ${loop}}
         return blanks[type];
     }
 
+    GLU.emptyFloat = () => null; // (see blank)
+
     function pack(kernel, values)
     {
         if (kernel.index === undefined) GLU.compile();

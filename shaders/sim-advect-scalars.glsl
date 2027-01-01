@@ -8,6 +8,8 @@ uniform sampler3D T_sampler;
 #ifdef BRICKS
 uniform sampler3D pool_sampler;
 uniform usampler3D table_sampler;
+uniform bool  uStarting; // is this the first step?
+uniform float uDLold;    // voxel size of the coarse grid at the start of the step
 #else
 const int uScale = 1;
 #endif
@@ -46,6 +48,21 @@ void kernel(in ivec3 X, out vec4 T_out)
     }
 #endif
 
+#if defined(BRICKS) && defined(HAS_BLAST) && defined(AMBIENT_INFLOW)
+    if (uStarting)
+    {
+        // Evaluate the initial state of the explosion at this resolution too, rather than blowing up that of the coarse grid
+        vec3 wsP = p*uDLold, v = vec3(0.0);
+        vec4 T = vec4(0.0);
+        vec3 medium = vec3(0.0), mediumAlbedo = vec3(0.0);
+        float pressure = airPressure(wsP.y), density = airDensity(wsP.y);
+        initial_conditions(wsP, vec3(uN)*uDLold, uDLold/float(uScale), v, T, medium, mediumAlbedo);
+        initial_blast(wsP, vec3(uN)*uDLold, uDLold/float(uScale), pressure, density, v, T);
+        T.r = pressure/(GAS_CONSTANT*density) - airTemperature(wsP.y);
+        T_out = toHalf(packFields(T, wsP.y));
+        return;
+    }
+#endif
 #ifdef BRICKS
     T_out = toHalf(sampleBricks(pool_sampler, table_sampler, T_sampler, p));
 #else

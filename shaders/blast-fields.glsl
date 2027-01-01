@@ -1,5 +1,6 @@
 // Convert the state of the gas into the velocity and scalar fields, which are used for rendering,
-// and by the main solver when it takes over.
+// and by the main solver when it takes over. The last channel of the velocity is the factor by which the gas is hotter than it
+// would be if it expanded (or was compressed) until its pressure was that of the undisturbed air.
 
 uniform floatSampler3D U0_sampler;
 uniform floatSampler3D U1_sampler;
@@ -36,10 +37,11 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 T_out)
         v = 0.5*(c + vec3(smoothVelocity(X - e.xyy).x, smoothVelocity(X - e.yxy).y, smoothVelocity(X - e.yyx).z));
     }
     v *= vec3(greaterThan(X + uOpenLo, ivec3(0))); // no flow through walls
-    V_out = toHalf(vec4(v, 0.0));
 
     float height = (float(X.y) + 0.5)*uDL;
     float temperature = b.x/(GAS_CONSTANT*a.x);
-    if (uRemoveSound) temperature *= pow(airPressure(height)/b.x, (GAMMA - 1.0)/GAMMA);
+    float squeezed = pow(b.x/airPressure(height), (GAMMA - 1.0)/GAMMA);
+    if (uRemoveSound) { temperature /= squeezed; squeezed = 1.0; }
+    V_out = toHalf(vec4(v, squeezed));
     T_out = toHalf(packFields(vec4(temperature - airTemperature(height), b.yzw), height));
 }

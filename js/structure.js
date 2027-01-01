@@ -160,8 +160,8 @@ Structure.kernels = function(common)
     let model = !!trinity.getSolver().settings.structure.model;
     let bricks = { bricks: true, brick: Structure.BRICK, border: 0 };
     let kernels = {
-        'structure-summary': [prefix, 'structure-summary', { slab: 4, fields: model ? 2 : 1 }],
-        'structure-blocks':  ['', 'structure-blocks', { slab: 4 }]
+        'structure-summary': [prefix, 'structure-summary', { slab: 8, fields: model ? 2 : 1 }],
+        'structure-blocks':  ['', 'structure-blocks', { slab: 8 }]
     };
     if (model)
     {
@@ -173,7 +173,7 @@ Structure.kernels = function(common)
     else
     {
         kernels['structure-initial'] = ['', 'structure-initial', Object.assign({ slab: 8 }, bricks)];
-        kernels['structure-update']  = [prefix + Shaders['blast-common'], 'structure-update', Object.assign({ slab: 2 }, bricks)];
+        kernels['structure-update']  = [prefix + Shaders['blast-common'], 'structure-update', Object.assign({ slab: 8 }, bricks)];
     }
     return kernels;
 }

@@ -148,7 +148,8 @@ void toConserved(in vec4 a, in vec4 b, out vec4 U0, out vec4 U1)
 
 'blast-fields': `
 // Convert the state of the gas into the velocity and scalar fields, which are used for rendering,
-// and by the main solver when it takes over.
+// and by the main solver when it takes over. The last channel of the velocity is the factor by which the gas is hotter than it
+// would be if it expanded (or was compressed) until its pressure was that of the undisturbed air.
 
 uniform floatSampler3D U0_sampler;
 uniform floatSampler3D U1_sampler;
@@ -185,11 +186,12 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 T_out)
         v = 0.5*(c + vec3(smoothVelocity(X - e.xyy).x, smoothVelocity(X - e.yxy).y, smoothVelocity(X - e.yyx).z));
     }
     v *= vec3(greaterThan(X + uOpenLo, ivec3(0))); // no flow through walls
-    V_out = toHalf(vec4(v, 0.0));
 
     float height = (float(X.y) + 0.5)*uDL;
     float temperature = b.x/(GAS_CONSTANT*a.x);
-    if (uRemoveSound) temperature *= pow(airPressure(height)/b.x, (GAMMA - 1.0)/GAMMA);
+    float squeezed = pow(b.x/airPressure(height), (GAMMA - 1.0)/GAMMA);
+    if (uRemoveSound) { temperature /= squeezed; squeezed = 1.0; }
+    V_out = toHalf(vec4(v, squeezed));
     T_out = toHalf(packFields(vec4(temperature - airTemperature(height), b.yzw), height));
 }
 `,
@@ -3078,6 +3080,8 @@ uniform sampler3D T_sampler;
 #ifdef BRICKS
 uniform sampler3D pool_sampler;
 uniform usampler3D table_sampler;
+uniform bool  uStarting; // is this the first step?
+uniform float uDLold;    // voxel size of the coarse grid at the start of the step
 #else
 const int uScale = 1;
 #endif
@@ -3116,6 +3120,21 @@ void kernel(in ivec3 X, out vec4 T_out)
     }
 #endif
 
+#if defined(BRICKS) && defined(HAS_BLAST) && defined(AMBIENT_INFLOW)
+    if (uStarting)
+    {
+        // Evaluate the initial state of the explosion at this resolution too, rather than blowing up that of the coarse grid
+        vec3 wsP = p*uDLold, v = vec3(0.0);
+        vec4 T = vec4(0.0);
+        vec3 medium = vec3(0.0), mediumAlbedo = vec3(0.0);
+        float pressure = airPressure(wsP.y), density = airDensity(wsP.y);
+        initial_conditions(wsP, vec3(uN)*uDLold, uDLold/float(uScale), v, T, medium, mediumAlbedo);
+        initial_blast(wsP, vec3(uN)*uDLold, uDLold/float(uScale), pressure, density, v, T);
+        T.r = pressure/(GAS_CONSTANT*density) - airTemperature(wsP.y);
+        T_out = toHalf(packFields(T, wsP.y));
+        return;
+    }
+#endif
 #ifdef BRICKS
     T_out = toHalf(sampleBricks(pool_sampler, table_sampler, T_sampler, p));
 #else
@@ -3407,6 +3426,7 @@ uniform sampler3D pool1_sampler;
 uniform usampler3D table1_sampler;
 uniform sampler3D T2_sampler;   // updated coarse field
 uniform bool uBlast;            // is the coarse temperature that of compressible gas, calculated separately?
+uniform sampler3D V0_sampler;   // velocity at the start of the step
 uniform float uHeatSmoothing;   // fraction of any detail in the temperature to remove
 #else
 const int uScale = 1;
@@ -3448,6 +3468,29 @@ vec4 correct(in sampler3D Q0, in sampler3D Q1, in ivec3 X, in vec3 x, in vec3 ba
 }
 
 #ifdef BRICKS
+// Smoother than trilinear interpolation, which would show the shape of the coarse voxels. This is a cubic B-spline, in terms of 8 ordinary samples
+// (see "Fast Third-Order Texture Filtering", Sigg & Hadwiger, in GPU Gems 2)
+vec4 sampleSmoothly(in sampler3D Q, in vec3 x)
+{
+    vec3 c = floor(x - 0.5);
+    vec3 f = x - 0.5 - c;
+    vec3 w0 = (1.0 - f)*(1.0 - f)*(1.0 - f)/6.0;
+    vec3 w3 = f*f*f/6.0;
+    vec3 w1 = (4.0 - 6.0*f*f + 3.0*f*f*f)/6.0;
+    vec3 g1 = 1.0 - w0 - w1;
+    vec3 g0 = 1.0 - g1;
+    vec3 a = (c - 0.5 + w1/g0)/vec3(uN);
+    vec3 b = (c + 1.5 + w3/g1)/vec3(uN);
+    vec4 sum = vec4(0.0);
+    for (int n=ZERO; n<8; ++n)
+    {
+        bvec3 upper = bvec3((n & 1) != 0, (n & 2) != 0, (n & 4) != 0);
+        vec3 w = mix(g0, g1, upper);
+        sum += w.x*w.y*w.z*textureLod(Q, mix(a, b, upper), 0.0);
+    }
+    return sum;
+}
+
 vec4 correctBricks(in ivec3 X, in vec3 x, in vec3 back, in vec3 forward)
 {
     vec4 q1 = texelFetch(pool1_sampler, brickTexel, 0);
@@ -3463,6 +3506,11 @@ vec4 correctBricks(in ivec3 X, in vec3 x, in vec3 back, in vec3 forward)
     ivec3 a = ivec3(tile.xyz)*TILE + 1 - brick*BRICK + ivec3(floor(P - 0.5));
     return limit(q1 + 0.5*(q0 - q0r), pool_sampler, a, a + 1);
 }
+#endif
+
+#if defined(BRICKS) && defined(SI_UNITS)
+// The stored form of a temperature (see packFields), after multiplying it by a given factor
+float heated(in float q, in float factor) { return clamp(1.0 - (1.0 - q)/max(factor, 1.0e-3), -3.0, 0.998); }
 #endif
 
 // In SI units, T.r is the temperature relative to the undisturbed air at the same height. Gas expands in proportion as it is heated,
@@ -3502,6 +3550,17 @@ void kernel(in ivec3 X, out vec4 T_out)
 #endif
 #ifdef SI_UNITS
     T.x -= uExcessHeat*max(0.0, T.x*(1.0 - T.x));
+#endif
+#if defined(BRICKS) && defined(SI_UNITS)
+    // During a blast, gas cools as it expands, and heats up when it is compressed (see blast-fields.glsl)
+    float squeezed = 1.0;
+    if (uBlast)
+    {
+        float after = textureLod(V_sampler, x*invN, 0.0).w;
+        squeezed = after/max(0.05, textureLod(V0_sampler, p*invN, 0.0).w);
+        T.x = heated(T.x, squeezed);
+        pressure_ratio = pow(after, 3.5);
+    }
 #endif
 #ifdef HAS_MEDIUM
     vec3 absorption = entered ? texelFetch(absorption1_sampler, X, 0).rgb : correct(absorption_sampler, absorption1_sampler, X, x, back, forward).rgb;
@@ -3544,7 +3603,18 @@ void kernel(in ivec3 X, out vec4 T_out)
     }
 
 #ifdef BRICKS
-    T.r = mix(T.r, textureLod(T2_sampler, x*invN, 0.0).r, uBlast ? 1.0 : uHeatSmoothing);
+    float coarse = sampleSmoothly(T2_sampler, x).r;
+    #ifdef SI_UNITS
+    if (uBlast)
+    {
+        // At the scale of the coarse grid, follow the solution for the blast. Anything smaller is worked out here. But that leaves out the heating of the air
+        // by the shock wave, so outside the cloud of debris just use the coarse solution
+        T.r += 0.2*(coarse - heated(sampleSmoothly(T1_sampler, x).r, squeezed));
+        T.r = mix(coarse, T.r, smoothstep(0.02, 0.25, T.g));
+    }
+    else
+    #endif
+    T.r = mix(T.r, coarse, uHeatSmoothing);
 #endif
     T_out = toHalf(T);
 #ifdef HAS_MEDIUM

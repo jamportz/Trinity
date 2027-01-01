@@ -54,6 +54,9 @@ var gl;
 
         // Phones and tablets have little memory to spare, and stop any page which takes too much
         let agent = navigator.userAgent;
+        let card = _gl.getExtension('WEBGL_debug_renderer_info');
+        this.card = card ? String(_gl.getParameter(card.UNMASKED_RENDERER_WEBGL)) : '';
+        this.tiled = /Apple|Adreno|Mali|PowerVR/i.test(this.card); // (these take longer to switch between targets than others, so it is best to write as much as possible each time)
         this.handheld = /iPad|iPhone|iPod|Android|Mobile/i.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1) || /[?&]handheld\b/.test(window.location.search);
 
         // Rendering into floating point textures is essential, since that is how all the simulation state is updated. Phones and tablets often only
@@ -220,6 +223,7 @@ uniform int ZERO; // (this is never set. Starting a loop from it stops compilers
     this.Program.prototype.bind = function()
     {
         if (!this.uniforms) this.finish();
+        if (!this.used) { this.used = true; GLU.fresh = true; } // (see GLU.Pacer)
         gl.useProgram(this.program);
         return this;
     }
@@ -955,6 +959,9 @@ ${store}    }
     * which kills the page. So jobs are written as generators which yield between draw calls, and this runs them a batch at a time. It uses
     * fences to find out how far the GPU has got, and never lets it fall behind by more than a given time.
     *
+    * Many drivers only finish compiling a program when it is first used. That can take them up to a second, during which nothing else can be drawn, even by
+    * other programs. So this also waits after the first use of each, to let everything else catch up.
+    *
     * @constructor
     * @param {number} latency - how far the GPU can fall behind, in milliseconds
     */
@@ -966,6 +973,7 @@ ${store}    }
         this.batches = [];
         this.limited = false;     // could it have been given more?
         this.waiting = false;     // is the job waiting for something?
+        this.settling = false;    // are we waiting for the first use of a program to finish?
         this.busySince = 0.0;     // the GPU has been busy since this time,
         this.completed = 0.0;     // and has done this much since then
     }
@@ -988,7 +996,7 @@ ${store}    }
             this.limited = false;
             this.pending = 0.0;
         }
-        else if (now - this.busySince > this.latency)
+        else if (now - this.busySince > this.latency && !this.settling)
         {
             // It was busy all this time, so this is how fast it is
             let ideal = this.latency*this.completed/(now - this.busySince);
@@ -1016,6 +1024,8 @@ ${store}    }
     this.Pacer.prototype.advance = function(job)
     {
         this.poll();
+        if (this.settling && this.batches.length) return false;
+        this.settling = false;
         let began = performance.now();
         this.limited = false;
         this.waiting = false;
@@ -1028,7 +1038,8 @@ ${store}    }
             let start = performance.now();
             let work = 0.0;
             let finished = false;
-            while (work < 0.25*this.budget)
+            GLU.fresh = false;
+            while (work < 0.25*this.budget && !GLU.fresh)
             {
                 let next = job.next();
                 if (next.done) { finished = true; break; }
@@ -1052,7 +1063,8 @@ ${store}    }
                 gl.flush();
             }
             if (finished) return true;
-            if (this.waiting) return false;
+            if (GLU.fresh) this.settling = true;
+            if (this.settling || this.waiting) return false;
         }
     }
 
@@ -1060,6 +1072,7 @@ ${store}    }
     this.Pacer.prototype.ready = function()
     {
         this.poll();
+        if (this.settling) return !this.batches.length;
         return this.waiting || this.pending < 0.6*this.budget;
     }
 

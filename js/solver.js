@@ -137,6 +137,7 @@ Solver.prototype.compileShaders = function()
     if (S.use_medium)     options += '#define HAS_MEDIUM\n';
     if (S.si_units)       options += '#define SI_UNITS\n';
     if (S.ambient_inflow) options += '#define AMBIENT_INFLOW\n';
+    if (this.usesBlast()) options += '#define HAS_BLAST\n';
     if (S.structure)      options += '#define HAS_STRUCTURE\n' + Structure.programOptions();
     let influence_code = trinity.getGlsl('influence');
     if (Solver.defines(influence_code, 'float', 'fluidDensity'))  options += '#define HAS_DENSITY\n';
@@ -981,7 +982,8 @@ Solver.prototype.stepBricks = function*(back, forward, time, dt)
     // Advect, in the same two stages as on the coarse grid
     let turbulence = (this.settings.turbulence > 0.0 || this.usesBillows()) ? yield* this.stepPatterns(back, time, dt) : {};
     let uniforms = Object.assign(bricks.getUniforms(), turbulence, {
-        V_sampler: this.V[1], back_sampler: back, forward_sampler: forward, T_sampler: this.T[0], T1_sampler: this.T[1],
+        V_sampler: this.V[1], V0_sampler: this.V[0], uDLold: this.domain.dL, uStarting: this.blasting && this.frame == 0,
+        back_sampler: back, forward_sampler: forward, T_sampler: this.T[0], T1_sampler: this.T[1],
         T2_sampler: this.T[2], uBlast: this.blasting, uExcessHeat: this.excess_heat, uHeatSmoothing: this.settings.heat_smoothing });
     yield* bricks.advect(this.kernels['advect-bricks'], this.kernels['correct-bricks'], Object.assign({}, this.uniforms_user, this.uniforms_grid, uniforms));
 

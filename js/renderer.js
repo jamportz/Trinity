@@ -132,9 +132,9 @@ Renderer.prototype.compileShaders = function()
     let kernels = {
         'opacity':  ['', { slab: 8 }],
         'proxy':    [common + user + Shaders['render-medium'], { slab: 4, fields: 2, preamble: 'init();' }],
-        'emission': [common + user + bricks + billows + Shaders['render-medium'], { slab: 4, preamble: 'init();' }],
+        'emission': [common + user + bricks + billows + Shaders['render-medium'], { slab: GLU.tiled ? 8 : 4, preamble: 'init();' }],
         'shadow':   [common, { slab: 8 }],
-        'fluence':  [indirect, { slab: 4 }]
+        'fluence':  [indirect, { slab: GLU.tiled ? 8 : 4 }]
     };
     for (const name in kernels)
     {
