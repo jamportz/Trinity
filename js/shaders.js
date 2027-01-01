@@ -2510,11 +2510,12 @@ vec3 corner(in int n) { return (n == 0) ? vec3(1.0, -1.0, -1.0) : (n == 1) ? vec
 // Blocks are drawn with the shape of the part of the object which they came from, rather than as cubes. So given that a ray enters a solid voxel V
 // at a distance t, look for the surface nearby. Returns false if the ray just misses it. Otherwise the distance and normal are updated, unless
 // this is where something broke off, in which case the side of the voxel is as good as any other surface.
-// (All of this is in one loop, since compilers write out the whole distance function again for each place which uses it. That could take them a minute)
+// (All of this is in one loop, since compilers write out the whole distance function again for each place which uses it. They are also slow to
+// deal with returning from inside loops)
 bool refineSurface(in vec3 s, in vec3 dir, in ivec3 V, inout float t, inout vec3 normal)
 {
     const int STEPS = 9, HALVINGS = 5;
-    const int START = 0, STEP = 1, HALVE = 2, NEIGHBOR = 3, SLOPE = 4;
+    const int START = 0, STEP = 1, HALVE = 2, NEIGHBOR = 3, SLOPE = 4, HIT = 5, MISS = 6;
     float h = uStructureH;
     vec3 moved = displacement(V);
     s -= moved;
@@ -2526,14 +2527,13 @@ bool refineSurface(in vec3 s, in vec3 dir, in ivec3 V, inout float t, inout vec3
     vec3 p = s + a*dir;
     vec3 at = p;
     vec3 slope = vec3(0.0);
-    for (int n=ZERO; n<1 + STEPS + HALVINGS + 1 + 4; ++n)
+    for (int n=ZERO; n<1 + STEPS + HALVINGS + 1 + 4 && stage < HIT; ++n)
     {
         float d = modelDistance(at);
         bool found = false;
         if (stage == START)
         {
-            if (d < ((a > 0.0) ? 0.0 : -0.1*h)) return true;
-            stage = STEP;
+            stage = (d < ((a > 0.0) ? 0.0 : -0.1*h)) ? HIT : STEP;
             b = a + dt;
             at = s + b*dir;
         }
@@ -2547,7 +2547,7 @@ bool refineSurface(in vec3 s, in vec3 dir, in ivec3 V, inout float t, inout vec3
             }
             else
             {
-                if (++count == STEPS) return false;
+                if (++count == STEPS) stage = MISS;
                 a = b;
                 b += dt;
                 at = s + b*dir;
@@ -2570,19 +2570,19 @@ bool refineSurface(in vec3 s, in vec3 dir, in ivec3 V, inout float t, inout vec3
         }
         else if (stage == NEIGHBOR)
         {
-            if (d < OUTSIDE*h) return true;
-            found = true;
+            if (d < OUTSIDE*h) stage = HIT; else found = true;
         }
         else
         {
             slope += d*corner(count);
-            if (++count == 4)
+            ++count;
+            at = p + 0.12*h*corner(count);
+            if (count == 4)
             {
                 t = b;
                 normal = normalize(slope + 1.0e-9);
-                return true;
+                stage = HIT;
             }
-            at = p + 0.12*h*corner(count);
         }
         if (found)
         {
@@ -2591,7 +2591,7 @@ bool refineSurface(in vec3 s, in vec3 dir, in ivec3 V, inout float t, inout vec3
             at = p + 0.12*h*corner(0);
         }
     }
-    return false;
+    return stage == HIT;
 }
 #endif
 
@@ -2611,16 +2611,17 @@ bool traceStructure(in vec3 s, in vec3 dir, in float tmax, out float t, out ivec
     t = max(t, 0.0);
     ivec3 brick = ivec3(-1);
     ivec3 corner = ivec3(0);
-    for (int n=ZERO; n<1100; ++n)
+    bool found = false;
+    cell = ivec3(0);
+    for (int n=ZERO; n<1100 && t < t1; ++n)
     {
-        if (t >= t1) return false;
         vec3 p = x + (t + 2.0e-3)*dir;
         ivec3 V = ivec3(floor(p));
         ivec3 B = V >> 3;
-        vec3 edge;
-        if (texelFetch(blocks_sampler, B, 0).r < 0.5) edge = (vec3(B) + ahead)*8.0;
-        else
+        vec3 edge = (vec3(B) + ahead)*8.0;
+        if (texelFetch(blocks_sampler, B, 0).r >= 0.5)
         {
+            edge = vec3(V) + ahead;
             if (B != brick)
             {
                 brick = B;
@@ -2629,22 +2630,22 @@ bool traceStructure(in vec3 s, in vec3 dir, in float tmax, out float t, out ivec
             if (texelFetch(structure_sampler, corner + (V & 7), 0).r > 0.0)
             {
                 cell = V;
+                found = true;
             #ifdef HAS_MODEL
                 float hit = t*uStructureH;
-                if (refineSurface(s, dir, V, hit, normal)) { t = hit; return true; }
-            #else
-                t *= uStructureH;
-                return true;
+                found = refineSurface(s, dir, V, hit, normal);
+                if (found) t = hit/uStructureH;
             #endif
+                if (found) break;
             }
-            edge = vec3(V) + ahead;
         }
         vec3 next = (edge - x)*inv;
         next += 1.0e9*vec3(lessThanEqual(next, vec3(t))); // (rounding can put a ray along a boundary on the wrong side of it)
         t = min(next.x, min(next.y, next.z));
         normal = sideNormal(dir, next, t);
     }
-    return false;
+    t *= uStructureH;
+    return found;
 }
 
 /////////////////////////////// outskirts ///////////////////////////////

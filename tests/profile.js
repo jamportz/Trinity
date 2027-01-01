@@ -300,6 +300,7 @@ Profile.start = async function(seconds=30.0)
 Profile.compiling = async function(seconds=40.0, count=14)
 {
     let start = performance.now();
+    while (!trinity.solver || !trinity.solver.textures && performance.now() - start < 1000.0*seconds) await new Promise(resolve => setTimeout(resolve, 50));
     while (GLU.cold.some(program => !program.took) && performance.now() - start < 1000.0*seconds) await new Promise(resolve => setTimeout(resolve, 50));
     let ready = GLU.cold.filter(program => program.took);
     let last = Math.max(...ready.map(program => program.started + program.took));
