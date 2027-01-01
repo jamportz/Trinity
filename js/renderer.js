@@ -254,8 +254,8 @@ Renderer.prototype.allocateLighting = function(domain)
 
     for (const texture of [].concat(this.proxy || [], this.fluence || [], this.shadow || [])) texture.dispose();
 
-    let divisor = Math.ceil(Math.max(...domain.N)/160);
-    this.lightN = domain.N.map(n => Math.ceil(n/divisor));
+    let most = Math.max(...domain.N);
+    this.lightN = domain.N.map(n => Math.ceil(n*Math.min(1.0, 112.0/most)));
     this.fluenceN = this.lightN.map(n => Math.ceil(n/2));
     this.proxy = [0, 1, 2].map(() => new GLU.Texture3D(this.lightN, 'rgba16f', {linear: true, mips: true}));
     this.shadow = new GLU.Texture3D(this.lightN, 'rgba16f', {linear: true});

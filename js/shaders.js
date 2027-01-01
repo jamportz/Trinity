@@ -2932,12 +2932,12 @@ vec3 drift(in vec3 uvw)
 
 // Fraction of sunlight reaching a point in the volume. Very close to it, sample the medium at full
 // resolution to resolve the self-shadowing of small features, beyond that use the table.
-vec3 sunlightAt(in vec3 pos, in float xi)
+vec3 sunlightAt(in vec3 pos, in float xi, in int steps)
 {
     vec3 depth = vec3(0.0);
     float t = 0.0;
     float dt = 0.75*uVoxel;
-    for (int n=0; n<uShadowSteps; ++n)
+    for (int n=0; n<steps; ++n)
     {
         vec3 extinction, scattering, emission;
         evaluateMedium((pos + (t + xi*dt)*uSunDir - uVolMin)/uL, extinction, scattering, emission);
@@ -3013,6 +3013,10 @@ void main()
                 continue;
             }
 
+            // and fairly large ones through the thin gas inside a fireball, as long as its crust is not too close
+            vec3 nearby = textureLod(extinction_sampler, uvw, 1.0).rgb;
+            dt *= clamp(0.06/max(1.0e-6, max(nearby.x, max(nearby.y, nearby.z))*h), 1.0, 4.0);
+
             dt = min(dt, t1 - t);
             float xi = building ? offset : rand();
             vec3 p = pos + (t + xi*dt)*dir;
@@ -3026,12 +3030,14 @@ void main()
             float density = max(extinction.x, max(extinction.y, extinction.z));
             if (density + dot(emission, vec3(1.0)) > 0.0)
             {
+                // (Gas which is white hot gives out far more light than it scatters, and most of what is a little way below the surface can't be seen)
                 vec3 source = emission;
-                if (density > 0.0)
+                vec3 fluence = uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb;
+                if (dot(scattering*(uSunLight + fluence), vec3(1.0)) > 0.05*dot(emission, vec3(1.0)))
                 {
-                    vec3 sunlight = uSunLight*sunlightAt(p, xi);
-                    vec3 fluence = uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb;
-                    if (uShadowSteps > 2) fluence *= exp(-1.5*hidden)*shelter(p, uvw, dot(fluence, vec3(1.0/3.0)), xi);
+                    bool deep = max(Tr.x, max(Tr.y, Tr.z)) < 0.2;
+                    vec3 sunlight = uSunLight*sunlightAt(p, xi, deep ? 1 : uShadowSteps);
+                    if (uShadowSteps > 2 && !deep) fluence *= exp(-1.5*hidden)*shelter(p, uvw, dot(fluence, vec3(1.0/3.0)), xi);
                     source += scattering*(phase*sunlight + fluence/(4.0*PI_));
                 }
                 vec3 dTr = exp(-extinction*dt);
@@ -3041,7 +3047,7 @@ void main()
                 meanDepth += w*t;
                 meanWeight += w;
                 Tr *= dTr;
-                if (max(Tr.x, max(Tr.y, Tr.z)) < 0.003) { Tr = vec3(0.0); break; }
+                if (max(Tr.x, max(Tr.y, Tr.z)) < 0.005) { Tr = vec3(0.0); break; }
             }
             t += dt;
             h = max(uStepSize*uVoxel, pixel*t);
@@ -3618,18 +3624,23 @@ void kernel(in ivec3 X, out vec4 T_out)
     }
 
 #ifdef BRICKS
-    float coarse = sampleSmoothly(T2_sampler, x).r;
     #ifdef SI_UNITS
     if (uBlast)
     {
         // At the scale of the coarse grid, follow the solution for the blast. Anything smaller is worked out here. But that leaves out the heating of the air
         // by the shock wave, so outside the cloud of debris just use the coarse solution
-        T.r += 0.2*(coarse - heated(sampleSmoothly(T1_sampler, x).r, squeezed));
-        T.r = mix(coarse, T.r, smoothstep(0.02, 0.25, T.g));
+        float inside = smoothstep(0.02, 0.25, T.g);
+        if (inside == 0.0) T.r = textureLod(T2_sampler, x*invN, 0.0).r;
+        else
+        {
+            float coarse = sampleSmoothly(T2_sampler, x).r;
+            T.r += 0.2*(coarse - heated(textureLod(T1_sampler, x*invN, 0.0).r, squeezed));
+            T.r = mix(coarse, T.r, inside);
+        }
     }
     else
     #endif
-    T.r = mix(T.r, coarse, uHeatSmoothing);
+    T.r = mix(T.r, textureLod(T2_sampler, x*invN, 0.0).r, uHeatSmoothing);
 #endif
     T_out = toHalf(T);
 #ifdef HAS_MEDIUM
@@ -4181,6 +4192,7 @@ vec3 turbulentDisplacement(in vec3 x)
     vec3 uvw = x/vec3(uN);
     vec4 offset = textureLod(offsets0_sampler, uvw, 0.0); // (the last channel contains the strength of the vortices)
     float amplitude = uTurbulence*min(1.0, uDt*offset.w);
+    if (amplitude < 0.01) return vec3(0.0);
     vec3 c0 = x + offset.xyz + 48.0*uNoiseShift0;
     vec3 c1 = x + textureLod(offsets1_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift1;
     vec3 sum = vec3(0.0);

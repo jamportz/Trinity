@@ -192,18 +192,23 @@ void kernel(in ivec3 X, out vec4 T_out)
     }
 
 #ifdef BRICKS
-    float coarse = sampleSmoothly(T2_sampler, x).r;
     #ifdef SI_UNITS
     if (uBlast)
     {
         // At the scale of the coarse grid, follow the solution for the blast. Anything smaller is worked out here. But that leaves out the heating of the air
         // by the shock wave, so outside the cloud of debris just use the coarse solution
-        T.r += 0.2*(coarse - heated(sampleSmoothly(T1_sampler, x).r, squeezed));
-        T.r = mix(coarse, T.r, smoothstep(0.02, 0.25, T.g));
+        float inside = smoothstep(0.02, 0.25, T.g);
+        if (inside == 0.0) T.r = textureLod(T2_sampler, x*invN, 0.0).r;
+        else
+        {
+            float coarse = sampleSmoothly(T2_sampler, x).r;
+            T.r += 0.2*(coarse - heated(textureLod(T1_sampler, x*invN, 0.0).r, squeezed));
+            T.r = mix(coarse, T.r, inside);
+        }
     }
     else
     #endif
-    T.r = mix(T.r, coarse, uHeatSmoothing);
+    T.r = mix(T.r, textureLod(T2_sampler, x*invN, 0.0).r, uHeatSmoothing);
 #endif
     T_out = toHalf(T);
 #ifdef HAS_MEDIUM
