@@ -726,7 +726,7 @@ Trinity.prototype.notify = function(message, is_error=false)
 
 Trinity.prototype.resize = function()
 {
-    let ratio = this.fixed_size ? 1.0 : Math.min(window.devicePixelRatio || 1.0, 2.0);
+    let ratio = this.fixed_size ? 1.0 : Math.min(window.devicePixelRatio || 1.0, GLU.handheld ? 1.5 : 2.0);
     let [width, height] = this.fixed_size || [window.innerWidth, window.innerHeight].map(x => Math.max(1, Math.round(x*ratio)));
     this.pixel_ratio = ratio;
     this.render_canvas.width = width;

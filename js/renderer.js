@@ -213,13 +213,14 @@ Renderer.prototype.allocateImages = function()
     let key = [size, output].join();
     if (key == this.images_key) return;
     this.images_key = key;
+    if (!trinity.solving) trinity.cancel_job(); // (it could be in the middle of drawing to these)
     this.full_image_size = size;
     this.image_size = size;
     this.output_size = output;
 
     for (const target of [].concat(this.images || [], this.scene || [], this.history || [], this.bloomDown || [], this.bloomUp || [])) target.dispose();
 
-    let format = (GLU.fullFloat && GLU.floatLinearExt) ? 'rgba32f' : 'rgba16f';
+    let format = (GLU.fullFloat && GLU.floatLinearExt && !GLU.handheld) ? 'rgba32f' : 'rgba16f';
     this.images = [0, 1].map(() => {
         let t = new GLU.Texture(size, format);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
