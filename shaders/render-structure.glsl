@@ -33,46 +33,92 @@ float modelDistance(in vec3 s)
     return evaluateModel(s, material, shade, fuel);
 }
 
-// The direction in which the distance from the surface of the object increases
-vec3 modelNormal(in vec3 s)
-{
-    const vec2 e = vec2(1.0, -1.0);
-    float h = 0.12*uStructureH;
-    return normalize(e.xyy*modelDistance(s + h*e.xyy) + e.yyx*modelDistance(s + h*e.yyx) + e.yxy*modelDistance(s + h*e.yxy) + e.xxx*modelDistance(s + h*e.xxx) + 1.0e-9);
-}
+// Corners of a tetrahedron
+vec3 corner(in int n) { return (n == 0) ? vec3(1.0, -1.0, -1.0) : (n == 1) ? vec3(-1.0, -1.0, 1.0) : (n == 2) ? vec3(-1.0, 1.0, -1.0) : vec3(1.0); }
 
 // Blocks are drawn with the shape of the part of the object which they came from, rather than as cubes. So given that a ray enters a solid voxel V
 // at a distance t, look for the surface nearby. Returns false if the ray just misses it. Otherwise the distance and normal are updated, unless
-// this is where something broke off, in which case the side of the voxel is as good as any other surface
+// this is where something broke off, in which case the side of the voxel is as good as any other surface.
+// (All of this is in one loop, since compilers write out the whole distance function again for each place which uses it. That could take them a minute)
 bool refineSurface(in vec3 s, in vec3 dir, in ivec3 V, inout float t, inout vec3 normal)
 {
+    const int STEPS = 9, HALVINGS = 5;
+    const int START = 0, STEP = 1, HALVE = 2, NEIGHBOR = 3, SLOPE = 4;
     float h = uStructureH;
     vec3 moved = displacement(V);
     s -= moved;
     float a = max(0.0, t - 1.2*h);
-    if (modelDistance(s + a*dir) < ((a > 0.0) ? 0.0 : -0.1*h)) return true;
-    const int STEPS = 9;
+    float b = a;
     float dt = (t + 1.8*h - a)/float(STEPS);
-    for (int n=ZERO; n<STEPS; ++n)
+    int stage = START;
+    int count = 0;
+    vec3 p = s + a*dir;
+    vec3 at = p;
+    vec3 slope = vec3(0.0);
+    for (int n=ZERO; n<1 + STEPS + HALVINGS + 1 + 4; ++n)
     {
-        float b = a + dt;
-        if (modelDistance(s + b*dir) < 0.0)
+        float d = modelDistance(at);
+        bool found = false;
+        if (stage == START)
         {
-            for (int i=0; i<5; ++i)
-            {
-                float middle = 0.5*(a + b);
-                if (modelDistance(s + middle*dir) < 0.0) b = middle; else a = middle;
-            }
-            // Is this part of the surface still there, next to V?
-            vec3 p = s + b*dir;
-            ivec3 C = cellAt(p + moved);
-            bool stored;
-            if (C != V && (structureState(C, stored).r <= 0.0 || distance(displacement(C), moved) > 0.5*h) && modelDistance(cellCenter(C) - moved) < OUTSIDE*h) return true;
-            t = b;
-            normal = modelNormal(p);
-            return true;
+            if (d < ((a > 0.0) ? 0.0 : -0.1*h)) return true;
+            stage = STEP;
+            b = a + dt;
+            at = s + b*dir;
         }
-        a = b;
+        else if (stage == STEP)
+        {
+            if (d < 0.0)
+            {
+                stage = HALVE;
+                count = 0;
+                at = s + 0.5*(a + b)*dir;
+            }
+            else
+            {
+                if (++count == STEPS) return false;
+                a = b;
+                b += dt;
+                at = s + b*dir;
+            }
+        }
+        else if (stage == HALVE)
+        {
+            if (d < 0.0) b = 0.5*(a + b); else a = 0.5*(a + b);
+            at = s + 0.5*(a + b)*dir;
+            if (++count == HALVINGS)
+            {
+                // Is this part of the surface still there, next to V?
+                p = s + b*dir;
+                ivec3 C = cellAt(p + moved);
+                bool stored;
+                found = (C == V || (structureState(C, stored).r > 0.0 && distance(displacement(C), moved) <= 0.5*h));
+                stage = NEIGHBOR;
+                at = cellCenter(C) - moved;
+            }
+        }
+        else if (stage == NEIGHBOR)
+        {
+            if (d < OUTSIDE*h) return true;
+            found = true;
+        }
+        else
+        {
+            slope += d*corner(count);
+            if (++count == 4)
+            {
+                t = b;
+                normal = normalize(slope + 1.0e-9);
+                return true;
+            }
+            at = p + 0.12*h*corner(count);
+        }
+        if (found)
+        {
+            stage = SLOPE;
+            count = 0;
+            at = p + 0.12*h*corner(0);
+        }
     }
     return false;
 }
@@ -232,14 +278,6 @@ bool traceOutskirts(in vec3 s, in vec3 dir, in float tmax, in int steps, out flo
 
 /////////////////////////////// light ///////////////////////////////
 
-bool inShadow(in vec3 s, in vec3 dir, in float tmax)
-{
-    float t;
-    ivec3 cell;
-    vec3 normal;
-    return traceStructure(s, dir, tmax, t, cell, normal);
-}
-
 // Irradiance from the part of the sky which can be seen between the buildings. This looks through the summary of the city along a few cones, and returns
 // the fraction of the view which is open
 vec3 skyIrradiance(in vec3 s, in vec3 normal, out float open)
@@ -271,49 +309,60 @@ vec3 skyIrradiance(in vec3 s, in vec3 normal, out float open)
     return PI_*sum;
 }
 
-// Light falling on a surface at a given point: from the sun, the sky, and the fireball and fires. The last two
-// are known only as the total passing through each point in the gas, which is assumed to come from the center of the fireball.
-vec3 cityIrradiance(in vec3 pos, in vec3 normal, out vec3 facing)
+// Light falling on a surface at a given point. This has to be found in stages, in between which to trace the shadows (see tracePath, in render-scene.glsl)
+struct Light
 {
-    vec3 origin = pos + 0.03*uStructureH*normal;
-    vec3 s = fromCenter(origin);
-    vec3 sun = uSunLight*sunThroughClouds(origin);
-    float cosine = dot(uSunDir, normal);
-    vec3 E = vec3(0.0);
-    if (cosine > 0.0 && uSunDir.y > 0.0 && !inShadow(s, uSunDir, 1.0e5) && !behindHill(s))
-    {
-    #ifdef HAS_MODEL
-        E += cosine*sun*sunTransmittance(origin);
-    #else
-        float t;
-        ivec2 lot;
-        vec3 n;
-        if (onMap(s.xz) || !traceOutskirts(s, uSunDir, 400.0, 10, t, lot, n)) E += cosine*sun*sunTransmittance(origin);
-    #endif
-    }
+    vec3 origin;      // where to trace them from
+    vec3 sun;         // light of the sun,
+    bool sunlit;      // and whether it gets there
+    vec3 glow;        // light of the fireball and fires,
+    vec3 ray;         // the direction to their center,
+    float distance;   // how far away that is,
+    bool seen;        // and whether anything is in the way
+};
 
-    // Light from the sky, and that reflected by sunlit buildings nearby
-    float open;
-    vec3 sky = skyIrradiance(s, normal, open);
-    vec3 above = skyRadiance(vec3(0.0, 1.0, 0.0));
-    E += sky + (1.0 - open)*0.16*(sun*max(0.0, uSunDir.y) + PI_*above);
-
-    // Outside the domain of the gas, the light of the fireball falls off with the square of the distance
-    facing = vec3(0.0);
-    vec3 center = texelFetch(fireball_sampler, ivec2(0), 0).xyz;
-    vec3 ray = center - origin;
-    float distance = length(ray);
-    ray /= distance;
+// The light of the fireball and fires is known only as the total passing through each point in the gas, which is assumed to come from the center of the
+// fireball. Outside the domain of the gas, this falls off with the square of the distance
+Light lightAt(in vec3 pos, in vec3 normal)
+{
+    Light light;
+    light.origin = pos + 0.03*uStructureH*normal;
+    light.sun = uSunLight*sunThroughClouds(light.origin);
+    light.sunlit = false;
+    light.seen = false;
+    light.ray = texelFetch(fireball_sampler, ivec2(0), 0).xyz - light.origin;
+    light.distance = length(light.ray);
+    light.ray /= light.distance;
     float t0, t1;
-    intersectBox(origin, ray, uVolMin, uVolMax, t0, t1);
-    t0 = clamp(t0 + 0.5*uDL, 0.0, distance);
-    vec3 uvw = clamp((origin + t0*ray - uVolMin)/uL, vec3(0.5/vec3(uLightN)), vec3(1.0));
-    float falloff = (distance - t0)/distance;
+    intersectBox(light.origin, light.ray, uVolMin, uVolMax, t0, t1);
+    t0 = clamp(t0 + 0.5*uDL, 0.0, light.distance);
+    vec3 uvw = clamp((light.origin + t0*light.ray - uVolMin)/uL, vec3(0.5/vec3(uLightN)), vec3(1.0));
+    float falloff = (light.distance - t0)/light.distance;
     vec3 fluence = textureLod(fluence_sampler, uvw, 0.0).rgb;
-    vec3 glow = falloff*falloff*max(vec3(0.0), fluence - 7.0*above - 0.6*uSunLight*max(0.0, uSunDir.y));
-    if (dot(ray, normal) > 0.0 && max(glow.r, max(glow.g, glow.b)) > 0.01*max(E.r, E.g) && !inShadow(s, ray, distance)) facing = glow*dot(ray, normal);
-    E += facing + 0.12*glow*open;
-    return E;
+    light.glow = falloff*falloff*max(vec3(0.0), fluence - 7.0*skyRadiance(vec3(0.0, 1.0, 0.0)) - 0.6*uSunLight*max(0.0, uSunDir.y));
+    return light;
+}
+
+bool needsSunRay(in Light light, in vec3 normal)
+{
+    return dot(uSunDir, normal) > 0.0 && uSunDir.y > 0.0 && !behindHill(fromCenter(light.origin));
+}
+
+bool needsFireballRay(in Light light, in vec3 normal)
+{
+    vec3 others = PI_*skyRadiance(vec3(0.0, 1.0, 0.0)) + (light.sunlit ? light.sun : vec3(0.0));
+    return dot(light.ray, normal) > 0.0 && max(light.glow.r, max(light.glow.g, light.glow.b)) > 0.005*max(others.r, others.g);
+}
+
+// The total, including light from the sky, and that reflected by sunlit buildings nearby. Also returns the part which comes straight from the fireball
+vec3 cityIrradiance(in Light light, in vec3 normal, out vec3 facing)
+{
+    float open;
+    vec3 E = skyIrradiance(fromCenter(light.origin), normal, open);
+    E += (1.0 - open)*0.16*(light.sun*max(0.0, uSunDir.y) + PI_*skyRadiance(vec3(0.0, 1.0, 0.0)));
+    if (light.sunlit) E += max(0.0, dot(uSunDir, normal))*light.sun*sunTransmittance(light.origin);
+    facing = light.seen ? light.glow*max(0.0, dot(light.ray, normal)) : vec3(0.0);
+    return E + facing + 0.12*light.glow*open;
 }
 
 /////////////////////////////// materials ///////////////////////////////
@@ -405,11 +454,18 @@ Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 norm
     ivec3 from = cellAt(s);
     float variation = hash2(vec2(from.xz)*0.71 + float(from.y)*3.17);
 
-    // Is this the original surface, or where something broke?
-    int actual;
-    float tone, fuel;
-    bool raw = evaluateModel(s - 0.02*uStructureH*normal, actual, tone, fuel) < -0.15*uStructureH;
-    if (!raw && actual > 0) { material = actual; shade = tone; }
+    // Is this the original surface, or where something broke? And how much of this block could burn? (As above, this is only written once)
+    bool raw = false;
+    float full = 0.0;
+    for (int n=ZERO; n<2; ++n)
+    {
+        int actual;
+        float tone, fuel;
+        float d = evaluateModel((n == 0) ? s - 0.02*uStructureH*normal : cellCenter(cell) - moved, actual, tone, fuel);
+        if (n == 1) full = fuel;
+        else if (d < -0.15*uStructureH) raw = true;
+        else if (actual > 0) { material = actual; shade = tone; }
+    }
 
     vec3 albedo = (material == GLASS)    ? vec3(0.03, 0.035, 0.04) :
                   (material == CONCRETE) ? mix(vec3(0.30, 0.29, 0.28), vec3(0.62, 0.60, 0.56), shade) :
@@ -424,8 +480,6 @@ Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 norm
     if (dot(moved, moved) > 0.0) albedo = mix(albedo, vec3(0.36, 0.33, 0.29), 0.25); // (dusty)
 
     // Whatever has burned is charred
-    float other, full;
-    evaluateModel(cellCenter(cell) - moved, actual, other, full);
     albedo = mix(albedo, vec3(0.025), clamp((state.b > 0.0 ? 0.5 : 0.0) + 1.6*(full - state.a), 0.0, 0.95));
     vec3 embers = vec3(0.0);
     if (state.b > 0.0) embers = vec3(3.2, 0.9, 0.16)*state.b*(0.25 + 1.3*noise2(vec2(s.x + s.z, s.y - 0.6*uTime)*2.3 + variation));
@@ -576,29 +630,4 @@ vec3 cityGround(in vec2 xz, in vec3 elsewhere, in float pixel, out float water)
         if (car > 0.90) sum = mix(sum, (car > 0.975) ? vec3(0.45) : (car > 0.95) ? vec3(0.03) : (car > 0.935) ? vec3(0.45, 0.28, 0.03) : vec3(0.14, 0.15, 0.17), 0.8*visible);
     }
     return sum;
-}
-
-// Find the first building along a ray, before it reaches the ground. Returns whether there is one, how far away it is, and what it is like there
-bool traceCity(in vec3 pos, in vec3 dir, in float tmax, inout float t, out Surface surface)
-{
-    vec3 s = fromCenter(pos);
-    vec3 normal;
-    float hit;
-    ivec3 cell;
-    if (traceStructure(s, dir, tmax, hit, cell, normal))
-    {
-        t = hit;
-        surface = structureSurface(pos + hit*dir, hit, cell, normal);
-        return true;
-    }
-#ifndef HAS_MODEL
-    ivec2 lot;
-    if (uAroundWidth > 0.0 && traceOutskirts(s, dir, min(tmax, min(0.5*uAroundWidth, 0.45*LOT*uResolution.y/uTanHalfFov)), 120, hit, lot, normal))
-    {
-        t = hit;
-        surface = outskirtsSurface(pos + hit*dir, hit, lot, normal);
-        return true;
-    }
-#endif
-    return false;
 }

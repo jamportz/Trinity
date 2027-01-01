@@ -294,7 +294,7 @@ vec3 waterRadiance(in vec3 pos, in vec3 dir, in vec3 E)
     float fresnel = 0.02 + 0.98*pow(1.0 - clamp(-dot(dir, N), 0.0, 1.0), 5.0);
     vec3 glint = uSunLight*sunTransmittance(pos)*60.0*smoothstep(0.997, 0.9995, dot(R, uSunDir));
     vec3 reflected = coneRadiance(pos, R, 0.03, 0.5) + glint;
-#ifdef HAS_STRUCTURE
+#if defined(HAS_STRUCTURE) && !defined(HAS_MODEL)
     // (buildings along the shore)
     float t;
     ivec3 cell;
@@ -304,16 +304,80 @@ vec3 waterRadiance(in vec3 pos, in vec3 dir, in vec3 E)
     return fresnel*reflected + (1.0 - fresnel)*vec3(0.010, 0.030, 0.036)*E/PI_;
 }
 
-// Light leaving a surface towards the camera
-vec3 surfaceRadiance(in vec3 pos, in vec3 dir, in Surface surface)
-{
-    vec3 facing = vec3(0.0); // (the part of the light which comes straight from the fireball)
+// Find what the camera sees before the given distance, or the ground there. Returns false if there is nothing but sky
 #ifdef HAS_STRUCTURE
-    vec3 E = cityIrradiance(pos, surface.normal, facing);
+// This also finds which of the lights reach it. All of the rays are traced from one place in the program, because compilers write out the whole of every
+// function again for each place which calls it, and then take far longer
+bool findSurface(in vec3 pos, in vec3 dir, in float tg, out float t, out Surface surface, out Light light)
+{
+    const int CAMERA = 0, SUN = 1, FIREBALL = 2;
+    t = tg;
+    surface = Surface(vec3(0.0, 1.0, 0.0), vec3(0.0), vec3(0.0), 0.0, 0.0, 0.5, 0.0, false);
+    light = Light(vec3(0.0), vec3(0.0), false, vec3(0.0), vec3(0.0), 0.0, false);
+    vec3 s = fromCenter(pos);
+    vec3 d = dir;
+    float range = tg;
+    for (int ray=ZERO; ray<3; ++ray)
+    {
+        if (ray == SUN)
+        {
+            s = fromCenter(light.origin);
+            if (!needsSunRay(light, surface.normal)) continue;
+            d = uSunDir;
+            range = 1.0e5;
+        }
+        else if (ray == FIREBALL)
+        {
+            if (!needsFireballRay(light, surface.normal)) break;
+            d = light.ray;
+            range = light.distance;
+        }
+        float hit;
+        ivec3 cell;
+        vec3 normal;
+        bool found = traceStructure(s, d, range, hit, cell, normal);
+    #ifndef HAS_MODEL
+        bool outskirts = false;
+        ivec2 lot;
+        if (!found && ((ray == CAMERA) ? uAroundWidth > 0.0 : ray == SUN && !onMap(s.xz)))
+        {
+            float farthest = (ray == CAMERA) ? min(range, min(0.5*uAroundWidth, 0.45*LOT*uResolution.y/uTanHalfFov)) : 400.0;
+            outskirts = found = traceOutskirts(s, d, farthest, (ray == CAMERA) ? 120 : 10, hit, lot, normal);
+        }
+    #endif
+        if (ray == SUN) light.sunlit = !found;
+        else if (ray == FIREBALL) light.seen = !found;
+        else
+        {
+            if (found) t = hit;
+            vec3 p = pos + t*dir;
+            if (!found)
+            {
+                if (tg >= FAR_AWAY || uTransparent) return false;
+                surface = groundSurface(p, dir, t);
+            }
+        #ifndef HAS_MODEL
+            else if (outskirts) surface = outskirtsSurface(p, t, lot, normal);
+        #endif
+            else surface = structureSurface(p, t, cell, normal);
+            light = lightAt(p, surface.normal);
+        }
+    }
+    return true;
+}
 #else
-    vec3 E = uSunLight*max(0.0, dot(surface.normal, uSunDir))*sunTransmittance(pos)*sunThroughClouds(pos)*(behindHill(fromCenter(pos)) ? 0.0 : 1.0)
-           + textureLod(ground_sampler, groundToMap(pos.xz), 0.0).rgb;
+bool findSurface(in vec3 pos, in vec3 dir, in float tg, out float t, out Surface surface)
+{
+    t = tg;
+    if (tg >= FAR_AWAY || uTransparent) return false;
+    surface = groundSurface(pos + t*dir, dir, t);
+    return true;
+}
 #endif
+
+// Light leaving a surface towards the camera, given the light falling on it, and the part of that which comes straight from the fireball
+vec3 surfaceRadiance(in vec3 pos, in vec3 dir, in Surface surface, in vec3 E, in vec3 facing)
+{
     vec3 L = surface.albedo*E/PI_;
 #ifdef HAS_STRUCTURE
     if (surface.window > 0.0) L = mix(L, windowRadiance(pos, dir, E, facing, surface), surface.window);
@@ -366,21 +430,30 @@ void main()
     bool ground = uGround && traceGround(fromCenter(pos), dir, 2.0e5, tg);
     if (!ground) tg = (uGround && dir.y < 0.0) ? min(2.0e5, (uVolMin.y - pos.y)/dir.y) : FAR_AWAY;
 #ifdef HAS_STRUCTURE
-    solid = traceCity(pos, dir, tg, t, surface);
+    Light light;
+    solid = findSurface(pos, dir, tg, t, surface, light);
+#else
+    solid = findSurface(pos, dir, tg, t, surface);
 #endif
-    if (!solid && tg < FAR_AWAY && !uTransparent)
-    {
-        solid = true;
-        t = tg;
-        surface = groundSurface(pos + t*dir, dir, t);
-    }
+    if (!solid) t = FAR_AWAY;
     float t0, t1, tc;
     if (intersectBox(pos, dir, uVolMin, uVolMax, t0, t1) && traceCollider(pos, dir, max(t0, 0.0), min(t1, t), tc))
     {
         t = tc;
         L = colliderRadiance(pos + t*dir, dir);
     }
-    else if (solid) L = surfaceRadiance(pos + t*dir, dir, surface);
+    else if (solid)
+    {
+        vec3 p = pos + t*dir;
+        vec3 facing = vec3(0.0);
+#ifdef HAS_STRUCTURE
+        vec3 E = cityIrradiance(light, surface.normal, facing);
+#else
+        vec3 E = uSunLight*max(0.0, dot(surface.normal, uSunDir))*sunTransmittance(p)*sunThroughClouds(p)*(behindHill(fromCenter(p)) ? 0.0 : 1.0)
+               + textureLod(ground_sampler, groundToMap(p.xz), 0.0).rgb;
+#endif
+        L = surfaceRadiance(p, dir, surface, E, facing);
+    }
 
     if (t < FAR_AWAY)
     {
