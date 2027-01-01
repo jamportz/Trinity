@@ -365,6 +365,13 @@ Trinity.prototype.start_compiling = function()
 
 Trinity.prototype.shaders_ready = function() { return this.solver.shadersReady() && this.renderer.shadersReady(); }
 
+/** How many of the programs are ready, and how many are there? */
+Trinity.prototype.compile_progress = function()
+{
+    let programs = [Multigrid.kernels, this.solver.new_kernels, this.renderer.new_kernels, this.renderer.new_programs].flatMap(table => Object.values(table));
+    return [programs.filter(program => program.isReady()).length, programs.length];
+}
+
 Trinity.prototype.finish_compiling = function()
 {
     if (!this.compiling) return;
@@ -627,6 +634,12 @@ Trinity.prototype.runFrame = function()
         this.preparing = 'slowly';
         this.notify('Preparing this scene…');
     }
+    if (this.preparing == 'slowly' && this.compiling && this.solver.textures && !(now - this.progress_at < 250.0))
+    {
+        this.progress_at = now;
+        let [done, total] = this.compile_progress();
+        document.getElementById('notification').textContent = `Preparing this scene (${done} of ${total})…`;
+    }
     if (this.is_ready())
     {
         // If the next step is ready, and it is time to show it, then start to
@@ -817,7 +830,7 @@ Trinity.prototype.notify = function(message, is_error=false)
 {
     let element = document.getElementById('notification');
     if (!element) return;
-    element.textContent = message;
+    if (message) element.textContent = message; // (otherwise, the last one fades away)
     element.className = 'glass visible' + (is_error ? ' error' : '');
     clearTimeout(this.notification_timer);
     if (!message) element.className = 'glass';

@@ -331,7 +331,8 @@ Light lightAt(in vec3 pos, in vec3 normal)
     light.sun = uSunLight*sunThroughClouds(light.origin);
     light.sunlit = false;
     light.seen = false;
-    light.ray = texelFetch(fireball_sampler, ivec2(0), 0).xyz - light.origin;
+    vec4 fireball = texelFetch(fireball_sampler, ivec2(0), 0); // (whose size is zero if there is none)
+    light.ray = fireball.xyz - light.origin;
     light.distance = length(light.ray);
     light.ray /= light.distance;
     float t0, t1;
@@ -340,7 +341,7 @@ Light lightAt(in vec3 pos, in vec3 normal)
     vec3 uvw = clamp((light.origin + t0*light.ray - uVolMin)/uL, vec3(0.5/vec3(uLightN)), vec3(1.0));
     float falloff = (light.distance - t0)/light.distance;
     vec3 fluence = textureLod(fluence_sampler, uvw, 0.0).rgb;
-    light.glow = falloff*falloff*max(vec3(0.0), fluence - 7.0*skyRadiance(vec3(0.0, 1.0, 0.0)) - 0.6*uSunLight*max(0.0, uSunDir.y));
+    light.glow = ((fireball.w > 0.0) ? falloff*falloff : 0.0)*max(vec3(0.0), fluence - 7.0*skyRadiance(vec3(0.0, 1.0, 0.0)) - 0.6*uSunLight*max(0.0, uSunDir.y));
     return light;
 }
 

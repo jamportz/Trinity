@@ -433,7 +433,7 @@ add('Trinity', 'Trinity',
     });
 
 add('Bikini Atoll', 'Castle Bravo',
-    { N: [176, 128, 176], size: 704.0, smallest: 0.36, growing: 0.06, blast: 1.0, spreading: 7.0, timestep: 0.125, duration: 60.0, camera: { pos: [0.0, 24.0, 1250.0], tar: [0.0, 250.0, 0.0] } },
+    { N: [176, 128, 176], size: 704.0, smallest: 0.36, growing: 0.06, blast: 1.0, spreading: 10.0, timestep: 0.125, duration: 60.0, camera: { pos: [0.0, 24.0, 1080.0], tar: [0.0, 235.0, 0.0] } },
     {
         group: 'Nuclear',
         description: 'A hydrogen bomb in the Pacific: 15 megatons, on a reef, at dawn on 1 March 1954. The air is warm and damp, so the shock wave and the rising cloud leave fog behind.',

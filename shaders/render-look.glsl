@@ -17,7 +17,10 @@ uniform int   uShadowSteps;
 uniform float uAnisotropy;
 uniform ivec3 uFluenceN;
 
-// Optical depth of a voxel of the fine grid in the previous state, given a position in voxels of the coarse grid
+// Optical depth of a voxel of the fine grid in the previous state, given a position in voxels of the coarse grid. What can be seen of a very dense voxel
+// is only the surface, which is not shaded by the gas below it. So there is an upper limit to this
+const float THICKEST = 1.0;
+
 float thickness(in vec3 x)
 {
     float voxel = uDL/float(uScale);
@@ -26,9 +29,9 @@ float thickness(in vec3 x)
         vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
         ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
         uvec4 tile = findBrick(previous_table_sampler, brick);
-        if (tile.a != 0u) return voxel/uLookUnit*textureLod(look_sampler, (vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + P)/vec3(textureSize(look_sampler, 0)), 0.0).a;
+        if (tile.a != 0u) return min(THICKEST, voxel/uLookUnit*textureLod(look_sampler, (vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + P)/vec3(textureSize(look_sampler, 0)), 0.0).a);
     }
-    return voxel*dot(textureLod(extinction_sampler, x/vec3(uN), 0.0).rgb, vec3(1.0/3.0));
+    return min(THICKEST, voxel*dot(textureLod(extinction_sampler, x/vec3(uN), 0.0).rgb, vec3(1.0/3.0)));
 }
 
 // Optical depth over the first part of the way from a point in some direction. The steps get longer with distance, by the given factor
