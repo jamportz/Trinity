@@ -10,12 +10,13 @@ const common = `
 // The four advected fields are:
 //    T.r:  temperature, relative to the surrounding air
 //    T.g:  concentration of soot
-//    T.b:  concentration of unburnt fuel
+//    T.b:  concentration of unburnt fuel, relative to the most which the same volume of air can burn
 //    T.a:  concentration of dust lifted from the ground
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // Explosion
-uniform float size;           // {"name":"size", "label":"Size of fuel cloud (meters)", "min":0.3, "max":5.0, "step":0.01, "default":1.9}
+uniform float size;           // {"name":"size", "label":"Size of fuel cloud (meters)", "min":0.3, "max":5.0, "step":0.01, "default":2.1}
+uniform float richness;       // {"name":"richness", "label":"Concentration of fuel", "min":0.5, "max":6.0, "step":0.01, "default":3.0}
 uniform float height;         // {"name":"height", "label":"Height (meters)", "min":0.0, "max":10.0, "step":0.01, "default":1.2}
 uniform float speed;          // {"name":"speed", "label":"Initial speed (m/s)", "min":0.0, "max":60.0, "step":0.1, "default":17.0}
 uniform float upward;         // {"name":"upward", "label":"Thrown upwards", "min":0.0, "max":1.0, "step":0.01, "default":0.5}
@@ -23,10 +24,10 @@ uniform float jets;           // {"name":"jets", "label":"Streamers", "min":0.0,
 uniform float shape;          // {"name":"shape", "label":"Random shape", "min":0.0, "max":100.0, "step":1.0, "default":3.0}
 
 // Burning
-uniform float burn_rate;      // {"name":"burn_rate", "label":"Speed of burning", "min":0.0, "max":20.0, "step":0.01, "default":5.0}
+uniform float burn_rate;      // {"name":"burn_rate", "label":"Speed of burning", "min":0.0, "max":20.0, "step":0.01, "default":7.0}
 uniform float heat;           // {"name":"heat", "label":"Heat released (K)", "min":0.0, "max":5000.0, "step":1.0, "default":2600.0}
 uniform float soot;           // {"name":"soot", "label":"Soot produced", "min":0.0, "max":2.0, "step":0.01, "default":0.7}
-uniform float cooling;        // {"name":"cooling", "label":"Heat lost by radiation", "min":0.0, "max":4.0, "step":0.01, "default":1.0}
+uniform float cooling;        // {"name":"cooling", "label":"Heat lost by radiation", "min":0.0, "max":4.0, "step":0.01, "default":0.4}
 
 // Surroundings
 uniform float wind;           // {"name":"wind", "label":"Wind (m/s)", "min":0.0, "max":15.0, "step":0.1, "default":0.0}
@@ -48,12 +49,13 @@ vec3 fromCenter(in vec3 wsP, in vec3 L)
     return wsP - vec3(0.5*L.x, 0.0, 0.5*L.z);
 }
 
-// Fuel burns where it is hot enough, and has mixed with enough air. This is the rate of decrease of its concentration.
+// Fuel burns where it is hot enough, and has mixed with enough air which has not been used up already (going by the amount of soot). So it goes on
+// burning for as long as it takes for air to get into the middle of the fireball. This is the rate of decrease of its concentration.
 float burning(in vec4 T)
 {
-    float fuel = clamp(T.b, 0.0, 1.0);
-    float ignited = smoothstep(300.0, 900.0, T.r);
-    return burn_rate*ignited*fuel*(0.25 + 3.0*(1.0 - fuel));
+    float fuel = max(0.0, T.b);
+    float air = clamp(1.0 - 0.28*fuel - 0.75*max(0.0, T.g)/max(0.05, soot), 0.01, 1.0);
+    return burn_rate*smoothstep(300.0, 800.0, T.r)*fuel*air;
 }
 
 // Gradient noise
@@ -112,9 +114,9 @@ void initial_conditions(in vec3 wsP,               // world space center of curr
         vec3 out_ = dir*speed*streamer*length(r)/size;
         out_.y = abs(out_.y)*(1.0 + upward) + 0.6*upward*speed*inside;
         v += inside*out_;
-        T.b = inside;
+        T.b = richness*inside;
         T.r = inside*(1300.0 + 900.0*fbm(r/(0.3*size) - seed));
-        T.g = 0.25*inside;
+        T.g = 0.1*inside;
     }
 }
 `;
@@ -171,7 +173,7 @@ const influence = `
 // Density relative to the surrounding air (optional function). Hot gas is light, so is easily pushed around
 float fluidDensity(in vec3 wsP, in float time, in vec3 L, in float dL, in vec4 T, in vec3 medium)
 {
-    return max(0.12, uAirTemperature/(uAirTemperature + max(T.r, 0.0)) + 0.3*max(0.0, T.a) + 0.4*max(0.0, T.b));
+    return max(0.12, uAirTemperature/(uAirTemperature + max(T.r, 0.0)) + 0.3*max(0.0, T.a) + 0.05*max(0.0, T.b));
 }
 
 vec3 externalForces(in vec3 wsP,                       // world space center of current voxel
@@ -254,8 +256,8 @@ Presets.add('Fuel explosion', {
     group: 'Explosions',
     description: 'A cloud of petrol vapor catches fire, of the sort seen in every action film',
     solver: {
-        Nx: 160, Ny: 160, Nz: 160, voxel_size: 0.15,
-        timestep: 1.0/60.0, pace: 24.0, max_timesteps: 100000, max_time: 6.0,
+        Nx: 160, Ny: 144, Nz: 160, voxel_size: 0.14, growth_time: 2.2, growth_power: 1.0,
+        timestep: 1.0/60.0, pace: 30.0, max_timesteps: 100000, max_time: 9.0,
         detail: 4, billows: 1.8, billow_contrast: 0.25, heat_smoothing: 0.05, vorticity_scale: 0.1, pressure_cycles: 2, si_units: true,
         air_pressure: 1.013e5, air_temperature: 290.0,
         solid_floor: true, use_medium: false, ambient_inflow: true,
@@ -266,11 +268,11 @@ Presets.add('Fuel explosion', {
         sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.0, 1.0, 1.0], sunPower: 0.0,
         sunLatitude: 32.0, sunLongitude: 150.0, turbidity: 10.0, clouds: 0.3,
         ground: true, mountains: false, groundColor: [0.30, 0.27, 0.23],
-        tonemapper: 'filmic', exposure: 0.2, auto_exposure: true, highlights: 0.6, saturation: 1.2, contrast: 1.1, bloom: 0.05,
+        tonemapper: 'filmic', exposure: 1.0, auto_exposure: true, highlights: 0.6, saturation: 1.2, contrast: 1.45, bloom: 0.05,
         show_bounds: false
     },
     parameters: {},
-    camera: { pos: [12.0, 2.6, 34.0], tar: [12.0, 6.0, 12.0], near: 0.05, far: 2.0e4, fov: 36.0 },
+    camera: { pos: [11.2, 2.4, 36.0], tar: [11.2, 6.6, 11.2], near: 0.05, far: 2.0e4, fov: 36.0 },
     programs: { common, initial, inject, influence, collide, render }
 });
 

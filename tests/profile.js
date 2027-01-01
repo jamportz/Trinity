@@ -282,6 +282,6 @@ Profile.film = async function(times, columns=3, seconds=40.0)
 /** Start the scene again with some of its parameters changed */
 Profile.restart = function(parameters={})
 {
-    trinity.gui.setParameters(Object.assign({}, trinity.gui.getParameters(), parameters));
+    Object.assign(trinity.solver.uniforms_user, parameters);
     trinity.restartSim();
 }
