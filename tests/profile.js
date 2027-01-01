@@ -307,3 +307,34 @@ Profile.compiling = async function(seconds=40.0, count=14)
     return `${ready.length} of ${GLU.cold.length} programs were ready after ${(last/1000.0).toFixed(1)} s: ` + ready.sort((a, b) => b.took - a.took).slice(0, count)
            .map(program => `${program.name} ${(program.took/1000.0).toFixed(1)}`).join(', ') + '; still waiting for ' + GLU.cold.filter(program => !program.took).map(program => program.name).join(', ');
 }
+
+/** Browsers slow down the timers of pages which can't be seen. This replaces them, so that the tests also work then */
+Profile.background = function()
+{
+    let channel = new MessageChannel(), queue = [];
+    channel.port1.onmessage = () => {
+        let now = performance.now();
+        let due = queue.filter(entry => entry.at <= now);
+        queue = queue.filter(entry => entry.at > now);
+        for (const { call } of due) try { call(now); } catch (e) { console.error(e); }
+        if (queue.length) channel.port2.postMessage(0);
+    };
+    window.setTimeout = (call, delay=0) => { queue.push({ call: call, at: performance.now() + delay }); if (queue.length == 1) channel.port2.postMessage(0); return 0; };
+    window.requestAnimationFrame = call => window.setTimeout(call, 15);
+}
+
+/** Start a scene and film it, without waiting for it to finish. Then call Profile.filmed, more than once if it takes too long */
+Profile.record = function(times, columns=3, seconds=120.0)
+{
+    Profile.background();
+    trinity.gui.toggleHide();
+    Profile.result = null;
+    (async () => { let ready = await Profile.start(60); Profile.result = ready + ' ' + await Profile.film(times, columns, seconds); })();
+}
+
+Profile.filmed = async function(seconds=40.0)
+{
+    let start = performance.now();
+    while (!Profile.result && performance.now() - start < 1000.0*seconds) await new Promise(resolve => setTimeout(resolve, 100));
+    return Profile.result || 'still going: ' + Profile.state();
+}
