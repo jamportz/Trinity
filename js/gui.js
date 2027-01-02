@@ -294,6 +294,7 @@ GUI.prototype.buildSettings = function()
         look('Height of the sun', 'sunLatitude', { min: -4.0, max: 90.0 }),
         look('Direction of the sun', 'sunLongitude', { min: 0.0, max: 360.0 }),
         look('Haze', 'turbidity', { min: 0.5, max: 100.0, log: true }),
+        look('Blue of the air', 'air', { min: 0.0, max: 2.0 }),
         look('Clouds', 'clouds', { min: 0.0, max: 1.0 }),
         look('Bloom', 'bloom', { min: 0.0, max: 0.4 }),
         look('Contrast', 'contrast', { min: 0.5, max: 2.0 }),

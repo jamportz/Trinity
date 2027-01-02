@@ -130,7 +130,7 @@ function place(size, N, camera)
             structure: { city: 'vesuvius', width: 6000, voxel: 8.0, bare: true },
             channels: ['temperature', 'ash', 'cooler ash', 'water']
         }),
-        renderer: Object.assign({}, appearance, { sunLatitude: 11.0, sunLongitude: 190.0, turbidity: 3.0, clouds: 0.35, exposure: 1.2, contrast: 1.3 }),
+        renderer: Object.assign({}, appearance, { sunLatitude: 11.0, sunLongitude: 190.0, turbidity: 3.0, air: 0.4, clouds: 0.35, exposure: 1.2, contrast: 1.3 }),
         parameters: {},
         camera: camera,
         programs: {
@@ -290,7 +290,7 @@ ${phase}`
             timestep: 4.0, max_time: 3600.0, air_temperature: 302.0, lapse_rate: 0.0066, billows: 1.6, billow_contrast: 0.0, heat_smoothing: 0.0,
             channels: ['temperature', null, null, 'water']
         }),
-        renderer: Object.assign({}, appearance, { sunLatitude: 15.0, sunLongitude: 180.0, turbidity: 2.0, clouds: 0.25, exposure: 1.6, contrast: 1.45, anisotropy: 0.4, groundColor: [0.17, 0.19, 0.09] }),
+        renderer: Object.assign({}, appearance, { sunLatitude: 15.0, sunLongitude: 180.0, turbidity: 2.0, air: 0.4, clouds: 0.25, exposure: 1.6, contrast: 1.45, anisotropy: 0.4, groundColor: [0.17, 0.19, 0.09] }),
         parameters: {},
         camera: camera,
         programs: {

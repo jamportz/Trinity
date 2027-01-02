@@ -409,7 +409,7 @@ function add(name, explosion, suits, preset)
             parameters: Object.assign({}, preset.parameters, fitted.parameters),
             bomb: fitted.parameters,
             // (with the sun to the left of the camera, and behind it)
-            renderer: Object.assign({}, preset.renderer, { turbidity: Number((preset.renderer.turbidity/fitted.clarity).toPrecision(2)) },
+            renderer: Object.assign({}, preset.renderer, { turbidity: Number((preset.renderer.turbidity/fitted.clarity).toPrecision(2)), air: Number((preset.renderer.air/Math.pow(fitted.clarity, 0.7)).toPrecision(2)) },
                                     view ? { sunLongitude: (Math.round(Math.atan2(view[2], view[0])*180.0/Math.PI) + 295) % 360 } : {}),
             camera: fitted.camera
         });
@@ -419,7 +419,7 @@ function add(name, explosion, suits, preset)
 
 const appearance = {
     extinctionScale: 0.0, emissionScale: 0.0, anisotropy: 0.3, shadow_steps: 5,
-    sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.1, 1.0, 0.88], sunPower: 0.0, turbidity: 6.0,
+    sky: 'atmosphere', skyColor: [1.0, 1.0, 1.0], sunColor: [1.1, 1.0, 0.88], sunPower: 0.0, turbidity: 6.0, air: 1.0,
     tonemapper: 'filmic', exposure: 0.7, auto_exposure: true, highlights: 0.7, saturation: 1.2, contrast: 1.2, bloom: 0.06,
     ground: true, show_bounds: false
 };
@@ -517,7 +517,7 @@ add('City', 'Trinity',
             structure: { city: 'new-york', width: 6000, voxel: 4.0 }, fire_speed: 3.0, always_label: true, start_paused: true, start_label: 'Detonate',
             channels: ['temperature', 'smoke', 'dust', 'soot']
         }),
-        renderer: Object.assign({}, appearance, { sunLatitude: 20.0, sunLongitude: 205.0, sunColor: [1.15, 1.0, 0.82], turbidity: 2.1, clouds: 0.6, groundColor: [0.27, 0.27, 0.22], exposure: 1.8, highlights: 0.5, saturation: 1.2, contrast: 1.6, bloom: 0.05 }),
+        renderer: Object.assign({}, appearance, { sunLatitude: 20.0, sunLongitude: 205.0, sunColor: [1.15, 1.0, 0.82], turbidity: 2.1, air: 0.5, clouds: 0.6, groundColor: [0.27, 0.27, 0.22], exposure: 1.8, highlights: 0.5, saturation: 1.2, contrast: 1.6, bloom: 0.05 }),
         parameters: { dust_color: [0.72, 0.64, 0.54], dust_weight: 0.04 },
         programs: { common: cityCommon, initial: cityInitial, inject: cityInject, influence, collide, render: cityRender }
     });

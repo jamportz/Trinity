@@ -72,6 +72,7 @@ Renderer.defaultSettings = function()
         sunLongitude: 0.0,
         sunCurve: null,                 // optional changes of its brightness over time, as a list of [time, factor]
         turbidity: 4.0,                 // amount of haze in the atmosphere, relative to the clearest air (a hazy day is 30)
+        air: 1.0,                       // how much the air itself hides what is far away, behind a blue veil (less than one is like a filter on the camera)
         clouds: 0.0,                    // amount of cloud, high above
 
         // Surroundings
@@ -623,7 +624,7 @@ Renderer.prototype.renderJobs = function*(solver)
         uVoxel: Renderer.finestVoxel(solver),
         uStepSize: S.step_size,
         uShadowSteps: running ? Math.min(S.shadow_steps, trinity.fast_shadows || 5) : S.shadow_steps,
-        uAirScattering: [5.802e-6, 13.558e-6, 33.1e-6].map(x => air*x), // (as in render-sky.glsl)
+        uAirScattering: [5.802e-6, 13.558e-6, 33.1e-6].map(x => air*S.air*x), // (as in render-sky.glsl)
         uHazeExtinction: air*S.turbidity*4.44e-6,
         uClouds: air*S.clouds,
         uMountains: S.mountains && S.ground,
