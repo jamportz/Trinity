@@ -332,10 +332,13 @@ Renderer.prototype.getSunDirection = function()
     return [Math.sin(theta)*Math.cos(phi), Math.cos(theta), Math.sin(theta)*Math.sin(phi)];
 }
 
-/** Brightness of the windows and streets of cities (relative to sunlight), which are turned on when the sun sets */
-Renderer.prototype.cityLights = function()
+/** Brightness of the windows and streets of cities (relative to sunlight), which are turned on when the sun sets. A nuclear explosion cuts off the power */
+Renderer.prototype.cityLights = function(solver, time)
 {
-    return 0.006*this.settings.lights*Math.min(1.0, Math.max(0.0, -this.getSunDirection()[1]/0.07));
+    let working = 1.0;
+    if (solver.getUserUniforms().yield_kt && time > 0.0)
+        working = Math.max(0.0, 1.0 - time/0.9)*((time < 0.15 || Math.sin(61.0*time) + Math.sin(97.0*time) > 0.2) ? 1.0 : 0.15); // (after some flickering)
+    return 0.006*this.settings.lights*working*Math.min(1.0, Math.max(0.0, -this.getSunDirection()[1]/0.07));
 }
 
 /** Fraction of sunlight which reaches the ground through the atmosphere modelled in render-sky.glsl */
@@ -403,7 +406,7 @@ Renderer.prototype.sceneUniforms = function(solver, domain, time)
         uSkyColor: skyColor,
         uAtmosphere: atmosphere,
         sky_sampler: this.sky.textures[0],
-        uSkyGlow: [1.0, 0.72, 0.48].map(c => (atmosphere && solver.structure && !solver.structure.model) ? 0.003*this.cityLights()*c : 0.0),
+        uSkyGlow: [1.0, 0.72, 0.48].map(c => (atmosphere && solver.structure && !solver.structure.model) ? 0.003*this.cityLights(solver, time)*c : 0.0),
         uGround: S.ground,
         uGroundColor: S.groundColor,
         uGroundRange: domain.L[0],
@@ -447,7 +450,7 @@ Renderer.prototype.tabulateLook = function*(solver, time, back)
         uHasLook: bricks.looks_ready,
         back_sampler: back,
         uCamPos: trinity.getCamera().position.toArray(),
-        uShadowSteps: this.settings.shadow_steps
+        uShadowSteps: Math.min(this.settings.shadow_steps, GLU.handheld ? 3 : 5)
     });
     yield* this.kernels['look'].jobs(bricks.selected, bricks.pools[2], uniforms);
     bricks.looks_next = true;
@@ -640,7 +643,7 @@ Renderer.prototype.renderJobs = function*(solver, rehearsing=false)
         uAirScattering: [5.802e-6, 13.558e-6, 33.1e-6].map(x => air*S.air*x), // (as in render-sky.glsl)
         uHazeExtinction: air*S.turbidity*4.44e-6,
         uClouds: air*S.clouds,
-        uLights: this.cityLights(),
+        uLights: this.cityLights(solver, solver.shown_time),
         uSharpness: building ? Math.min(1.0, Math.max(0.35, this.image_size[1]/this.output_size[1])) : 1.0,
         uMountains: S.mountains && S.ground,
         uSea: S.sea,

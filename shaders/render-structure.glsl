@@ -711,8 +711,9 @@ vec3 cityGround(in vec2 xz, in vec3 elsewhere, in float pixel, out float water)
     if (uLights > 0.0)
     {
         // Lamps along the streets
-        vec2 lamp = fract(xz/31.0) - 0.5;
-        float pools = mix(exp(-14.0*dot(lamp, lamp)), 0.22, smoothstep(5.0, 25.0, pixel));
+        vec2 block = floor(xz/29.0);
+        vec2 lamp = fract(xz/29.0) - 0.5 - 0.45*(vec2(hash2(block + 7.3), hash2(block + 41.9)) - 0.5);
+        float pools = mix(exp(-16.0*dot(lamp, lamp)), 0.20, smoothstep(5.0, 25.0, pixel))*(0.5 + hash2(block + 3.7));
         streetLight = (length(xz) > uFlattened.y) ? uLights*road*(0.10 + 1.1*pools)*vec3(0.50, 0.30, 0.13) : vec3(0.0);
     }
 

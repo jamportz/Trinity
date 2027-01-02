@@ -689,7 +689,8 @@ Solver.prototype.updateActivity = function*(index)
     if (!this.kernels['activity'] || !(this.bricks || this.usesOpenness())) return;
     yield* this.run('activity', [this.activity], Object.assign(trinity.getRenderer().mediumUniforms(), this.scalarUniforms(index)));
     if (this.usesOpenness() || this.usesBillows()) this.activity.generateMips();
-    if (this.usesOpenness()) yield* this.run('openness', [this.openness], { activity_sampler: this.activity, uOpennessN: this.openness.size });
+    let rest = (GLU.handheld && this.frame > 10 && this.frame % 2 == 1); // (this changes slowly, so tablets only do it every other step. In between, they update the light instead)
+    if (this.usesOpenness() && !rest) yield* this.run('openness', [this.openness], { activity_sampler: this.activity, uOpennessN: this.openness.size });
     if (this.usesBillows())  yield* this.run('surface', this.surface[1], { activity_sampler: this.activity, uSurfaceN: this.surface[1][0].size });
     this.new_surface = true;
 }

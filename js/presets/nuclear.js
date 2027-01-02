@@ -408,9 +408,9 @@ function add(name, explosion, suits, preset)
             solver: Object.assign({}, fitted.solver, preset.solver),
             parameters: Object.assign({}, preset.parameters, fitted.parameters),
             bomb: fitted.parameters,
-            // (with the sun to the left of the camera, and behind it)
+            // (with the sun to the left of the camera, and behind it. After sunset, the last of the light is behind the city instead)
             renderer: Object.assign({}, preset.renderer, { turbidity: Number((preset.renderer.turbidity/fitted.clarity).toPrecision(2)), air: Number((preset.renderer.air/Math.pow(fitted.clarity, 0.7)).toPrecision(2)) },
-                                    view ? { sunLongitude: (Math.round(Math.atan2(view[2], view[0])*180.0/Math.PI) + 295) % 360 } : {}),
+                                    view ? { sunLongitude: (Math.round(Math.atan2(view[2], view[0])*180.0/Math.PI) + ((preset.renderer.sunLatitude < 0.0) ? 515 : 295)) % 360 } : {}),
             camera: fitted.camera
         });
     };
@@ -507,9 +507,9 @@ const cityInject = insert(inject, '    vec3 X = fromGroundZero(wsP, L);\n', `
     }
 `).replace('dust_lift*0.02*', 'dust_lift*0.006*');
 
-add('City', 'Trinity',
-    { N: [176, 144, 176], size: 3168.0, stretch: [2.25, 1.6, 2.25], core: [0.6, 0.7, 0.6], smallest: 0.45, growing: 1.2, blast: 3.6, spreading: 40.0, timestep: 0.125, duration: 80.0, camera: { pos: [-1254.0, 420.0, 1696.0], tar: [0.0, 390.0, 0.0] }, closeness: 0.4 },
-    {
+const overCity = { N: [176, 144, 176], size: 3168.0, stretch: [2.25, 1.6, 2.25], core: [0.6, 0.7, 0.6], smallest: 0.45, growing: 1.2, blast: 3.6, spreading: 40.0, timestep: 0.125, duration: 80.0,
+                   camera: { pos: [-1254.0, 420.0, 1696.0], tar: [0.0, 390.0, 0.0] }, closeness: 0.4 };
+const city = {
         group: 'Nuclear',
         description: 'What one of these bombs would do to a city. The shock wave, falling buildings, dust and fires are all simulated.',
         solver: Object.assign({}, physics, {
@@ -520,6 +520,13 @@ add('City', 'Trinity',
         renderer: Object.assign({}, appearance, { sunLatitude: 20.0, sunLongitude: 205.0, sunColor: [1.15, 1.0, 0.82], turbidity: 2.1, air: 0.5, clouds: 0.6, groundColor: [0.27, 0.27, 0.22], exposure: 1.8, highlights: 0.5, saturation: 1.2, contrast: 1.6, bloom: 0.05 }),
         parameters: { dust_color: [0.72, 0.64, 0.54], dust_weight: 0.04 },
         programs: { common: cityCommon, initial: cityInitial, inject: cityInject, influence, collide, render: cityRender }
-    });
+};
+add('City', 'Trinity', overCity, city);
+
+add('City at night', 'Trinity', overCity, Object.assign({}, city, {
+        description: 'The same thing in Hong Kong after sunset, where the fireball is the only light which is left.',
+        solver: Object.assign({}, city.solver, { structure: Object.assign({}, city.solver.structure, { city: 'hong-kong' }) }),
+        renderer: Object.assign({}, city.renderer, { sunLatitude: -8.0, skyColor: [0.80, 1.0, 1.35], sunColor: [1.0, 1.0, 1.0], lights: 0.8, turbidity: 3.0, air: 0.6, clouds: 0.3, exposure: 0.6, highlights: 0.55, bloom: 0.08 })
+}));
 
 })();
