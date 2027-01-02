@@ -403,6 +403,16 @@ const tests = {
         log(`stretched, rising air: within ${(100*change).toFixed(2)}% of what is expected`, change < 0.01);
         solver.dispose();
 
+        // As the domain grows, what it finds outside is the same undisturbed air, whose water content depends on the height
+        const damp = INITIAL(`T.a = exp(-wsP.y/2300.0);`);
+        solver = makeSolver([32, N, 32], { voxel_size: 5.0e3/N, stretch: [1.0, 1.5, 1.0], core: [0.5, 0.5, 0.5], si_units: true, solid_floor: true, ambient_inflow: true,
+                                           growth_time: 20.0, growth_power: 1.0, timestep: 0.05 }, { initial: damp });
+        for (let n=0; n<80; ++n) solver.step();
+        let water = readVolume(solver.T[0]), worst = 0;
+        for (let j=0; j<N; ++j) worst = Math.max(worst, Math.abs(water[4*(32*(N*16 + j) + 16) + 3]/Math.exp(-solver.domain.position(j + 0.5, 1)/2300.0) - 1));
+        log(`stretched, growing by ${(100*(solver.domain.scale - 1)).toFixed(0)}%: undisturbed air within ${(100*worst).toFixed(1)}% of what is expected`, worst < 0.02);
+        solver.dispose();
+
         // Shock tube
         const unit = Math.sqrt(1.0e5);
         const tube = DEFAULT_PROGRAMS.initial + `

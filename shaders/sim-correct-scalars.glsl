@@ -146,7 +146,12 @@ void kernel(in ivec3 X, out vec4 T_out)
 
     // Fluid which just entered has no history to correct with
     vec3 p = x + back;
+#ifdef AMBIENT_INFLOW
+    vec3 further;
+    bool entered = (enteredFrom(p, brickVoxel(), further) > 0.0);
+#else
     bool entered = any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(uN)));
+#endif
 
 #ifdef BRICKS
     vec4 T = entered ? texelFetch(pool1_sampler, brickTexel, 0) : correctBricks(X, x, back, forward);

@@ -34,6 +34,16 @@ vec3 sampleVelocity(in sampler3D V, in vec3 x)
                 textureLod(V, (x + vec3(0.0, 0.0, 0.5))*invN, 0.0).z);
 }
 
+// How much of the gas which is now somewhere came in through an open side of the domain (or from where that just expanded), given where it was at the start of the step, and
+// the size of the voxels there? This goes from zero at the centers of the outermost voxels to one at those of the next ones, which would be outside. In between, interpolate between
+// the two. So this also returns how far away the latter are. (Otherwise, while the domain grows slowly, the outermost voxels would keep the values which they had lower down)
+float enteredFrom(in vec3 p, in float size, out vec3 further)
+{
+    vec3 beyond = clamp(max(vec3(uOpenLo)*(0.5 - p/size), vec3(uOpenHi)*((p - vec3(uN))/size + 0.5)), 0.0, 1.0);
+    further = size*(2.0*step(0.5*vec3(uN), p) - 1.0)*(1.0 - beyond)*vec3(greaterThan(beyond, vec3(0.0)));
+    return max(beyond.x, max(beyond.y, beyond.z));
+}
+
 // How much of the gas arriving at a face (i.e. one of the components of the velocity) came from outside the domain during the step, given where it was at the start? This goes from zero
 // at the outermost faces which are solved for to one at the next ones, which are outside. Gas which enters has the momentum of the undisturbed air, and not that of the gas which was
 // already there. Otherwise a draft through one of the sides could feed on itself, until it has blown everything out of the domain
