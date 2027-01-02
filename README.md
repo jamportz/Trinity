@@ -4,6 +4,7 @@
 
 <a href='https://jamportz.github.io/Trinity/?preset=Trinity'><img src="./thumbs/trinity.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=City'><img src="./thumbs/city.jpg" width="49%"/></a>
 <a href='https://jamportz.github.io/Trinity/?preset=Fuel%20explosion'><img src="./thumbs/fuel-explosion.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=Bikini%20Atoll'><img src="./thumbs/bikini-atoll.jpg" width="49%"/></a>
+<a href='https://jamportz.github.io/Trinity/?preset=City%20at%20night'><img src="./thumbs/city-at-night.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=Petrol%20station'><img src="./thumbs/petrol-station.jpg" width="49%"/></a>
 <a href='https://jamportz.github.io/Trinity/?preset=Rocket%20launch'><img src="./thumbs/rocket-launch.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=Fireworks'><img src="./thumbs/fireworks.jpg" width="49%"/></a>
 
 There is also a [version for the command line](#on-the-cpu), which runs the same simulation on all the cores of a CPU, for sizes which do not fit on a graphics card.
@@ -11,12 +12,13 @@ There is also a [version for the command line](#on-the-cpu), which runs the same
 ## What it can do
 
 - **Nuclear explosions**, including the shock wave, in real units. The default scene is the Trinity test of July 1945, which the project is named after. Others to choose from are the bombs dropped on Hiroshima and Nagasaki, and tests up to the 50 megatons of the Tsar Bomba.
-- **Real cities**, built out of voxels from map data, on their real terrain: New York, London, Hong Kong, Paris, Tokyo, Shanghai, Chicago, San Francisco, Dubai, Sydney and Singapore, or any other by name. The blast knocks them down, covers them in dust and sets them on fire.
+- **Real cities**, built out of voxels from map data, on their real terrain: New York, London, Hong Kong, Paris, Tokyo, Shanghai, Chicago, San Francisco, Dubai, Sydney and Singapore, or any other by name. The blast knocks them down, covers them in dust and sets them on fire. By day, or at night, when the fireball is the only light.
 - **Ordinary explosions**, with burning debris and sparks, as a starting point for making your own.
 - **Fireworks** over the East River in New York, at dusk.
 - **A rocket launch**, whose exhaust boils the water sprayed on the pad.
 - **Weather and volcanoes**: a thunderstorm, a sandstorm rolling over Dubai, a tornado, and an eruption of Vesuvius.
 - **Things falling to bits**: a house next to a nuclear test, cooling towers, a petrol station, and a castle with a dragon. These are still being worked on.
+- **Two smoke rings** which run into each other, and break up into a wreath of smaller ones.
 - **OpenVDB** import and export. Save a moment or a whole sequence to render in Arnold, Houdini, Blender and so on. Or open volumes made elsewhere, and set them in motion.
 - **Videos and sprite sheets**, recorded frame by frame, so they play smoothly however long each frame took.
 
@@ -79,6 +81,8 @@ Light scattered many times is found by tracing cones through a low resolution co
 Graphics drivers stop any page which keeps them busy for too long, and nothing else on the screen can move in the meantime. So each timestep is divided into many small parts, which are [handed out](js/gl.js) as fast as the graphics card gets through them, with the pictures in between. This learns how long each program takes from timers, or from how soon they finish.
 
 Most of a city just stands there at any given moment. So only the blocks where there is wind, fire or something falling are updated in each step.
+
+Drivers also put off part of the work of compiling a program until it is first used. That can take many seconds, which would be a pity in the middle of an explosion. So while you look at the calm before it, the page goes through two timesteps without showing them, and then puts everything back.
 
 To find out what takes the time on your own machine, choose "Test the speed" in the settings.
 
