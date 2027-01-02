@@ -255,7 +255,7 @@ Trinity.prototype.choose_explosion = function(name)
     let fitted = JSON.parse(JSON.stringify(preset.explode(name, city || undefined)));
     Object.assign(state.SOLVER_STATE, fitted.solver, city ? { structure: city } : {});
     Object.assign(state.SIMULATION_STATE, fitted.bomb);
-    for (const key of ['sunLongitude', 'turbidity']) state.RENDERER_STATE[key] = fitted.renderer[key];
+    for (const key of ['sunLongitude', 'turbidity', 'air']) state.RENDERER_STATE[key] = fitted.renderer[key];
     state.CAMERA_STATE = fitted.camera;
     this.load_state(JSON.parse(JSON.stringify(state)));
 }

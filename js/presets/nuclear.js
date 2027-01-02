@@ -447,7 +447,7 @@ add('Bikini Atoll', 'Castle Bravo',
         group: 'Nuclear',
         description: 'A hydrogen bomb in the Pacific: 15 megatons, on a reef, at dawn on 1 March 1954. The air is warm and damp, so the shock wave and the rising cloud leave fog behind.',
         solver: Object.assign({}, physics, { max_timesteps: 100000, air_pressure: 1.01e5, air_temperature: 300.0 }),
-        renderer: Object.assign({}, appearance, { sunLatitude: 14.0, sunLongitude: 150.0, turbidity: 16.0, clouds: 0.3, sea: true, groundColor: [0.10, 0.16, 0.17] }),
+        renderer: Object.assign({}, appearance, { sunLatitude: 8.0, sunLongitude: 178.0, turbidity: 16.0, clouds: 0.3, exposure: 1.6, contrast: 1.6, sea: true, groundColor: [0.10, 0.16, 0.17] }),
         parameters: { humidity: 0.8, dust_color: [0.80, 0.77, 0.70], dust_opacity: 0.1 },
         programs: { common, initial, inject, influence, collide, render }
     });
