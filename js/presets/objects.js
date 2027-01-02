@@ -1173,7 +1173,7 @@ void groundRemap(in vec3 X, in float time, inout vec3 albedo)
         group: 'Space',
         description: 'The exhaust hits a wedge under the launch pad, which turns it aside, and boils the water sprayed there to protect the pad from the noise. Most of what you see is steam.',
         solver: Object.assign({}, solver, grid, {
-            timestep: 1.0/48.0, pace: 24.0, max_time: 15.0, watch: [[5, 0, 0, 0], [7, 0, 5, 0], [9, 0, 18, 0], [11, 0, 42, 0], [13, 0, 76, 0], [15, 0, 118, 0]], wind_load: 0.0, start_label: 'Launch', start_paused: false, billows: 1.8, billow_contrast: 0.1, vorticity_scale: 0.15,
+            timestep: 1.0/48.0, pace: 24.0, max_time: 15.0, watch: [[5, 0, 0, 0], [7, 0, 5, 0], [9, 0, 18, 0], [11, 0, 42, 0], [13, 0, 76, 0], [15, 0, 118, 0]], wind_load: 0.0, start_label: 'Launch', billows: 1.8, billow_contrast: 0.1, vorticity_scale: 0.15,
             fragments: { count: 0, from: [0.0, 13.6, 0.0], within: 2.4, start: [0.5, 2.4], speed: [3.0, 15.0], up: -0.4, drag: 0.03, lasts: 1.0, width: 0.35,
                          points: { glow: 3.0, size: 0.3, sheds: 0, more: [
                              { count: 900 },

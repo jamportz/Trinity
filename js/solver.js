@@ -1015,7 +1015,7 @@ Solver.prototype.stepBlast = function*(time, dt, domain)
     this.refined = false;
 
     // Once it is over, hand over to the main solver. The flow left behind has no more sound waves, so can be made incompressible.
-    let finished = (time + dt >= S.blast_duration);
+    let finished = (time + dt >= S.blast_duration || !!this.rehearsing); // (see Trinity.pictureJobs)
     if (!finished) yield* this.blast.requestSpeed(this);
     yield* this.blast.toFields(this, this.V[1], this.T[2], finished);
     yield* this.updateActivity(2);

@@ -613,7 +613,9 @@ GUI.prototype.update = function()
 {
     let solver = trinity.getSolver();
     if (!solver.N) return;
+    let waiting = (solver.frame == 0 || trinity.rehearsing); // (see Trinity.pictureJobs)
     let caption = GUI.caption();
+    if (trinity.rehearsing) caption.time = GUI.captionTime(0.0);
     let set = (element, text) => { if (element.textContent != text) element.textContent = text; };
     set(GUI.find('caption-time'), caption.time);
     set(GUI.find('caption-label'), caption.scale);
@@ -623,7 +625,7 @@ GUI.prototype.update = function()
     let recording = trinity.recorder.active;
     this.playButton.classList.toggle('recording', recording);
     if (recording)              this.playButton.update('stop', 'Stop recording');
-    else if (solver.paused)     this.playButton.update('play', (solver.frame == 0 && solver.settings.start_paused) ? (solver.settings.start_label || 'Start') : 'Play');
+    else if (solver.paused)     this.playButton.update('play', trinity.start_when_ready ? 'Getting ready…' : (waiting && solver.settings.start_paused) ? (solver.settings.start_label || 'Start') : 'Play');
     else                        this.playButton.update('pause', 'Pause');
 
     let now = performance.now();

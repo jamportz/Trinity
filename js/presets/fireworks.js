@@ -156,9 +156,9 @@ Presets.add('Fireworks', {
     description: 'A display over the East River in New York, at dusk. The smoke hangs in the air, where the shells which come later light it up.',
     solver: {
         Nx: SIZE[0], Ny: SIZE[1], Nz: SIZE[2], voxel_size: VOXEL,
-        timestep: 1.0/24.0, pace: 24.0, max_timesteps: 100000, max_time: 62.0,
+        timestep: 1.0/18.0, pace: 18.0, max_timesteps: 100000, max_time: 62.0,
         detail: 4, billows: 0.8, billow_contrast: 0.0, heat_smoothing: 0.0, vorticity_scale: 0.1, pressure_cycles: 2, si_units: true,
-        air_pressure: 1.013e5, air_temperature: 297.0,
+        air_pressure: 1.013e5, air_temperature: 297.0, start_paused: true,
         solid_floor: true, use_medium: false, ambient_inflow: true,
         fragments: {
             bounces: false, seed: 4,

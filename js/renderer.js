@@ -535,7 +535,7 @@ Renderer.prototype.updateLighting = function*(domain, uniforms, running)
     for (let n=0; n<iterations; ++n)
     {
         let blend = (this.lighting_age < 4) ? 1.0/(1.0 + 0.5*this.lighting_age) : 0.35;
-        if (!running) blend = Math.max(0.02, Math.min(blend, 1.0/(1.0 + 0.5*this.spp)));
+        if (!running && this.lighting_age >= 4) blend = Math.max(0.02, Math.min(blend, 1.0/(1.0 + 0.5*this.spp)));
         let u = Object.assign({}, uniforms, {
             fluence_sampler: this.fluence[0], ground_sampler: this.groundMap[0].textures[0], fireball_sampler: this.fireball.textures[0],
             uRotation: Renderer.randomRotation(), uRandom: [Math.random(), Math.random(), Math.random(), Math.random()], uBlend: blend, uCones: cones });
@@ -589,14 +589,15 @@ Renderer.prototype.isFinished = function(solver)
     return solver.paused && this.spp >= this.settings.max_spp;
 }
 
-/** Add another sample to the image, and show it. (This is a generator, see GLU.Pacer) */
-Renderer.prototype.renderJobs = function*(solver)
+/** Add another sample to the image, and show it. (This is a generator, see GLU.Pacer). To get ready, this can also go through what it does while the simulation is running,
+*   without showing the result */
+Renderer.prototype.renderJobs = function*(solver, rehearsing=false)
 {
     if (!this.compiled_successfully || !solver.textures || !this.images)
         return;
 
     let S = this.settings;
-    let running = !solver.paused;
+    let running = !solver.paused || rehearsing;
     if (!running && this.spp >= S.max_spp)
         return;
     let building = running && !trinity.getRecorder().active && !trinity.fixed_size; // (see buildUp)
@@ -673,11 +674,17 @@ Renderer.prototype.renderJobs = function*(solver)
                 gl.disable(gl.SCISSOR_TEST);
                 yield GLU.did(program, width*rows);
             }
+        if (rehearsing) break;
         this.images.reverse();
         this.spp++;
     }
     if (building) this.buildUp(solver, viewUniforms);
     this.view = viewUniforms;
+    if (rehearsing)
+    {
+        this.history_valid = false;
+        return;
+    }
 
     this.display(running);
     if (S.show_bounds && !this.transparent) this.drawBounds(camera, domain);

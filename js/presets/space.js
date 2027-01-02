@@ -222,7 +222,7 @@ Presets.add('Supernova', {
     description: 'A star blows up. Its layers of hydrogen, oxygen and heavier elements fly apart, slow down as they run into the gas around it, and break up into filaments. Save it as VDB files to use as a nebula elsewhere.',
     solver: {
         Nx: 128, Ny: 128, Nz: 128, voxel_size: 0.078125,
-        timestep: 1.0/40.0, timestep_start: 1.0/400.0, timestep_growth: 0.06, pace: 24.0, max_timesteps: 100000, max_time: 9.0,
+        timestep: 1.0/40.0, timestep_start: 1.0/400.0, timestep_growth: 0.06, pace: 24.0, max_timesteps: 100000, max_time: 9.0, start_paused: true, start_label: 'Explode',
         detail: 4, vorticity_scale: 0.05, pressure_cycles: 2,
         use_medium: false, ambient_inflow: true,
         channels: ['particles', 'hydrogen', 'oxygen', 'heavy_elements']

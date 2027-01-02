@@ -287,7 +287,7 @@ ${phase}`
         group: 'Nature',
         description: 'A summer afternoon, speeded up 150 times. Warm, damp air rises, and the heat released as its water condenses drives it up to the edge of the stratosphere, where it spreads out into an anvil.',
         solver: Object.assign({}, physics, grid, {
-            timestep: 4.0, max_time: 3600.0, air_temperature: 302.0, lapse_rate: 0.0066, billows: 1.6, billow_contrast: 0.0, heat_smoothing: 0.0,
+            timestep: 4.0, max_time: 3600.0, start_paused: true, air_temperature: 302.0, lapse_rate: 0.0066, billows: 1.6, billow_contrast: 0.0, heat_smoothing: 0.0,
             channels: ['temperature', null, null, 'water']
         }),
         renderer: Object.assign({}, appearance, { sunLatitude: 15.0, sunLongitude: 180.0, turbidity: 2.0, air: 0.4, clouds: 0.25, exposure: 1.6, contrast: 1.45, anisotropy: 0.4, groundColor: [0.17, 0.19, 0.09] }),

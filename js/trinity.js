@@ -284,6 +284,7 @@ Trinity.prototype.choose_explosion = function(name)
 /** Some scenes wait for the user to set them off. Show what they look like before that (see frameJobs) */
 Trinity.prototype.show_start = function()
 {
+    this.start_when_ready = false;
     this.unprepared = this.solver.settings.start_paused && !this.recorder.active;
     if (!this.unprepared) return;
     this.solver.paused = true;
@@ -451,6 +452,13 @@ Trinity.prototype.show_errors = function()
 
 Trinity.prototype.pauseSimToggle = function()
 {
+    if (this.rehearsal_due && this.solver.paused && this.solver.frame == 0 && !this.recorder.active)
+    {
+        // If it started now it would keep stopping, so finish getting ready first (see pictureJobs)
+        this.start_when_ready = !this.start_when_ready;
+        this.notify(this.start_when_ready ? 'Getting ready…' : '');
+        return;
+    }
     this.stop_rehearsing();
     this.solver.pauseToggle();
     this.update_resolution_scale();
@@ -542,18 +550,29 @@ Trinity.prototype.pictureJobs = function*()
         this.unprepared = false;
         this.render_dirty();
     }
-    else if (this.rehearsal_due && this.solver.frame == 0 && this.renderer.spp >= 12)
+    else if (this.rehearsal_due && this.solver.frame == 0 && (this.renderer.spp >= 12 || this.start_when_ready))
     {
         // Graphics drivers only finish compiling the programs when they are first used, which would keep the user waiting after starting the simulation.
-        // So go through the first timestep while there is nothing else to do, then put everything back
-        this.rehearsing = true;
-        yield* this.solver.stepJobs();
-        yield* this.renderer.lightJobs(this.solver);
+        // So go through two timesteps while there is nothing else to do, then put everything back. (If it starts with a blast, the second one is what comes after that)
+        this.rehearsing = this.solver.rehearsing = true;
+        for (let n=0; n<2; ++n)
+        {
+            yield* this.solver.stepJobs();
+            yield* this.renderer.lightJobs(this.solver);
+        }
+        yield* this.renderer.renderJobs(this.solver, true);
         this.solver.restart();
         yield* this.solver.prepareJobs();
-        this.rehearsing = false;
+        this.rehearsing = this.solver.rehearsing = false;
         this.rehearsal_due = false;
-        this.renderer.fields_dirty = true;
+        let samples = this.renderer.spp;
+        this.renderer.resetLighting();
+        this.renderer.spp = samples; // (what was drawn so far is still right)
+        if (!this.start_when_ready) return;
+        this.start_when_ready = false;
+        this.notify('');
+        this.solver.paused = false;
+        this.update_resolution_scale();
         return;
     }
     yield* this.renderer.renderJobs(this.solver);
@@ -563,7 +582,7 @@ Trinity.prototype.pictureJobs = function*()
 Trinity.prototype.stop_rehearsing = function()
 {
     if (!this.rehearsing) return;
-    this.rehearsing = false;
+    this.rehearsing = this.solver.rehearsing = false;
     this.picture = null;
     this.solver.restart();
     this.unprepared = true;
@@ -729,7 +748,7 @@ Trinity.prototype.render_dirty = function()
 /** Call when only the camera has changed */
 Trinity.prototype.camera_dirty = function()
 {
-    this.stop_rehearsing();
+    if (!this.start_when_ready) this.stop_rehearsing();
     this.camera_moved = true;
     if (this.renderer) this.renderer.resetImage();
 }

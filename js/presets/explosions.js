@@ -259,7 +259,7 @@ Presets.add('Fuel explosion', {
         Nx: 160, Ny: 144, Nz: 160, voxel_size: 0.10, growth_time: 2.2, growth_power: 1.0,
         timestep: 1.0/60.0, pace: 30.0, max_timesteps: 100000, max_time: 9.0,
         detail: 4, billows: 1.8, billow_contrast: 0.25, heat_smoothing: 0.05, vorticity_scale: 0.1, pressure_cycles: 2, si_units: true,
-        air_pressure: 1.013e5, air_temperature: 290.0,
+        air_pressure: 1.013e5, air_temperature: 290.0, start_paused: true, start_label: 'Explode',
         solid_floor: true, use_medium: false, ambient_inflow: true,
         fragments: { count: 30, from: [0.0, 1.4, 0.0], within: 0.9, start: [0.0, 0.08], speed: [7.0, 25.0], up: 0.25, drag: 0.012, lasts: 2.6, width: 0.17, gives: [2100.0, 0.3, 1.2, 0.0],
                      points: { glow: 4.0, size: 0.16, sheds: 26, spark_glow: 2.5, spark_size: 0.4, lasts: [0.2, 1.3], speed: 2.2, keeps: 0.35, drag: 2.5, falls: 1.6,
