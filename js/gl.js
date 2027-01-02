@@ -800,9 +800,11 @@ ${store}    }
     const BRICK_VERTEX_SHADER = `
 precision highp float;
 precision highp int;
+precision highp sampler3D;
 uniform vec3 uPoolTexels;
 uniform int uTileSize;
 uniform int uInset;
+//CULL
 layout(location = 0) in ivec2 aTile;     // position in the pool, within this row of tiles
 layout(location = 1) in ivec3 aBrick;    // position in the virtual grid
 flat out ivec2 vOrigin;
@@ -813,6 +815,9 @@ void main()
     vBrick = aBrick;
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
     gl_Position = vec4(2.0*(vec2(vOrigin) + mix(vec2(uInset), vec2(uTileSize - uInset), corner))/uPoolTexels.xy - 1.0, 0.0, 1.0);
+#ifdef CULL
+    if (texelFetch(busy_sampler, aBrick, 0).r == 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+#endif
 }
 `;
 
@@ -823,7 +828,8 @@ void main()
     * that of the brick, as brickIndex.
     *
     * In the options, brick is the size of the bricks (by default 16^3 voxels), border the number of extra voxels stored all
-    * round each (by default 1), interior whether to leave those out, and fields the number of pools written (by default 1).
+    * round each (by default 1), interior whether to leave those out, and fields the number of pools written (by default 1). If cull is set, it skips the
+    * bricks for which the texture busy_sampler, which has one texel for each, contains zero.
     * @constructor
     */
     this.BrickKernel = function(name, source, options={})
@@ -858,7 +864,7 @@ ${zeros}    for (int layer=0; layer<uLayers; ++layer)
 ${store}    }
 }
 `;
-        this.program = new GLU.Program(name, source + main, BRICK_VERTEX_SHADER);
+        this.program = new GLU.Program(name, source + main, BRICK_VERTEX_SHADER.replace('//CULL', options.cull ? '#define CULL\nuniform sampler3D busy_sampler;' : ''));
     }
 
     /** Evaluate the kernel at all the voxels of a list of tiles, writing to a pool (or a list of them). This is a generator, see GLU.Kernel.jobs. */

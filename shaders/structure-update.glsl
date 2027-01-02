@@ -15,19 +15,13 @@
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D map_sampler;    // (height, material, kind of ground, level of the ground) for each column
-uniform sampler3D V_sampler;      // velocity of the gas
-uniform floatSampler3D U0_sampler;     // state of the gas during the blast
-uniform floatSampler3D U1_sampler;
-uniform bool  uBlasting;
+uniform sampler3D busy_sampler;   // (see structure-busy.glsl)
 uniform ivec3 uMove;
 uniform bool  uReact;             // apply damage and fire this time?
 uniform float uMoveDt;            // time available for each move
 uniform int   uSeed;
-uniform vec3  uFlash;             // position of the center of the fireball
-uniform float uFlashEnergy;       // thermal energy it radiated during this step, as joules over 4 pi
 uniform float uFireSpeed;         // speeds up the spread of fire
-uniform float uPeak;              // the peak of the shock wave, relative to what the grid can resolve
-uniform vec3  uShock;             // beyond the domain of the gas: where the shock wave starts and ends this step, and its pressure
+uniform float uSlowDt;            // time since the last turn of those bricks which are only updated every few steps
 
 uvec3 random3(in ivec3 X, in int seed)
 {
@@ -54,14 +48,6 @@ int lowest(in ivec2 X)
 }
 
 bool solid(in ivec3 X) { return X.y < lowest(X.xz) || fetchState(X).r > 0.0; }
-
-// Position relative to the center of the floor, in meters
-vec3 groundPosition(in ivec3 X) { return (vec3(X) + 0.5 - vec3(0.5, 0.0, 0.5)*vec3(uStructureN))*uStructureH; }
-
-// Position within the domain of the gas, in voxel units
-vec3 gasPosition(in ivec3 X) { return inVoxels(groundPosition(X)/uDL); }
-
-bool inGas(in vec3 x) { return all(greaterThan(x, vec3(0.0))) && all(lessThan(x, vec3(uN))); }
 
 // Does the contents of a voxel move this time, and in which direction?
 bool moves(in ivec3 X, out ivec3 to)
@@ -133,25 +119,6 @@ bool visible(in vec3 a, in vec3 b)
     return true;
 }
 
-// The pressure on the building at some point, and for how long it has been acting
-float pressureAt(in ivec3 X, in vec3 x, out float acting)
-{
-    acting = uDt;
-    float distance = length(groundPosition(X).xz);
-    if (distance > uShock.x && distance <= uShock.y)
-    {
-        acting = max(uDt, 0.5);
-        return uShock.z;
-    }
-    if (!inGas(x)) return 0.0;
-    vec3 v = sampleVelocity(V_sampler, x);
-    if (!uBlasting) return 0.6*dot(v, v);
-    vec4 a, b;
-    ivec3 G = clamp(ivec3(x), ivec3(0), uN - 1);
-    toPrimitive(fetchFloat(U0_sampler, G), fetchFloat(U1_sampler, G), a, b);
-    return uPeak*(abs(b.x - airPressure(heightAt(x.y))) + 0.5*a.x*dot(v, v));
-}
-
 // (Changes can be smaller than an 8 bit texture can represent, so round up or down at random)
 float dither(in float x, in float random) { return floor(clamp(x, 0.0, 1.0)*255.0 + random)/255.0; }
 
@@ -199,6 +166,8 @@ void kernel(in ivec3 X, out vec4 state_out)
 
     if (uReact)
     {
+        bool slow = (texelFetch(busy_sampler, X/8, 0).r < 0.75);
+        float dt = slow ? uSlowDt : uDt;
         ivec3 up = ivec3(0, 1, 0);
         vec3 x = gasPosition(X);
         vec2 withstands = strength(material);
@@ -217,7 +186,7 @@ void kernel(in ivec3 X, out vec4 state_out)
         {
             float acting;
             float load = pressureAt(X, x, acting);
-            if (load > 1.0e3)
+            if (load > LEAST_LOAD)
             {
                 // A shock wave is reflected from the sides which face it, while those behind are sheltered, as are buildings with others just in front
                 vec3 ray = normalize(vec3(X) + 0.5 - uFlash);
@@ -257,13 +226,13 @@ void kernel(in ivec3 X, out vec4 state_out)
                         vec4 below = fetchState(X + ivec3(i, -1, k));
                         if (below.r > 0.0 && below.g < 1.0) supports += min(1.0, 1.5 - below.g);
                     }
-                    if (supports < 2.0 && random.y < 1.0 - exp(-uDt/0.25)) state.g = 1.0;
+                    if (supports < 2.0 && random.y < 1.0 - exp(-dt/0.25)) state.g = 1.0;
                 }
 
                 // A damaged frame can give way under the weight of whatever stands on it
                 vec4 map = texelFetch(map_sampler, ivec3(X.xz, 0), 0);
                 float weight = map.w + map.x - (float(X.y) + 0.5)*uStructureH; // (as the height of building above)
-                if (framed && state.g > 0.55 && random.y < uDt*0.9*(state.g - 0.5)*max(0.0, weight - 25.0)/60.0) state.g = 1.0;
+                if (framed && state.g > 0.55 && random.y < dt*0.9*(state.g - 0.5)*max(0.0, weight - 25.0)/60.0) state.g = 1.0;
             }
 
             if (state.g >= 1.0)
@@ -275,11 +244,10 @@ void kernel(in ivec3 X, out vec4 state_out)
         }
 
         // The flash sets fire to whatever faces it. About 1 J/mm^2 is enough to char wood and ignite paper and cloth
-        if (exposed && uFlashEnergy > 0.0)
+        float exposure = (slow ? uFlashEnergy.y : uFlashEnergy.x)*exposureAt(vec3(X));
+        if (exposed && exposure > LEAST_EXPOSURE)
         {
-            vec3 ray = uFlash - vec3(X) - 0.5;
-            float exposure = uFlashEnergy/(dot(ray, ray)*uStructureH*uStructureH);
-            if (exposure > 1.0e4 && visible(vec3(X) + 0.5 + normalize(ray), uFlash))
+            if (visible(vec3(X) + 0.5 + normalize(uFlash - vec3(X) - 0.5), uFlash))
             {
                 float chance = 1.0 - exp(-exposure/2.5e6*((material == TREE || material == WOOD) ? 1.0 : 0.35));
                 if (state.a > 0.02 && uniformRandom(X/2, 77 + uSeed).z < chance) state.b = max(state.b, 0.3);
@@ -290,13 +258,13 @@ void kernel(in ivec3 X, out vec4 state_out)
         if (state.a > 0.02)
         {
             float near = max(max(max(east.b, west.b), max(south.b, north.b)), max(above.b, 3.0*fetchState(X - up).b));
-            if (state.b <= 0.0 && random.x < 1.0 - exp(-uDt*uFireSpeed*0.02*near)) state.b = 0.1;
+            if (state.b <= 0.0 && random.x < 1.0 - exp(-dt*uFireSpeed*0.02*near)) state.b = 0.1;
         }
         if (state.b > 0.0)
         {
-            state.b = (state.a > 0.02) ? dither(min(1.0, state.b + uDt*uFireSpeed*0.03), random.y) : dither(state.b - 0.1*uDt*uFireSpeed, random.y);
-            state.a = dither(state.a - uDt*uFireSpeed*0.004*state.b, random.z);
-            if (state.a <= 0.02 && !loose && !framed && random.x < uDt*uFireSpeed*0.03) state.g = 1.0; // burnt out shells collapse
+            state.b = (state.a > 0.02) ? dither(min(1.0, state.b + dt*uFireSpeed*0.03), random.y) : dither(state.b - 0.1*dt*uFireSpeed, random.y);
+            state.a = dither(state.a - dt*uFireSpeed*0.004*state.b, random.z);
+            if (state.a <= 0.02 && !loose && !framed && random.x < dt*uFireSpeed*0.03) state.g = 1.0; // burnt out shells collapse
         }
     }
     state_out = state;

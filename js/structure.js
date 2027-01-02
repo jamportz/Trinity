@@ -83,6 +83,7 @@ var Structure = function(map)
 }
 
 Structure.BRICK = 8;
+Structure.TURNS = 4; // (the same as in shaders/structure-busy.glsl)
 
 /** Returns whether there was enough memory */
 Structure.prototype.allocate = function()
@@ -93,14 +94,15 @@ Structure.prototype.allocate = function()
         this.state = [0, 1].map(() => new GLU.Texture3D(this.pool.map(n => n*Structure.BRICK), 'rgba8'));
         this.table = new GLU.Texture3D(this.size, 'rgba8ui');
         this.summary = new GLU.Texture3D(summary, 'rgba8', {linear: true, mips: true});
-        this.blocks = new GLU.Texture3D(this.size, 'r8');
+        this.blocks = new GLU.Texture3D(this.size, 'rgba8');
+        this.busy = new GLU.Texture3D(this.size, 'r8');
         this.mapTexture = new GLU.Texture3D([this.N[0], this.N[2], 1], 'rgba16f', {linear: true});
         this.colors = new GLU.Texture3D([this.N[0], this.N[2], 1], 'rgba8', {linear: true});
         let around = this.map.around || { size: 1, data: new Uint8Array(4) };
         this.around = new GLU.Texture3D([around.size, around.size, 1], 'rgba8', {linear: true});
         let terrain = this.map.terrain || { size: 1, width: 1.0e6 };
         this.terrain = new GLU.Texture3D([terrain.size, terrain.size, 1], 'rgba16f', {linear: true});
-        this.textures = this.state.concat([this.table, this.summary, this.blocks, this.mapTexture, this.colors, this.around, this.terrain]);
+        this.textures = this.state.concat([this.table, this.summary, this.blocks, this.busy, this.mapTexture, this.colors, this.around, this.terrain]);
         if (this.model)
         {
             this.origin = [0, 1].map(() => new GLU.Texture3D(this.pool.map(n => n*Structure.BRICK), 'rgba8'));
@@ -160,7 +162,7 @@ Structure.kernels = function(common)
     let model = !!trinity.getSolver().settings.structure.model;
     let bricks = { bricks: true, brick: Structure.BRICK, border: 0 };
     let kernels = {
-        'structure-summary': [prefix, 'structure-summary', { slab: 8, fields: model ? 2 : 1 }],
+        'structure-summary': [prefix, 'structure-summary', { slab: model ? 8 : 2, fields: model ? 2 : 1 }], // (in a city, it leaves out some of the bricks, which are two layers deep)
         'structure-blocks':  ['', 'structure-blocks', { slab: 8 }]
     };
     if (model)
@@ -173,14 +175,16 @@ Structure.kernels = function(common)
     else
     {
         kernels['structure-initial'] = ['', 'structure-initial', Object.assign({ slab: 8 }, bricks)];
-        kernels['structure-update']  = [prefix + Shaders['blast-common'], 'structure-update', Object.assign({ slab: 8 }, bricks)];
+        let load = prefix + Shaders['blast-common'] + Shaders['structure-load'];
+        kernels['structure-update']  = [load, 'structure-update', Object.assign({ slab: 8, cull: true }, bricks)];
+        kernels['structure-busy']    = [load, 'structure-busy', { slab: 8 }];
     }
     return kernels;
 }
 
 Structure.prototype.getUniforms = function()
 {
-    return { structure_sampler: this.state[0], structure_table: this.table, summary_sampler: this.summary, blocks_sampler: this.blocks,
+    return { structure_sampler: this.state[0], structure_table: this.table, summary_sampler: this.summary, blocks_sampler: this.blocks, busy_sampler: this.busy,
              origin_sampler: this.model && this.origin[0], motion_sampler: this.model && this.motion[0], movement_sampler: this.movement,
              map_sampler: this.mapTexture, colors_sampler: this.colors, around_sampler: this.around,
              terrain_sampler: this.terrain, uTerrainWidth: this.map.terrain ? this.map.terrain.width : 1.0e6, uHills: this.hills,
@@ -233,8 +237,9 @@ Structure.prototype.initialize = function*(solver)
     this.random = 1;
     if (this.model)
         for (const n of [1, 0]) yield* this.run(solver, 'structure-initial', [this.state[n], this.origin[n], this.motion[n]], this.getUniforms());
-    else yield* this.run(solver, 'structure-initial', this.state[0], this.getUniforms());
-    yield* this.summarize(solver);
+    else for (const state of this.state) yield* this.run(solver, 'structure-initial', state, this.getUniforms());
+    this.recent = [];
+    yield* this.summarize(solver, true);
 
     // Let the weight of each block find its way to the ground, to see how strong the object has to be to stand up
     if (this.model)
@@ -268,12 +273,13 @@ Structure.prototype.restore = function*(solver, main, fuel, others=[])
         }
         yield B*B*B;
     }
-    yield* this.summarize(solver);
+    yield* this.summarize(solver, true);
 }
 
-Structure.prototype.summarize = function*(solver)
+/** Update the summary of the state (of all of it, or only of what could have changed since the last time) */
+Structure.prototype.summarize = function*(solver, all=false)
 {
-    yield* solver.run('structure-summary', this.model ? [this.summary, this.movement] : [this.summary], this.getUniforms());
+    yield* solver.run('structure-summary', this.model ? [this.summary, this.movement] : [this.summary], Object.assign(this.getUniforms(), { uAll: all }));
     yield* solver.run('structure-blocks', [this.blocks], { summary_sampler: this.summary });
     if (this.model) yield* this.findActive(solver);
 }
@@ -359,12 +365,18 @@ Structure.prototype.step = function*(solver, time, dt, V, T)
                      uFlash: [0.5*this.N[0], height/this.voxel, 0.5*this.N[2]], uFireSpeed: solver.settings.fire_speed };
     if (solver.blasting) Object.assign(uniforms, solver.blast.getUniforms());
     else Object.assign(uniforms, { U0_sampler: GLU.emptyFloat(), U1_sampler: GLU.emptyFloat() });
+
+    // Parts of the city where nothing much is happening are only updated every few steps, or not at all (see shaders/structure-busy.glsl)
+    this.recent = (this.recent || []).concat({ dt: dt, energy: energy }).slice(-Structure.TURNS);
+    let sum = name => this.recent.reduce((total, step) => total + step[name], 0.0);
+    Object.assign(uniforms, { uSlowDt: sum('dt'), uFlashEnergy: [energy, sum('energy')], uTurn: solver.frame % Structure.TURNS });
+    yield* solver.run('structure-busy', [this.busy], Object.assign(uniforms, this.getUniforms()));
     for (let round=0; round<rounds; ++round)
         for (const move of [[0, -1, 0], [1, 0, 0], [0, 0, 1]])
         {
             let react = (round == 0 && move[1] != 0);
             yield* this.run(solver, 'structure-update', this.state[1], Object.assign(uniforms, this.getUniforms(), {
-                uMove: move, uReact: react, uFlashEnergy: react ? energy : 0.0, uSeed: this.random++ }));
+                uMove: move, uReact: react, uSeed: this.random++ }));
             this.state.reverse();
         }
     yield* this.summarize(solver);

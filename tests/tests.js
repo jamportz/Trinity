@@ -356,10 +356,10 @@ const tests = {
         solver.setGridUniforms(solver.domain, 0.0, 1.0);
         run(solver, 'initial-scalars', solver.scalars(0), {});
         let [back, forward] = solver.displacement;
-        let before = measure(), outside = null, steps = 0.9*N;
+        let before = measure(), outside = null, steps = Math.round(0.9*N);
         for (let n=0; n<2*steps; ++n)
         {
-            if (n == 0 || n == Math.round(steps))
+            if (n == 0 || n == steps)
             {
                 stub_programs.initial = wind;
                 run(solver, 'initial-velocity', [solver.V[0]], {});
@@ -371,9 +371,9 @@ const tests = {
             solver.T.push(...solver.T.splice(0, 2));
         }
         let after = measure();
-        log(`stretched, carried by the wind: moved by ${(outside.mean - before.mean).toFixed(1)} (expected ${Math.round(steps)}), volume ${(100*outside.sum/before.sum).toFixed(1)}%, width ${(outside.width/before.width).toFixed(2)} there; ` +
+        log(`stretched, carried by the wind: moved by ${(outside.mean - before.mean).toFixed(1)} (expected ${steps}), volume ${(100*outside.sum/before.sum).toFixed(1)}%, width ${(outside.width/before.width).toFixed(2)} there; ` +
             `and ${(after.mean - before.mean).toFixed(2)}, ${(100*after.sum/before.sum).toFixed(1)}%, ${(after.width/before.width).toFixed(2)}, peak ${after.peak.toFixed(2)} when back`,
-            Math.abs(outside.mean - before.mean - Math.round(steps)) < 1.0 && Math.abs(after.mean - before.mean) < 0.5 && Math.abs(after.sum/before.sum - 1) < 0.03 && Math.abs(after.width/before.width - 1) < 0.1);
+            Math.abs(outside.mean - before.mean - steps) < 1.0 && Math.abs(after.mean - before.mean) < 0.5 && Math.abs(after.sum/before.sum - 1) < 0.03 && Math.abs(after.width/before.width - 1) < 0.1);
         solver.dispose();
 
         // The atmosphere

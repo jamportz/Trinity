@@ -13,7 +13,7 @@
 //      r:  fraction which is solid
 //      g:  how much of it turned to dust in the last step
 //      b:  fire
-//      a:  one if any of it is solid
+//      a:  zero if there is nothing there, 0.5 if it is intact, 0.75 if some of it is loose, and 1 if that is still moving (only the first or last in models)
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D  structure_sampler;   // the pool

@@ -417,6 +417,7 @@ ${loop}}
         ivec3 brick = ivec3(tiles[6*n + 3], tiles[6*n + 4], tiles[6*n + 5])*${options.brick};
         Shader s = prototype;
         s.brickIndex = ivec3(tiles[6*n + 3], tiles[6*n + 4], tiles[6*n + 5]);
+        ${options.cull ? 'if (Shader::texelFetch(s.busy_sampler, s.brickIndex, 0).x == 0.0f) continue;' : ''}
         ${options.preamble ? 's.' + options.preamble : ''}
         for (int z=0; z<${size}; ++z)
             for (int y=0; y<${size}; ++y)
