@@ -193,7 +193,7 @@ void inject(in vec3 wsP,                 // world space center of current voxel
         // (radiation evens out the temperature of the plasma)
         if (T.r > 9000.0) T.r = 9000.0 + (T.r - 9000.0)*exp(-4.0*timestep/scale);
 
-        float crust = 2.0*uDL; // (the thinnest which the grid can resolve)
+        float crust = max(2.0*uDL, L.x/80.0); // (and at least as thick as the grid can resolve)
         float escapes = 4.0*openness(wsP)*cooling*STEFAN_BOLTZMANN/(3.5*airPressure(wsP.y)*max(1.0, pressure_ratio));
         const float hottest = 8000.0;
         for (int n=0; n<4; ++n)
