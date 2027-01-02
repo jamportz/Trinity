@@ -66,13 +66,14 @@ void init()
 
 // Extinction of light (of each color) by gas from the fireball, per meter.
 // Air hotter than about 7000 K is an opaque plasma. Once it has cooled below that, it becomes almost transparent, so that we see into the
-// hotter gas further inside. What is left is mostly nitrogen dioxide, which is brown because it absorbs blue light the most.
-// Then the vaporized debris condenses into smoke.
+// hotter gas further inside. What is left is mostly nitrogen dioxide, which is brown because it absorbs blue light the most (but it
+// falls apart in the hottest gas). Then the vaporized debris condenses into smoke.
 vec3 fireballExtinction(in vec4 T)
 {
     float kelvin = uAirTemperature + T.r;
     float smoke = max(0.0, T.g)*smoothstep(0.01, 0.15, T.g); // (its edges are sharper than the grid can resolve)
-    vec3 color = mix(hot_gas*vec3(0.4, 0.8, 1.8), vec3(1.0), smoothstep(2500.0, 1000.0, kelvin));
+    vec3 hot = hot_gas*mix(vec3(0.4, 0.8, 1.8), vec3(1.0), smoothstep(3500.0, 6000.0, kelvin));
+    vec3 color = mix(hot, vec3(1.0), smoothstep(2500.0, 1000.0, kelvin));
     return smoke_opacity*(smoke*color + smoothstep(5000.0, 9000.0, kelvin));
 }
 
@@ -154,7 +155,7 @@ void initial_blast(in vec3 wsP, in vec3 L, in float dL,
     pressure = mix(pressure, 0.833*density*speed*speed*(0.37 + 0.63*pow(s, 9.0)), inside);
     v = inside*dir*speed*(0.714*s + 0.119*pow(s, 9.17));
     density *= mix(1.0, max(0.35, 6.0*pow(s, 15.0)), inside); // (real air gets less hot, as its molecules break up, so the center is not so empty)
-    T.g = smoothstep(0.97, 0.85, s)*inside; // (the vaporized bomb, and everything near it. Around that is a shell of clear air)
+    T.g = smoothstep(0.90, 0.80, s)*inside; // (the vaporized bomb, and everything near it. Around that is a shell of clear air, which is too cold to glow once it has expanded)
 
     // None of this is perfectly even. Small differences grow, as the hot gas gets pushed around
     float uneven = fbm(r/(0.13*start_radius) + 3.0*noise(r/(0.3*start_radius)));

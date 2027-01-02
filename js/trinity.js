@@ -682,11 +682,13 @@ Trinity.prototype.run = function()
     };
     channel.port1.onmessage = feed;
     let frame = () => {
-        if (this.runFrame()) feedLater();
-
-        // Browsers stop drawing pages which are hidden, but a recording should carry on
-        if (document.hidden && this.recorder.active) VolumeIO.pause().then(frame);
-        else requestAnimationFrame(frame);
+        try { if (this.runFrame()) feedLater(); }
+        finally
+        {
+            // Browsers stop drawing pages which are hidden, but a recording should carry on
+            if (document.hidden && this.recorder.active) VolumeIO.pause().then(frame);
+            else requestAnimationFrame(frame);
+        }
     };
     frame();
     document.addEventListener('visibilitychange', () => { if (document.hidden && this.recorder.active) VolumeIO.pause().then(() => this.runFrame()); });
@@ -809,6 +811,7 @@ Trinity.prototype.context_lost = async function()
     let state = JSON.parse(JSON.stringify(this.get_state()));
     await new Promise(resolve => setTimeout(resolve, 500));
     await GLU.start('render-canvas');
+    this.images = [];
     Multigrid.kernels = null;
     this.io.kernels = {};
     this.cancel_job();

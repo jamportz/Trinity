@@ -453,6 +453,9 @@ uniform int ZERO; // (this is never set. Starting a loop from it stops compilers
         this.glName = null;
     }
 
+    /** Has the graphics driver given up? Nothing works any more then, and every check fails, until Trinity.context_lost starts again */
+    this.isLost = function() { return gl.isContextLost(); }
+
     /**
     * Run a function which allocates textures, and return whether the GPU had enough memory for them.
     * (Graphics drivers often postpone the actual allocation, so this also touches the memory).
@@ -961,7 +964,7 @@ ${store}    }
             fbos.push(fbo);
         }
         let status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-        if (status != gl.FRAMEBUFFER_COMPLETE)
+        if (status != gl.FRAMEBUFFER_COMPLETE && !gl.isContextLost()) // (see isLost)
             GLU.fail("Could not render into the layers of a 3D texture on this platform (status " + status + ").");
         GLU.layeredTargets.set(key, { ids: ids, fbos: fbos });
         return fbos;

@@ -483,6 +483,7 @@ Solver.prototype.allocate = function()
         if (this.tryAllocate(N, quality)) break;
 
         // Not enough memory, so try again at a lower resolution
+        if (GLU.isLost && GLU.isLost()) throw new Error('[Trinity] the graphics card gave up while allocating memory'); // (see Trinity.context_lost)
         this.dispose();
         quality *= 0.8;
         if (quality < 0.1*this.quality) GLU.fail('Could not allocate enough GPU memory for the simulation.');
