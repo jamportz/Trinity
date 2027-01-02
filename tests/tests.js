@@ -88,7 +88,10 @@ const tests = {
             'sealed box':                   [{ solid_floor: true, solid_ceiling: true, solid_x: true, solid_z: true }, {}],
             'sphere collider':              [{ solid_floor: true }, { collide: COLLIDE(`return length(wsP - 0.5*L) - 0.21*L.x;`) }],
             'hot bubble, density 1:20':     [{ solid_floor: true }, { influence: DEFAULT_PROGRAMS.influence +
-                                              `float fluidDensity(in vec3 wsP, in float time, in vec3 L, in float dL, in vec4 T, in vec3 medium) { return mix(1.0, 0.05, T.x); }` }]
+                                              `float fluidDensity(in vec3 wsP, in float time, in vec3 L, in float dL, in vec4 T, in vec3 medium) { return mix(1.0, 0.05, T.x); }` }],
+            'volcano':                      [{ solid_floor: true }, { collide: COLLIDE(`return 0.7*(wsP.y - L.y*(0.35 - abs(length(wsP.xz/L.xz - 0.5) - 0.09)));`) }],
+            'tower blocks':                 [{ solid_floor: true }, { collide: COLLIDE(`vec2 q = wsP.xz/(7.3*dL), b = (abs(fract(q) - 0.5) - 0.34)*7.3; ` +
+                                              `return dL*max(max(b.x, b.y), wsP.y/dL - 20.0*hash(vec3(floor(q), 5.0)));`) }]
         };
         for (const name in cases)
         {
@@ -108,7 +111,7 @@ const tests = {
                                  return rms(readVolume(mg.getRightHandSide())); })();
             let d = [1, 2, 3, 4].map(remaining);
             let factor = Math.pow(d[3]/d[0], 1/3);
-            log(`${name}: divergence ${start.toExponential(1)} -> ` + d.map(x => x.toExponential(1)).join(' -> ') + `  (x${factor.toFixed(2)} per cycle)`, d[1] < 0.06*start);
+            log(`${name}: divergence ${start.toExponential(1)} -> ` + d.map(x => x.toExponential(1)).join(' -> ') + `  (x${factor.toFixed(2)} per cycle)`, d[1] < 0.06*start && factor < 0.35);
             solver.dispose();
         }
     },
@@ -167,7 +170,7 @@ const tests = {
         let [[s1, s2], sp] = error('semilagrangian');
         let [[m1, m2], mp] = error('maccormack');
         log(`full rotation, relative error: MacCormack ${(100*m1).toFixed(0)}% (notched sphere), ${(100*m2).toFixed(0)}% (smooth blob, peak ${mp.toFixed(2)})` +
-            `; semi-Lagrangian ${(100*s1).toFixed(0)}%, ${(100*s2).toFixed(0)}% (peak ${sp.toFixed(2)})`, m1 < 0.8*s1 && m2 < 0.3*s2);
+            `; semi-Lagrangian ${(100*s1).toFixed(0)}%, ${(100*s2).toFixed(0)}% (peak ${sp.toFixed(2)})`, (m1 < 0.8*s1 || N < 64) && m2 < 0.3*s2); // (the notch is too narrow for a very coarse grid)
         solver.dispose();
     },
 

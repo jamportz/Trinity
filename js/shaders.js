@@ -1159,21 +1159,15 @@ uniform sampler2D map_sampler; // which voxels are combined (see Multigrid.combi
 float conductance(in ivec3 F, in ivec3 along, in vec4 before, in vec4 after)
 {
     vec3 direction = vec3(along);
-    float c = dot(texelFetch(C_sampler, F, 0).xyz, direction);
-    if (c <= 0.0) return 0.0;
-    float resistance = 1.0/c;
-    if (before.y > 1.5)
-    {
-        c = dot(texelFetch(C_sampler, F - along, 0).xyz, direction);
-        if (c <= 0.0) return 0.0;
-        resistance += before.w/c;
-    }
-    if (after.y > 1.5)
-    {
-        c = dot(texelFetch(C_sampler, F + along, 0).xyz, direction);
-        if (c <= 0.0) return 0.0;
-        resistance += after.z/c;
-    }
+    float face = dot(texelFetch(C_sampler, F, 0).xyz, direction);
+    if (face <= 0.0) return 0.0;
+    float resistance = 1.0/face;
+
+    // A wire can't be cut, or blocked almost entirely, by what is inside of one of the coarse voxels, since gas can flow around that. Otherwise the coarse grid would believe that
+    // parts of it are hardly connected to the rest, and the corrections there would be far too large
+    float least = 0.1*face;
+    if (before.y > 1.5) resistance += before.w/max(least, dot(texelFetch(C_sampler, F - along, 0).xyz, direction));
+    if (after.y > 1.5) resistance += after.z/max(least, dot(texelFetch(C_sampler, F + along, 0).xyz, direction));
     return 1.0/resistance;
 }
 
