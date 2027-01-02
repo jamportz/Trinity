@@ -503,7 +503,7 @@ const cityInject = insert(inject, '    vec3 X = fromGroundZero(wsP, L);\n', `
         float lumps = max(0.1, 1.0 + 1.8*fbm(vec3(X.x, X.y - 9.0*time, X.z)/16.0));
         T.b += 5.0*building_dust*lumps*city.g*max(0.0, 1.0 - 0.1*T.b);
         Tinflow.r += fire_heat*900.0*lumps*city.b*max(0.0, 1.0 - T.r/1400.0);
-        Tinflow.a += fire_smoke*lumps*city.b;
+        Tinflow.a += 0.35*fire_smoke*lumps*city.b;
     }
 `).replace('dust_lift*0.02*', 'dust_lift*0.006*');
 
@@ -517,7 +517,7 @@ add('City', 'Trinity',
             structure: { city: 'new-york', width: 6000, voxel: 4.0 }, fire_speed: 3.0, always_label: true, start_paused: true, start_label: 'Detonate',
             channels: ['temperature', 'smoke', 'dust', 'soot']
         }),
-        renderer: Object.assign({}, appearance, { sunLatitude: 20.0, sunLongitude: 205.0, sunColor: [1.15, 1.0, 0.82], turbidity: 3.0, clouds: 0.6, groundColor: [0.27, 0.27, 0.22], exposure: 1.8, highlights: 0.5, saturation: 1.2, contrast: 1.6, bloom: 0.05 }),
+        renderer: Object.assign({}, appearance, { sunLatitude: 20.0, sunLongitude: 205.0, sunColor: [1.15, 1.0, 0.82], turbidity: 2.1, clouds: 0.6, groundColor: [0.27, 0.27, 0.22], exposure: 1.8, highlights: 0.5, saturation: 1.2, contrast: 1.6, bloom: 0.05 }),
         parameters: { dust_color: [0.72, 0.64, 0.54], dust_weight: 0.04 },
         programs: { common: cityCommon, initial: cityInitial, inject: cityInject, influence, collide, render: cityRender }
     });
