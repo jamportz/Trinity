@@ -1,5 +1,5 @@
 // Convert the state of the gas into the velocity and scalar fields, which are used for rendering,
-// and by the main solver when it takes over. The last channel of the velocity is the factor by which the gas is hotter than it
+// and by the main solver when it takes over (see blast-upsample.glsl). The last channel of the velocity is the factor by which the gas is hotter than it
 // would be if it expanded (or was compressed) until its pressure was that of the undisturbed air.
 
 uniform floatSampler3D U0_sampler;
@@ -23,20 +23,9 @@ vec3 smoothVelocity(in ivec3 X)
 
 void kernel(in ivec3 X, out vec4 V_out, out vec4 T_out)
 {
-    const ivec2 e = ivec2(1, 0);
     vec4 a, b;
-    vec4 U0 = fetchFloat(U0_sampler, X);
-    toPrimitive(U0, fetchFloat(U1_sampler, X), a, b);
-    vec4 x0 = fetchFloat(U0_sampler, max(X - e.xyy, 0));
-    vec4 y0 = fetchFloat(U0_sampler, max(X - e.yxy, 0));
-    vec4 z0 = fetchFloat(U0_sampler, max(X - e.yyx, 0));
-    vec3 v = 0.5*(a.yzw + vec3(x0.y/x0.x, y0.z/y0.x, z0.w/z0.x));
-    if (uRemoveSound)
-    {
-        vec3 c = smoothVelocity(X);
-        v = 0.5*(c + vec3(smoothVelocity(X - e.xyy).x, smoothVelocity(X - e.yxy).y, smoothVelocity(X - e.yyx).z));
-    }
-    v *= vec3(greaterThan(X + uOpenLo, ivec3(0))); // no flow through walls
+    toPrimitive(fetchFloat(U0_sampler, X), fetchFloat(U1_sampler, X), a, b);
+    vec3 v = uRemoveSound ? smoothVelocity(X) : a.yzw;
 
     float height = heightAt(float(X.y) + 0.5);
     float temperature = b.x/(GAS_CONSTANT*a.x);

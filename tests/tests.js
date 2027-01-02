@@ -30,7 +30,7 @@ function makeSolver(N, settings, programs)
 {
     stub_programs = Object.assign({}, DEFAULT_PROGRAMS, programs);
     let solver = new Solver();
-    Object.assign(solver.settings, { use_medium: false, vorticity_scale: 0.0, max_timesteps: 1.0e9 }, settings);
+    Object.assign(solver.settings, { use_medium: false, vorticity_scale: 0.0, max_timesteps: 1.0e9, blast_scale: 1 }, settings);
     solver.resize(N[0], N[1], N[2]);
     solver.compileShaders();
     solver.finishShaders();

@@ -66,6 +66,7 @@ Solver.defaults = {
 
     // Explosions: solve the compressible gas dynamics, including the shock wave, for this long (see js/blast.js)
     blast_duration: 0.0,
+    blast_scale: 0,             // how much coarser the grid for that is than the one for the rest of the simulation: 1, 2 or 4 (if zero, this depends on its resolution)
 
     // In SI units: the undisturbed atmosphere, at the ground (see shaders/atmosphere.glsl)
     air_pressure: 101325.0,
@@ -229,6 +230,7 @@ Solver.prototype.compileShaders = function()
             'blast-initial': [initial + Shaders['blast-common'], 'blast-initial', { slab: 4, fields: 2, preamble: init, precise: 4 }],
             'blast-sources': [inject + Shaders['blast-common'], 'blast-sources', { slab: 4, fields: 2, preamble: init, precise: 4 }],
             'blast-fields':  [blast,       'blast-fields',  { slab: 4, fields: 2 }],
+            'blast-upsample': [common,     'blast-upsample', { slab: 4, fields: 2 }],
             'blast-speed':   [blast,       'blast-speed',   { image: true, precise: 4 }]
         });
         ['x', 'y', 'z'].forEach((axis, n) => {
@@ -333,6 +335,9 @@ Solver.prototype.usesOpenness = function()
 {
     return /\bopenness\s*\(/.test(trinity.getGlsl('inject').replace(/\/\/.*$/gm, ''));
 }
+
+/** How much coarser should the grid for the blast be than the one for the rest of the simulation? (see js/blast.js) */
+Solver.prototype.blastScale = function(N) { return this.settings.blast_scale || ((Math.max(N[0], N[2]) >= 112) ? 2 : 1); }
 
 /** Does the simulation start with a blast? */
 Solver.prototype.usesBlast = function()
@@ -472,7 +477,7 @@ Solver.prototype.memoryNeeded = function(N)
 {
     let perVoxel = 8*(3 + 2 + 3 + 3 + 1 + 4) + 12 + (this.settings.use_medium ? 48 : 0) // see allocate()
                  + 20*(this.isStretched() ? 1.45 : 8/7)                        // multigrid
-                 + (this.usesBlast() ? 64 : 0)
+                 + (this.usesBlast() ? Blast.BYTES/Math.pow(this.blastScale(N), 3) : 0)
                  + 40*Math.pow(Math.min(1.0, 112.0/Math.max(...N)), 3);        // lighting (see Renderer.allocateLighting)
     return perVoxel*N[0]*N[1]*N[2];
 }
@@ -509,7 +514,7 @@ Solver.prototype.tryAllocate = function(N, quality)
     let openHi = [!(S.solid_x || thin[0]), !(S.solid_ceiling || thin[1]), !(S.solid_z || thin[2])].map(Number);
 
     let detail = this.usesBricks() ? [8, 4, 2].find(n => S.detail*this.detail_boost >= n) : 1;
-    let key = JSON.stringify([N, detail, openLo, openHi, S.use_medium, S.si_units, this.usesBlast(), this.memory_budget, this.usesFlow() ? this.flow_share : 0.0, S.structure, S.fragments && Object.assign({}, S.fragments, { points: null })]);
+    let key = JSON.stringify([N, detail, openLo, openHi, S.use_medium, S.si_units, this.usesBlast() ? this.blastScale(N) : 0, this.memory_budget, this.usesFlow() ? this.flow_share : 0.0, S.structure, S.fragments && Object.assign({}, S.fragments, { points: null })]);
     if (key == this.allocation) return true;
     this.dispose();
 
@@ -547,7 +552,7 @@ Solver.prototype.tryAllocate = function(N, quality)
     this.blast = null;
     if (this.usesBlast())
     {
-        this.blast = new Blast(N);
+        this.blast = new Blast(N, this.blastScale(N));
         if (!this.blast.allocate()) { this.blast = null; return false; }
     }
 
@@ -811,7 +816,7 @@ Solver.prototype.initialize = function*()
     if (this.blasting)
     {
         yield* this.blast.update(this, 'blast-initial', {});
-        yield* this.run('blast-fields', [this.V[0], this.T[0]], Object.assign({ uRemoveSound: false }, this.blast.getUniforms()));
+        yield* this.blast.toFields(this, this.V[0], this.T[0], false);
     }
 }
 
@@ -1012,7 +1017,7 @@ Solver.prototype.stepBlast = function*(time, dt, domain)
     // Once it is over, hand over to the main solver. The flow left behind has no more sound waves, so can be made incompressible.
     let finished = (time + dt >= S.blast_duration);
     if (!finished) yield* this.blast.requestSpeed(this);
-    yield* this.run('blast-fields', [this.V[1], this.T[2]], Object.assign({ uRemoveSound: finished }, this.blast.getUniforms()));
+    yield* this.blast.toFields(this, this.V[1], this.T[2], finished);
     yield* this.updateActivity(2);
     let updated = 2;
     if (this.bricks)

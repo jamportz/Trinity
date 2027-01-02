@@ -39,7 +39,7 @@ The gas is stored on a grid of voxels, as 3D textures. WebGL2 can not write to t
 
 ### Explosions
 
-For the first second or so of a nuclear explosion, a [second solver](js/blast.js) handles the full equations of compressible gas dynamics, including the shock wave (MUSCL-Hancock with an HLLC Riemann solver). It starts when the shock has grown to about 120 m (for 21 kilotons), from the similarity solution which G. I. Taylor used to work out the yield of the test from photographs. Once the pressure has evened out, the main solver takes over.
+For the first second or so of a nuclear explosion, a [second solver](js/blast.js) handles the full equations of compressible gas dynamics, including the shock wave (MUSCL-Hancock with an HLLC Riemann solver). It starts when the shock has grown to about 120 m (for 21 kilotons), from the similarity solution which G. I. Taylor used to work out the yield of the test from photographs. Once the pressure has evened out, the main solver takes over. At Medium and above, this stage uses voxels twice as large as the main solver, which makes it 16 times quicker, and moves the shock by no more than 3%.
 
 Each explosion on the menu has its historical yield and height. Everything else follows from those, and from the air.
 
@@ -88,14 +88,14 @@ Looking something up far away in memory takes a graphics card much longer than c
 
 [`tests/index.html`](tests/index.html) compares the solver with exact solutions and conservation laws, on your graphics card. `node cpu/test.js` does the same on the CPU. They cover the pressure solver, including around mountains and tower blocks, advection, a decaying vortex, a buoyant thermal, a layered atmosphere, a shock tube and a point explosion.
 
-Some of the results can also be compared with measurements. These are for a flow of 80 to 96 voxels a side (the shock wave gets sharper, and its peak higher, with more):
+Some of the results can also be compared with measurements. The first of these is for Medium, and the rest for a flow of 80 to 96 voxels a side (the shock wave gets sharper, and its peak higher, with more):
 
 | | Simulated | Measured |
 | --- | --- | --- |
-| Radius of the Trinity shock along the ground after 25, 34 and 62 ms | 135, 154 and 199 m | 130, 145 and 185 m, from photographs ([Taylor 1950](https://doi.org/10.1098/rspa.1950.0050)) |
+| Radius of the Trinity shock along the ground after 25, 34 and 62 ms | 137, 157 and 203 m | 130, 145 and 185 m, from photographs ([Taylor 1950](https://doi.org/10.1098/rspa.1950.0050)) |
 | Peak pressure 415 m from 1 kiloton in open air | 27 kPa | 29 kPa (Glasstone and Dolan) |
 | Peak pressure on the ground, 120 m from a point 150 m below 1 kiloton | 330 kPa | 345 kPa (the same) |
-| Rise of the glowing Trinity cloud, from 3 to 15 s | 42 m/s | 35 m/s (Taylor) |
+| Rise of the glowing Trinity cloud, from 3 to 15 s | 46 m/s | 35 m/s (Taylor) |
 
 Air is treated as an ideal gas throughout, which is part of why the shock gets ahead: in reality some of the energy goes into tearing molecules apart. The details of the fireball (how opaque it is, and how fast it cools) are only rough, and adjusted to look like the films.
 

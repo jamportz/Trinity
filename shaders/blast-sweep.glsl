@@ -98,7 +98,7 @@ bool fetchState(in ivec3 X, in int k, out vec4 a, out vec4 b)
 #endif
     if (mirrored) a *= MIRROR;
 #ifdef HAS_COLLIDER
-    return texelFetch(aperture_sampler, Y, 0).w < 0.5;
+    return textureLod(aperture_sampler, (vec3(Y) + 0.5)/vec3(uN), 0.0).w < 0.5; // (which is stored at the resolution of the main solver)
 #else
     return false;
 #endif

@@ -531,6 +531,7 @@ Renderer.prototype.updateLighting = function*(domain, uniforms, running)
     let iterations = (this.lighting_age == 0) ? 6 : 1;
     let cones = Math.min(24, Math.max(10, Math.round(1.5e6/this.fluenceN.reduce((a, b) => a*b))));
     let solver = trinity.getSolver();
+    if (GLU.handheld && running && this.lighting_age >= 10 && solver.frame % 2 == 1) iterations = 0; // (this changes slowly, and takes these a long time)
     for (let n=0; n<iterations; ++n)
     {
         let blend = (this.lighting_age < 4) ? 1.0/(1.0 + 0.5*this.lighting_age) : 0.35;

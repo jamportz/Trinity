@@ -166,7 +166,7 @@ void toConserved(in vec4 a, in vec4 b, out vec4 U0, out vec4 U1)
 
 'blast-fields': `
 // Convert the state of the gas into the velocity and scalar fields, which are used for rendering,
-// and by the main solver when it takes over. The last channel of the velocity is the factor by which the gas is hotter than it
+// and by the main solver when it takes over (see blast-upsample.glsl). The last channel of the velocity is the factor by which the gas is hotter than it
 // would be if it expanded (or was compressed) until its pressure was that of the undisturbed air.
 
 uniform floatSampler3D U0_sampler;
@@ -190,20 +190,9 @@ vec3 smoothVelocity(in ivec3 X)
 
 void kernel(in ivec3 X, out vec4 V_out, out vec4 T_out)
 {
-    const ivec2 e = ivec2(1, 0);
     vec4 a, b;
-    vec4 U0 = fetchFloat(U0_sampler, X);
-    toPrimitive(U0, fetchFloat(U1_sampler, X), a, b);
-    vec4 x0 = fetchFloat(U0_sampler, max(X - e.xyy, 0));
-    vec4 y0 = fetchFloat(U0_sampler, max(X - e.yxy, 0));
-    vec4 z0 = fetchFloat(U0_sampler, max(X - e.yyx, 0));
-    vec3 v = 0.5*(a.yzw + vec3(x0.y/x0.x, y0.z/y0.x, z0.w/z0.x));
-    if (uRemoveSound)
-    {
-        vec3 c = smoothVelocity(X);
-        v = 0.5*(c + vec3(smoothVelocity(X - e.xyy).x, smoothVelocity(X - e.yxy).y, smoothVelocity(X - e.yyx).z));
-    }
-    v *= vec3(greaterThan(X + uOpenLo, ivec3(0))); // no flow through walls
+    toPrimitive(fetchFloat(U0_sampler, X), fetchFloat(U1_sampler, X), a, b);
+    vec3 v = uRemoveSound ? smoothVelocity(X) : a.yzw;
 
     float height = heightAt(float(X.y) + 0.5);
     float temperature = b.x/(GAS_CONSTANT*a.x);
@@ -396,7 +385,7 @@ bool fetchState(in ivec3 X, in int k, out vec4 a, out vec4 b)
 #endif
     if (mirrored) a *= MIRROR;
 #ifdef HAS_COLLIDER
-    return texelFetch(aperture_sampler, Y, 0).w < 0.5;
+    return textureLod(aperture_sampler, (vec3(Y) + 0.5)/vec3(uN), 0.0).w < 0.5; // (which is stored at the resolution of the main solver)
 #else
     return false;
 #endif
@@ -542,6 +531,26 @@ void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
     U0.yzw = FROM_AXIS(U0.yzw);
     U0_out = U0;
     U1_out = U1;
+}
+`,
+
+'blast-upsample': `
+// The fields found by blast-fields, at the resolution of the main solver. Both grids cover the same domain, so the texture coordinates are the same
+
+uniform sampler3D blast_velocity_sampler;
+uniform sampler3D blast_scalars_sampler;
+
+void kernel(in ivec3 X, out vec4 V_out, out vec4 T_out)
+{
+    const vec2 e = vec2(0.5, 0.0);
+    vec3 n = 1.0/vec3(uN);
+    vec3 x = vec3(X) + 0.5;
+    V_out = textureLod(blast_velocity_sampler, x*n, 0.0);
+    V_out.xyz = vec3(textureLod(blast_velocity_sampler, (x - e.xyy)*n, 0.0).x, textureLod(blast_velocity_sampler, (x - e.yxy)*n, 0.0).y, textureLod(blast_velocity_sampler, (x - e.yyx)*n, 0.0).z);
+    V_out.xyz *= vec3(greaterThan(X + uOpenLo, ivec3(0))); // no flow through walls
+    T_out = textureLod(blast_scalars_sampler, x*n, 0.0);
+    V_out = toHalf(V_out);
+    T_out = toHalf(T_out);
 }
 `,
 
@@ -6142,6 +6151,7 @@ void kernel(in ivec3 X, out vec4 state_out)
 uniform sampler3D V_sampler;      // velocity of the gas
 uniform floatSampler3D U0_sampler;     // state of the gas during the blast
 uniform floatSampler3D U1_sampler;
+uniform ivec3 uBlastN;            // size of the grid which that is stored on
 uniform bool  uBlasting;
 uniform float uPeak;              // the peak of the shock wave, relative to what the grid can resolve
 uniform vec3  uShock;             // beyond the domain of the gas: where the shock wave starts and ends this step, and its pressure
@@ -6170,7 +6180,7 @@ float pressureAt(in ivec3 X, in vec3 x, out float acting)
     vec3 v = sampleVelocity(V_sampler, x);
     if (!uBlasting) return 0.6*dot(v, v);
     vec4 a, b;
-    ivec3 G = clamp(ivec3(x), ivec3(0), uN - 1);
+    ivec3 G = clamp(ivec3(x*vec3(uBlastN)/vec3(uN)), ivec3(0), uBlastN - 1);
     toPrimitive(fetchFloat(U0_sampler, G), fetchFloat(U1_sampler, G), a, b);
     return uPeak*(abs(b.x - airPressure(heightAt(x.y))) + 0.5*a.x*dot(v, v));
 }

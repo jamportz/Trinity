@@ -361,11 +361,11 @@ Structure.prototype.step = function*(solver, time, dt, V, T)
     // Pieces can only move by one voxel at a time, so this may take several rounds
     let rounds = Math.min(12, Math.max(1, Math.ceil(dt*26.0/this.voxel)));
     // The peak pressure is smeared out over a few voxels, compared with the length of the shock wave
-    let peak = 1.0/(1.0 - Math.min(0.35, 1.5*solver.domain.dL/(100.0*Math.cbrt(yield_kt))));
+    let peak = 1.0/(1.0 - Math.min(0.35, 1.5*solver.domain.dL*(solver.blast ? solver.blast.scale : 1.0)/(100.0*Math.cbrt(yield_kt))));
     let uniforms = { V_sampler: V, uBlasting: solver.blasting, uPeak: peak, uMoveDt: dt/rounds, uShock: this.followShock(solver, dt, peak),
                      uFlash: [0.5*this.N[0], height/this.voxel, 0.5*this.N[2]], uFireSpeed: solver.settings.fire_speed };
     if (solver.blasting) Object.assign(uniforms, solver.blast.getUniforms());
-    else Object.assign(uniforms, { U0_sampler: GLU.emptyFloat(), U1_sampler: GLU.emptyFloat() });
+    else Object.assign(uniforms, { U0_sampler: GLU.emptyFloat(), U1_sampler: GLU.emptyFloat(), uBlastN: [1, 1, 1] });
 
     // Parts of the city where nothing much is happening are only updated every few steps, or not at all (see shaders/structure-busy.glsl)
     this.recent = (this.recent || []).concat({ dt: dt, energy: energy }).slice(-Structure.TURNS);
