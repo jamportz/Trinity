@@ -1047,6 +1047,7 @@ ${store}    }
         if (query) gl.beginQuery(this.timer.TIME_ELAPSED_EXT, query);
         GLU.fresh = false;
         let parts = work();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); // (some browsers attach something else to whichever is bound, when they come to draw the page)
         if (query) gl.endQuery(this.timer.TIME_ELAPSED_EXT);
         let estimate = Object.values(parts).reduce((sum, time) => sum + time, 0.0);
         if (estimate <= 0.0) { if (query) gl.deleteQuery(query); return; }

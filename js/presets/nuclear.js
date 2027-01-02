@@ -482,7 +482,7 @@ const cityInject = insert(inject, '    vec3 X = fromGroundZero(wsP, L);\n', `
     Tinflow.g += fire_smoke*0.35*city.b;
 `).replace('dust_lift*0.02*', 'dust_lift*0.006*');
 
-add('City', 'Hiroshima',
+add('City', 'Trinity',
     { N: [192, 112, 192], size: 3168.0, smallest: 0.25, growing: 1.2, blast: 3.6, spreading: 40.0, timestep: 0.125, duration: 80.0, camera: { pos: [-1254.0, 420.0, 1696.0], tar: [0.0, 390.0, 0.0] }, closeness: 0.4 },
     {
         group: 'Nuclear',

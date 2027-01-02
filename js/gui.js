@@ -250,7 +250,7 @@ GUI.resolutions = [
     { name: 'Fastest',   quality: 0.4,  detail: 2, memory: 0.3, pixels: 0.3, shadows: 2 },
     { name: 'Fast',      quality: 0.6,  detail: 4, memory: 0.7, pixels: 0.4, shadows: 3, fastest: 4.0 },
     { name: 'Medium',    quality: 1.0,  detail: 4, memory: 2.4, pixels: 0.8, shadows: 4, fastest: 2.0 },
-    { name: 'High',      quality: 1.4,  detail: 4, memory: 5.5, pixels: 1.2, shadows: 5, fastest: 1.2 },
+    { name: 'High',      quality: 1.4,  detail: 4, memory: 5.5, pixels: 1.2, shadows: 5 }, // (other programs may need the memory, so this is left to the user)
     { name: 'Very high', quality: 1.8,  detail: 4, memory: 8.0, pixels: 1.5, shadows: 5 },
     { name: 'Extreme',   quality: 2.4,  detail: 4, memory: 14.0, pixels: 2.0, shadows: 5 },
     { name: 'Insane',    quality: 2.4,  detail: 8, memory: 20.0, pixels: 2.0, shadows: 5 }

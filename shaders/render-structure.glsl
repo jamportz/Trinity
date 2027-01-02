@@ -487,6 +487,8 @@ vec3 windowRadiance(in vec3 pos, in vec3 dir, in vec3 E, in vec3 facing, in Surf
                         + facing*6.0*pow(max(0.0, dot(r, ray)), 40.0));
 }
 
+const vec3 FLAMES = vec3(0.85, 0.24, 0.035); // light of a building on fire (about as bright as a wall in the sun)
+
 #ifdef HAS_MODEL
 Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 normal)
 {
@@ -593,7 +595,7 @@ Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 norm
     if (state.b > 0.0)
     {
         float flicker = 0.5 + 0.8*noise2(vec2(s.x + s.z, s.y*0.7 - 6.0*uTime)*0.35 + float(cell.x + cell.z));
-        flames = vec3(3.2, 1.15, 0.28)*state.b*flicker*(window > 0.0 || normal.y != 0.0 ? 1.0 : 0.35);
+        flames = FLAMES*state.b*flicker*(window > 0.0 || normal.y != 0.0 ? 1.0 : 0.35);
     }
     return Surface(normal, albedo, flames, 0.0, window, pane, (material == GLASS) ? 0.14 : 0.06, broken);
 }
@@ -619,7 +621,7 @@ Surface outskirtsSurface(in vec3 pos, in float dist, in ivec2 cell, in vec3 norm
         window = windows(vec2(dot(s.xz, vec2(-normal.z, normal.x)), s.y), pixel, MASONRY, r.z, pane);
     if (ruined) albedo = mix(vec3(0.23, 0.21, 0.19), wall, 0.2)*(0.6 + 0.7*r.y);
     if (normal.y < 0.5) albedo *= smoothstep(-6.0, 9.0, s.y - groundLevel(s.xz)); // (darker towards the bottom)
-    vec3 flames = (ruined && r.y < 0.12) ? vec3(3.2, 1.15, 0.28)*(0.4 + 0.8*noise2(vec2(s.x + s.z, s.y - 6.0*uTime)*0.25 + 9.0*r.x)) : vec3(0.0);
+    vec3 flames = (ruined && r.y < 0.12) ? FLAMES*(0.4 + 0.8*noise2(vec2(s.x + s.z, s.y - 6.0*uTime)*0.25 + 9.0*r.x)) : vec3(0.0);
     return Surface(normal, albedo, flames, 0.0, ruined ? 0.0 : window, pane, 0.06, ruined);
 }
 
