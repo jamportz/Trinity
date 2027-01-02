@@ -9,7 +9,7 @@ uniform sampler3D T2_sampler;       // the smoke on the coarse grid after advect
 vec4 smokeAt(in vec3 x) { return sampleBricks(pool_sampler, table_sampler, T_sampler, x + sampleOwn(back_sampler, 2.0*x)); }
 
 // Relative to that of the undisturbed air
-float density(in vec3 x, in vec4 q)
+float gasDensity(in vec3 x, in vec4 q)
 {
 #ifdef HAS_DENSITY
     vec3 wsP = worldPosition(x);

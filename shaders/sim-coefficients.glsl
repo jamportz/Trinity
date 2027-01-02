@@ -34,7 +34,7 @@ float aperture(in vec3 x)
     return (a < 0.05) ? 0.0 : floor(a*255.0 + 0.5)/255.0; // (exactly as it will be stored)
 }
 
-float density(in vec3 x)
+float gasDensity(in vec3 x)
 {
 #ifdef HAS_DENSITY
     x = clamp(x, vec3(0.5), vec3(uN) - 0.5);
@@ -78,10 +78,10 @@ void kernel(in ivec3 X, out vec4 coefficient_out, out vec4 aperture_out)
         if (solidSDF(worldPosition(c)) < 0.0) a *= 1.0 - last;
     }
 
-    float rho = density(c);
-    vec3 rhoFace = 0.5*vec3(rho + density(c - vec3(1.0, 0.0, 0.0)),
-                            rho + density(c - vec3(0.0, 1.0, 0.0)),
-                            rho + density(c - vec3(0.0, 0.0, 1.0)));
+    float rho = gasDensity(c);
+    vec3 rhoFace = 0.5*vec3(rho + gasDensity(c - vec3(1.0, 0.0, 0.0)),
+                            rho + gasDensity(c - vec3(0.0, 1.0, 0.0)),
+                            rho + gasDensity(c - vec3(0.0, 0.0, 1.0)));
     float s = stratification(heightAt(c.y));
     vec3 size = voxelSize(c);
     vec3 shape = size.yzx*size.zxy/voxelSize(vec3(X));

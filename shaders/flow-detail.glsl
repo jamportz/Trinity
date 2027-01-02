@@ -22,6 +22,6 @@ void kernel(in ivec3 X, out vec4 flow_out)
 #ifdef HAS_STRUCTURE
     solid = solid || wsP.y < groundLevel(wsP.xz - 0.5*uL.xz);
 #endif
-    flow_out.w = solid ? 0.0 : 1.0/density(x, smokeAt(x));
+    flow_out.w = solid ? 0.0 : 1.0/gasDensity(x, smokeAt(x));
     flow_out = toHalf(flow_out);
 }

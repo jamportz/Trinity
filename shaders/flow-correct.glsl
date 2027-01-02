@@ -43,7 +43,7 @@ float advected(in vec3 face, in int axis)
     return uMomentumKept*(sampleComponent(V_sampler, p, axis) + w1);
 }
 
-float buoyancy(in vec3 x, in vec4 q)
+float gasBuoyancy(in vec3 x, in vec4 q)
 {
     vec3 wsP = worldPosition(x);
     return externalForces(wsP, uTime, uL, uDL, vec3(0.0), 0.0, unpackFields(q, wsP.y), vec3(0.0)).y;
@@ -61,6 +61,6 @@ void kernel(in ivec3 X, out vec4 flow_out)
     }
     vec3 x = 0.5*(vec3(X) + vec3(0.5, 0.0, 0.5));
     vec4 fine = smokeAt(x), coarse = textureLod(T2_sampler, x/vec3(uN), 0.0);
-    flow_out.y += uDt*(buoyancy(x, fine) - buoyancy(x, coarse)*density(x, coarse)/density(x, fine));
+    flow_out.y += uDt*(gasBuoyancy(x, fine) - gasBuoyancy(x, coarse)*gasDensity(x, coarse)/gasDensity(x, fine));
     flow_out = toHalf(flow_out);
 }
