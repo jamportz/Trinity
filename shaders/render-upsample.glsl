@@ -4,6 +4,9 @@
 // There is only time to take a few samples for each new image, and they are noisy. So they are spread out on a coarser grid of pixels, which is shifted
 // slightly each time. This combines them with the previous result, after moving that to allow for the motion of the camera and the gas. If it no longer
 // agrees with the new samples nearby, it is brought into their range. (See "A Survey of Temporal Antialiasing Techniques", Yang, Liu & Salvi, 2020)
+//
+// The light and the finest details only change when a new timestep has been worked out. On a slow machine there can be many images before the next one,
+// so these changes are spread out over all of them.
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 layout(location = 0) out vec4 result_out; // the color, and how many samples went into it (up to a limit, and negative for gas)
@@ -30,6 +33,7 @@ uniform vec3  uOldY;
 uniform float uOldTanHalfFov;
 
 uniform float uMoved;                // time simulated since then, in timesteps
+uniform float uFade;                 // how much of the change due to the last timestep is still to come
 uniform sampler3D motion_sampler;    // how the gas moves (see render-volume.glsl)
 uniform float uBehind;
 uniform vec3  uOldVolMin;
@@ -116,23 +120,24 @@ void main()
     vec2 before = (0.5 + 0.5*vec2(dot(x, uOldX)/aspect, dot(x, uOldY))/(max(z, 1.0e-6)*uOldTanHalfFov))*uOutputSize;
 
     vec3 result = vec3(0.0);
-    float count = 0.0;
+    float known = 0.0, count = 0.0;
     if (uKeep && z > 0.0 && all(greaterThan(before, vec2(0.0))) && all(lessThan(before, uOutputSize)))
     {
         vec2 motion = before - gl_FragCoord.xy;
         vec4 history = (dot(motion, motion) < 0.01) ? texelFetch(history_sampler, ivec2(gl_FragCoord.xy), 0) : sampleHistory(before);
         vec3 previous = squash(history.rgb) - mean;
-        vec3 range = deviation + 0.003;
+        vec3 range = deviation*(1.0 + 4.0*uFade) + 0.003 + 0.03*uFade;
         vec3 outside = abs(previous)/range;
         float excess = max(1.0, max(outside.x, max(outside.y, outside.z)));
         result = mean + previous/excess;
-        count = min(abs(history.a), gas ? 4.0 : 8.0)/excess;
-        if (gas != (history.a < 0.0)) count *= 0.3;
+        known = min(abs(history.a), 16.0)/excess;
+        if (gas != (history.a < 0.0)) known *= 0.3;
+        count = min(known, max(gas ? 4.0 : 8.0, 1.2*uFade/max(0.05, 1.0 - uFade)));
     }
 
     // Until there are enough, make up the rest from further away
     float missing = max(0.0, 0.5 - count - weight);
     result = (result*count + close + mean*missing)/(count + weight + missing);
-    result_out = vec4(min(unsquash(result), vec3(6.0e4)), gas ? -count - weight : count + weight);
+    result_out = vec4(min(unsquash(result), vec3(6.0e4)), gas ? -known - weight : known + weight);
     if (any(isnan(result_out))) result_out = vec4(0.0);
 }

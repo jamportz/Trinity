@@ -20,7 +20,7 @@ uniform sampler3D V0_sampler;   // velocity at the start of the step
 #endif
 uniform float uHeatSmoothing;   // fraction of any detail in the temperature to remove
 #else
-const int uScale = 1;
+float brickVoxel() { return 1.0; }
 #endif
 #ifdef HAS_MEDIUM
 uniform sampler3D absorption_sampler;
@@ -87,21 +87,19 @@ vec4 correctBricks(in ivec3 X, in vec3 x, in vec3 back, in vec3 forward)
     vec4 q1 = texelFetch(pool1_sampler, brickTexel, 0);
 
     // Where did the flow come from? Use the same brick if possible, otherwise the one which contains that point
-    vec3 P = clamp((x + back)*float(uScale), vec3(0.0), vec3(uN*uScale));
-    ivec3 cell = ivec3(floor(P - 0.5));
-    ivec3 brick = brickIndex;
-    ivec3 local = cell + 1 - brick*BRICK;
-    if (any(lessThan(local, ivec3(0))) || any(greaterThan(local, ivec3(TILE - 2))))
+    vec3 p = clamp(x + back, vec3(0.0), vec3(uN));
+    uvec4 tile = findBrick(table_sampler, brickIndex << brickLevel);
+    ivec3 local = ivec3(floor(p/brickVoxel() - 0.5)) + 1 - brickIndex*BRICK;
+    if (int(tile.a) != brickLevel + 1 || any(lessThan(local, ivec3(0))) || any(greaterThan(local, ivec3(TILE - 2))))
     {
-        brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
-        local = cell + 1 - brick*BRICK;
+        vec3 P = p*float(uScale);
+        ivec3 brick = brickAt(P);
+        tile = findBrick(table_sampler, brick);
+        if (tile.a == 0u) return q1; // (if it was not stored at high resolution, there is no detail to recover)
+        local = ivec3(floor(inPool(tile, brick, P) - 0.5)) - ivec3(tile.xyz)*TILE;
     }
 
-    // If it was not stored at high resolution, there is no detail to recover
-    uvec4 tile = findBrick(table_sampler, brick);
-    if (tile.a == 0u) return q1;
-
-    vec4 q0  = fetchBricks(pool_sampler, table_sampler, T_sampler, X);
+    vec4 q0  = fetchNearby(pool_sampler, table_sampler, T_sampler, X);
     vec4 q0r = sampleNearby(pool1_sampler, table1_sampler, T1_sampler, x + forward);
     ivec3 a = ivec3(tile.xyz)*TILE + local;
     return limit(q1 + 0.5*(q0 - q0r), pool_sampler, a, a + 1);
@@ -130,7 +128,7 @@ void kernel(in ivec3 X, out vec4 T_out)
 #endif
 {
     vec3 invN = 1.0/vec3(uN);
-    vec3 x = (vec3(X) + 0.5)/float(uScale);
+    vec3 x = (vec3(X) + 0.5)*brickVoxel();
     vec3 back    = textureLod(back_sampler,    x*invN, 0.0).xyz;
     vec3 forward = textureLod(forward_sampler, x*invN, 0.0).xyz;
 #ifdef HAS_TURBULENCE
@@ -168,7 +166,7 @@ void kernel(in ivec3 X, out vec4 T_out)
 #endif
 
     vec3 wsP = worldPosition(x);
-    float dL = uDL/float(uScale);
+    float dL = uDL*brickVoxel();
 #ifdef RECORD_HEATING
     heating_out = vec4(0.0);
 #endif

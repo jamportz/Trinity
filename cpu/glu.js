@@ -160,8 +160,8 @@ module.exports = function(options = {})
         {
             let tiles = rows.flat();
             this.count = tiles.length;
-            this.data = new Int32Array(6*Math.max(1, this.count));
-            tiles.forEach(({tile, brick}, n) => { this.data.set(tile, 6*n); this.data.set(brick, 6*n + 3); });
+            this.data = new Int32Array(7*Math.max(1, this.count));
+            tiles.forEach(({tile, brick, level}, n) => { this.data.set(tile, 7*n); this.data.set(brick, 7*n + 3); this.data[7*n + 6] = level || 0; });
         }
         dispose() {}
     }
@@ -403,7 +403,7 @@ ${loop}}
     {
         constructor(name, source, options = {})
         {
-            if (!/ivec3 brickTexel;/.test(source)) source += '\nivec3 brickTexel;\nivec3 brickIndex;\n';
+            if (!/ivec3 brickTexel;/.test(source)) source += '\nivec3 brickTexel;\nivec3 brickIndex;\nint brickLevel;\n';
             if (options.brick)
             {
                 // Tiles of some other size than those of the smoke are stored like any other texture
@@ -413,10 +413,11 @@ ${loop}}
                 define(this, name, source, `
     for (long n=first; n<last; ++n)
     {
-        ivec3 tile = ivec3(tiles[6*n], tiles[6*n + 1], tiles[6*n + 2])*${size};
-        ivec3 brick = ivec3(tiles[6*n + 3], tiles[6*n + 4], tiles[6*n + 5])*${options.brick};
+        ivec3 tile = ivec3(tiles[7*n], tiles[7*n + 1], tiles[7*n + 2])*${size};
+        ivec3 brick = ivec3(tiles[7*n + 3], tiles[7*n + 4], tiles[7*n + 5])*${options.brick};
         Shader s = prototype;
-        s.brickIndex = ivec3(tiles[6*n + 3], tiles[6*n + 4], tiles[6*n + 5]);
+        s.brickIndex = ivec3(tiles[7*n + 3], tiles[7*n + 4], tiles[7*n + 5]);
+        s.brickLevel = tiles[7*n + 6];
         ${options.cull ? 'if (Shader::texelFetch(s.busy_sampler, s.brickIndex, 0).x == 0.0f) continue;' : ''}
         ${options.preamble ? 's.' + options.preamble : ''}
         for (int z=0; z<${size}; ++z)
@@ -438,11 +439,12 @@ ${loop}}
             define(this, name, source, `
     for (long n=first; n<last; ++n)
     {
-        ivec3 tile = ivec3(tiles[6*n], tiles[6*n + 1], tiles[6*n + 2])*TILE_SIZE;
-        ivec3 brick = ivec3(tiles[6*n + 3], tiles[6*n + 4], tiles[6*n + 5])*16;
+        ivec3 tile = ivec3(tiles[7*n], tiles[7*n + 1], tiles[7*n + 2])*TILE_SIZE;
+        ivec3 brick = ivec3(tiles[7*n + 3], tiles[7*n + 4], tiles[7*n + 5])*16;
         size_t index = outputs[0]->tiledIndex(tile.x, tile.y, tile.z);
         Shader s = prototype;
-        s.brickIndex = ivec3(tiles[6*n + 3], tiles[6*n + 4], tiles[6*n + 5]);
+        s.brickIndex = ivec3(tiles[7*n + 3], tiles[7*n + 4], tiles[7*n + 5]);
+        s.brickLevel = tiles[7*n + 6];
         ${options.preamble ? 's.' + options.preamble : ''}
         for (int z=0; z<TILE_SIZE; ++z)
             for (int y=0; y<TILE_SIZE; ++y)

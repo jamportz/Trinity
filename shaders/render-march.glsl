@@ -67,13 +67,13 @@ void main()
             vec3 x = uvw*vec3(uN);
             if (uBehind > 0.0) x -= uBehind*textureLod(motion_sampler, uvw, 0.0).xyz;
             vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
-            ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+            ivec3 brick = brickAt(P);
             uvec4 tile = findBrick(table_sampler, brick);
             vec3 extinction, source;
             if (tile.a != 0u)
             {
                 // (the table contains the average over the three colors, whose ratios vary slowly enough to take from the coarse grid)
-                vec4 look = textureLod(look_sampler, (vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + P)/poolSize, 0.0);
+                vec4 look = textureLod(look_sampler, inPool(tile, brick, P)/poolSize, 0.0);
                 float mean = dot(around, vec3(1.0/3.0));
                 extinction = look.a/uLookUnit*((mean > 0.0) ? around/mean : vec3(1.0));
                 source = look.rgb/(uLookUnit*uLookGain);

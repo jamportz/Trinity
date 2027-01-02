@@ -11,7 +11,7 @@ uniform usampler3D table_sampler;
 uniform bool  uStarting; // is this the first step?
 uniform float uDLold;    // voxel size of the coarse grid at the start of the step
 #else
-const int uScale = 1;
+float brickVoxel() { return 1.0; }
 #endif
 
 #ifdef HAS_MEDIUM
@@ -24,7 +24,7 @@ void kernel(in ivec3 X, out vec4 T_out)
 #endif
 {
     vec3 invN = 1.0/vec3(uN);
-    vec3 x = (vec3(X) + 0.5)/float(uScale);
+    vec3 x = (vec3(X) + 0.5)*brickVoxel();
     vec3 p = x + textureLod(back_sampler, x*invN, 0.0).xyz;
 #ifdef HAS_TURBULENCE
     p -= turbulentDisplacement(x);
@@ -39,7 +39,7 @@ void kernel(in ivec3 X, out vec4 T_out)
         vec3 medium = vec3(0.0);
         vec3 mediumAlbedo = vec3(0.0);
         vec3 wsP = worldPosition(x);
-        initial_conditions(wsP, uL, uDL/float(uScale), v, T, medium, mediumAlbedo);
+        initial_conditions(wsP, uL, uDL*brickVoxel(), v, T, medium, mediumAlbedo);
         T_out = packFields(T, wsP.y);
     #ifdef HAS_MEDIUM
         absorption_out = vec4(medium*(1.0 - mediumAlbedo), 0.0);
@@ -57,8 +57,8 @@ void kernel(in ivec3 X, out vec4 T_out)
         vec4 T = vec4(0.0);
         vec3 medium = vec3(0.0), mediumAlbedo = vec3(0.0);
         float pressure = airPressure(wsP.y), density = airDensity(wsP.y);
-        initial_conditions(wsP, L, uDLold/float(uScale), v, T, medium, mediumAlbedo);
-        initial_blast(wsP, L, uDLold/float(uScale), pressure, density, v, T);
+        initial_conditions(wsP, L, uDLold*brickVoxel(), v, T, medium, mediumAlbedo);
+        initial_blast(wsP, L, uDLold*brickVoxel(), pressure, density, v, T);
         T.r = pressure/(GAS_CONSTANT*density) - airTemperature(wsP.y);
         T_out = toHalf(packFields(T, wsP.y));
         return;

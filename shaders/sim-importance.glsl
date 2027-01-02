@@ -2,7 +2,8 @@
 // How visible is the gas in each brick of the fine grid? This is written to a 2D image, with the horizontal slices of the grid
 // of bricks laid out side by side, which is read back by the CPU to decide which bricks to store (see js/bricks.js).
 //
-//   red:    0 if there is nothing to see, 1 if only just, otherwise increases by 8 for each doubling of the visibility
+//   red:    0 if there is nothing to see, 1 if only just, otherwise increases by 8 for each doubling of the visibility (up to about 70, since there is no point in
+//           telling opaque gas from even denser gas, or anything which is brighter than daylight from a fireball)
 //   green:  optical depth of the brick
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -36,6 +37,7 @@ void main()
         }
         depth /= float(size*size);
     }
+    visible /= 1.0 + 0.3*visible;
     float code = 0.0;
     if (visible > uThreshold) code = 2.0 + clamp(8.0*log2(visible/uThreshold), 0.0, 253.0);
     else if (visible > 0.4*uThreshold) code = 1.0;

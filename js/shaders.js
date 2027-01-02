@@ -120,6 +120,9 @@ vec3 billows(in vec3 uvw, out float deep, out float near, out vec3 outwards)
 
     // (where the sets overlap, old billows sink as new ones swell up. There is no point in details which are smaller than the voxels)
     vec2 lod = log2(16.0/(uBillowSize*float(uScale))) + vec2(offset0.w, offset1.w);
+#ifdef NEARBY
+    lod += float(brickLevel);
+#endif
     vec3 large = max(uBillowWeights.x*textureLod(billows_sampler, c0, lod.x).xyz, uBillowWeights.y*textureLod(billows_sampler, c1, lod.y).xyz);
     lod += log2(6.1);
     vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, lod.x).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, lod.y).xyz);
@@ -549,9 +552,11 @@ void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 // The fine grid has uScale times the resolution of the velocity grid, and is divided into bricks of 16^3 voxels. Only those
 // containing something visible are stored, each as a tile of 18^3 texels in a "pool" texture. The extra layer of
 // voxels all round duplicates the edges of the neighboring bricks, so that trilinear filtering works within each tile.
-// The table gives the position of each brick in the pool (or zero in the last channel if it is not stored).
 //
-// Anywhere else, lookups fall back to the coarse version of the field.
+// Where the detail matters less, one tile holds a block of 2^3 bricks instead, at half the resolution. This is called level 1, and the finest is level 0.
+//
+// The table has one entry for each brick, which gives the position of the tile containing it in the pool, and in the last channel its level plus one
+// (or zero if the brick is not stored). Anywhere else, lookups fall back to the coarse version of the field.
 //
 // Looking something up in another tile takes much longer than in the same one, because it is usually far away in memory. So kernels which update
 // the tiles avoid it where they can: they use the extra voxels if possible, and only update the others (see sim-aprons.glsl).
@@ -563,42 +568,56 @@ const int TILE = 18;
 uniform int uScale;
 
 ivec3 brickTexel; // (in kernels which update bricks: the texel being written,
-ivec3 brickIndex; // and the brick which that tile holds)
+ivec3 brickIndex; // the brick which that tile holds, counted in units of its size,
+int   brickLevel; // and its level)
+
+// Size of the voxels of that tile, relative to those of the coarse grid
+float brickVoxel() { return float(1 << brickLevel)/float(uScale); }
 
 uvec4 findBrick(in usampler3D table, in ivec3 brick)
 {
     return texelFetch(table, clamp(brick, ivec3(0), textureSize(table, 0) - 1), 0);
 }
 
+// The brick which contains a point, given in units of the finest voxels
+ivec3 brickAt(in vec3 X) { return min(ivec3(X)/BRICK, uN*uScale/BRICK - 1); }
+
+// Position of a point in the pool, in texels, given the brick which contains it and the entry for that in the table
+vec3 inPool(in uvec4 tile, in ivec3 brick, in vec3 X)
+{
+    int level = int(tile.a) - 1;
+    return vec3(ivec3(tile.xyz)*TILE + 1 - (brick >> level)*BRICK) + X/float(1 << level);
+}
+
 // Interpolated value at any point, given in units of coarse voxels
 vec4 sampleBricks(in sampler3D pool, in usampler3D table, in sampler3D coarse, in vec3 x)
 {
     vec3 X = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
-    ivec3 brick = min(ivec3(X)/BRICK, uN*uScale/BRICK - 1);
+    ivec3 brick = brickAt(X);
     uvec4 tile = findBrick(table, brick);
     if (tile.a == 0u) return textureLod(coarse, x/vec3(uN), 0.0);
-    vec3 texel = vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + X;
-    return textureLod(pool, texel/vec3(textureSize(pool, 0)), 0.0);
+    return textureLod(pool, inPool(tile, brick, X)/vec3(textureSize(pool, 0)), 0.0);
 }
 
 // The same, in kernels which update bricks, for points which are likely to be in the same brick or right next to it
 vec4 sampleNearby(in sampler3D pool, in usampler3D table, in sampler3D coarse, in vec3 x)
 {
-    uvec4 tile = findBrick(table, brickIndex);
-    vec3 local = clamp(x, vec3(0.0), vec3(uN))*float(uScale) + 1.0 - vec3(brickIndex*BRICK);
-    if (tile.a != 0u && all(greaterThanEqual(local, vec3(0.5))) && all(lessThanEqual(local, vec3(TILE) - 0.5)))
-        return textureLod(pool, (vec3(ivec3(tile.xyz)*TILE) + local)/vec3(textureSize(pool, 0)), 0.0);
+    uvec4 tile = findBrick(table, brickIndex << brickLevel);
+    if (int(tile.a) == brickLevel + 1)
+    {
+        vec3 local = clamp(x, vec3(0.0), vec3(uN))/brickVoxel() + 1.0 - vec3(brickIndex*BRICK);
+        if (all(greaterThanEqual(local, vec3(0.5))) && all(lessThanEqual(local, vec3(TILE) - 0.5)))
+            return textureLod(pool, (vec3(ivec3(tile.xyz)*TILE) + local)/vec3(textureSize(pool, 0)), 0.0);
+    }
     return sampleBricks(pool, table, coarse, x);
 }
 
-// Value at the center of a voxel of the fine grid
-vec4 fetchBricks(in sampler3D pool, in usampler3D table, in sampler3D coarse, in ivec3 X)
+// The value at the center of one of the voxels of that brick, given its position in the grid
+vec4 fetchNearby(in sampler3D pool, in usampler3D table, in sampler3D coarse, in ivec3 X)
 {
-    ivec3 Y = clamp(X, ivec3(0), uN*uScale - 1);
-    ivec3 brick = Y/BRICK;
-    uvec4 tile = findBrick(table, brick);
-    if (tile.a == 0u) return textureLod(coarse, (vec3(Y) + 0.5)/vec3(uN*uScale), 0.0);
-    return texelFetch(pool, ivec3(tile.xyz)*TILE + 1 - brick*BRICK + Y, 0);
+    uvec4 tile = findBrick(table, brickIndex << brickLevel);
+    if (int(tile.a) == brickLevel + 1) return texelFetch(pool, ivec3(tile.xyz)*TILE + 1 - brickIndex*BRICK + X, 0);
+    return sampleBricks(pool, table, coarse, (vec3(X) + 0.5)*brickVoxel());
 }
 `,
 
@@ -621,6 +640,19 @@ void kernel(in ivec3 X, out vec4 fields_out)
     evaluateMedium(x/vec3(uN), extinction, scattering, emission);
     fields_out = vec4(dot(extinction, vec3(1.0/3.0)), fineFields(x/vec3(uN)).x, 0.0, 0.0);
 #endif
+}
+`,
+
+'export-fields': `
+// The stored fields, at the finest level of the sparse grid
+
+uniform sampler3D pool_sampler;
+uniform usampler3D table_sampler;
+uniform sampler3D T_sampler;
+
+void kernel(in ivec3 X, out vec4 fields_out)
+{
+    fields_out = sampleBricks(pool_sampler, table_sampler, T_sampler, (vec3(X) + 0.5)/float(uScale));
 }
 `,
 
@@ -1565,9 +1597,9 @@ float thickness(in vec3 x, in float voxel)
     if (uHasLook)
     {
         vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
-        ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+        ivec3 brick = brickAt(P);
         uvec4 tile = findBrick(previous_table_sampler, brick);
-        if (tile.a != 0u) return min(THICKEST, voxel/uLookUnit*textureLod(look_sampler, (vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + P)/vec3(textureSize(look_sampler, 0)), 0.0).a);
+        if (tile.a != 0u) return min(THICKEST, voxel/uLookUnit*textureLod(look_sampler, inPool(tile, brick, P)/vec3(textureSize(look_sampler, 0)), 0.0).a);
     }
     return min(THICKEST, voxel*dot(textureLod(extinction_sampler, x/vec3(uN), 0.0).rgb, vec3(1.0/3.0)));
 }
@@ -1577,8 +1609,8 @@ float depthTowards(in vec3 x, in vec3 dir, in int steps, in float first, in floa
 {
     vec3 through = dir/voxelSize(x);
     float voxel = 1.0/length(through);
-    through *= voxel/float(uScale);
-    voxel *= uDL/float(uScale);
+    through *= voxel*brickVoxel();
+    voxel *= uDL*brickVoxel();
     float depth = 0.0;
     float t = 0.0;
     float dt = first;
@@ -1613,7 +1645,7 @@ float shelter(in vec3 uvw, in vec3 x)
 void kernel(in ivec3 X, out vec4 look_out)
 {
     look_out = vec4(0.0);
-    vec3 x = (vec3(X) + 0.5)/float(uScale);
+    vec3 x = (vec3(X) + 0.5)*brickVoxel();
     vec3 uvw = x/vec3(uN);
     if (textureLod(extinction_sampler, uvw, 2.0).a <= 0.0) return; // (there is nothing anywhere near here)
 
@@ -1631,7 +1663,7 @@ void kernel(in ivec3 X, out vec4 look_out)
 
     vec3 extinction, scattering, emission;
     if (hidden) evaluateFields(uvw, fineFields(uvw), extinction, scattering, emission);
-    else evaluateMedium(uvw, extinction, scattering, emission, 0.35/float(uScale));
+    else evaluateMedium(uvw, extinction, scattering, emission, 0.35*brickVoxel());
     if (dot(extinction + emission, vec3(1.0)) <= 0.0) return;
 
     vec3 source = emission;
@@ -1726,13 +1758,13 @@ void main()
             vec3 x = uvw*vec3(uN);
             if (uBehind > 0.0) x -= uBehind*textureLod(motion_sampler, uvw, 0.0).xyz;
             vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
-            ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+            ivec3 brick = brickAt(P);
             uvec4 tile = findBrick(table_sampler, brick);
             vec3 extinction, source;
             if (tile.a != 0u)
             {
                 // (the table contains the average over the three colors, whose ratios vary slowly enough to take from the coarse grid)
-                vec4 look = textureLod(look_sampler, (vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + P)/poolSize, 0.0);
+                vec4 look = textureLod(look_sampler, inPool(tile, brick, P)/poolSize, 0.0);
                 float mean = dot(around, vec3(1.0/3.0));
                 extinction = look.a/uLookUnit*((mean > 0.0) ? around/mean : vec3(1.0));
                 source = look.rgb/(uLookUnit*uLookGain);
@@ -3431,6 +3463,9 @@ void main()
 // There is only time to take a few samples for each new image, and they are noisy. So they are spread out on a coarser grid of pixels, which is shifted
 // slightly each time. This combines them with the previous result, after moving that to allow for the motion of the camera and the gas. If it no longer
 // agrees with the new samples nearby, it is brought into their range. (See "A Survey of Temporal Antialiasing Techniques", Yang, Liu & Salvi, 2020)
+//
+// The light and the finest details only change when a new timestep has been worked out. On a slow machine there can be many images before the next one,
+// so these changes are spread out over all of them.
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 layout(location = 0) out vec4 result_out; // the color, and how many samples went into it (up to a limit, and negative for gas)
@@ -3457,6 +3492,7 @@ uniform vec3  uOldY;
 uniform float uOldTanHalfFov;
 
 uniform float uMoved;                // time simulated since then, in timesteps
+uniform float uFade;                 // how much of the change due to the last timestep is still to come
 uniform sampler3D motion_sampler;    // how the gas moves (see render-volume.glsl)
 uniform float uBehind;
 uniform vec3  uOldVolMin;
@@ -3543,24 +3579,25 @@ void main()
     vec2 before = (0.5 + 0.5*vec2(dot(x, uOldX)/aspect, dot(x, uOldY))/(max(z, 1.0e-6)*uOldTanHalfFov))*uOutputSize;
 
     vec3 result = vec3(0.0);
-    float count = 0.0;
+    float known = 0.0, count = 0.0;
     if (uKeep && z > 0.0 && all(greaterThan(before, vec2(0.0))) && all(lessThan(before, uOutputSize)))
     {
         vec2 motion = before - gl_FragCoord.xy;
         vec4 history = (dot(motion, motion) < 0.01) ? texelFetch(history_sampler, ivec2(gl_FragCoord.xy), 0) : sampleHistory(before);
         vec3 previous = squash(history.rgb) - mean;
-        vec3 range = deviation + 0.003;
+        vec3 range = deviation*(1.0 + 4.0*uFade) + 0.003 + 0.03*uFade;
         vec3 outside = abs(previous)/range;
         float excess = max(1.0, max(outside.x, max(outside.y, outside.z)));
         result = mean + previous/excess;
-        count = min(abs(history.a), gas ? 4.0 : 8.0)/excess;
-        if (gas != (history.a < 0.0)) count *= 0.3;
+        known = min(abs(history.a), 16.0)/excess;
+        if (gas != (history.a < 0.0)) known *= 0.3;
+        count = min(known, max(gas ? 4.0 : 8.0, 1.2*uFade/max(0.05, 1.0 - uFade)));
     }
 
     // Until there are enough, make up the rest from further away
     float missing = max(0.0, 0.5 - count - weight);
     result = (result*count + close + mean*missing)/(count + weight + missing);
-    result_out = vec4(min(unsquash(result), vec3(6.0e4)), gas ? -count - weight : count + weight);
+    result_out = vec4(min(unsquash(result), vec3(6.0e4)), gas ? -known - weight : known + weight);
     if (any(isnan(result_out))) result_out = vec4(0.0);
 }
 `,
@@ -3859,7 +3896,7 @@ uniform usampler3D table_sampler;
 uniform bool  uStarting; // is this the first step?
 uniform float uDLold;    // voxel size of the coarse grid at the start of the step
 #else
-const int uScale = 1;
+float brickVoxel() { return 1.0; }
 #endif
 
 #ifdef HAS_MEDIUM
@@ -3872,7 +3909,7 @@ void kernel(in ivec3 X, out vec4 T_out)
 #endif
 {
     vec3 invN = 1.0/vec3(uN);
-    vec3 x = (vec3(X) + 0.5)/float(uScale);
+    vec3 x = (vec3(X) + 0.5)*brickVoxel();
     vec3 p = x + textureLod(back_sampler, x*invN, 0.0).xyz;
 #ifdef HAS_TURBULENCE
     p -= turbulentDisplacement(x);
@@ -3887,7 +3924,7 @@ void kernel(in ivec3 X, out vec4 T_out)
         vec3 medium = vec3(0.0);
         vec3 mediumAlbedo = vec3(0.0);
         vec3 wsP = worldPosition(x);
-        initial_conditions(wsP, uL, uDL/float(uScale), v, T, medium, mediumAlbedo);
+        initial_conditions(wsP, uL, uDL*brickVoxel(), v, T, medium, mediumAlbedo);
         T_out = packFields(T, wsP.y);
     #ifdef HAS_MEDIUM
         absorption_out = vec4(medium*(1.0 - mediumAlbedo), 0.0);
@@ -3905,8 +3942,8 @@ void kernel(in ivec3 X, out vec4 T_out)
         vec4 T = vec4(0.0);
         vec3 medium = vec3(0.0), mediumAlbedo = vec3(0.0);
         float pressure = airPressure(wsP.y), density = airDensity(wsP.y);
-        initial_conditions(wsP, L, uDLold/float(uScale), v, T, medium, mediumAlbedo);
-        initial_blast(wsP, L, uDLold/float(uScale), pressure, density, v, T);
+        initial_conditions(wsP, L, uDLold*brickVoxel(), v, T, medium, mediumAlbedo);
+        initial_blast(wsP, L, uDLold*brickVoxel(), pressure, density, v, T);
         T.r = pressure/(GAS_CONSTANT*density) - airTemperature(wsP.y);
         T_out = toHalf(packFields(T, wsP.y));
         return;
@@ -3976,20 +4013,30 @@ uniform bool uExtend;              // or the nearest voxel of the same brick
 
 void kernel(in ivec3 X, out vec4 result)
 {
-    ivec3 Y = clamp(X, ivec3(0), uN*uScale - 1);
+    ivec3 Y = clamp(X, ivec3(0), ((uN*uScale) >> brickLevel) - 1);
     ivec3 own = clamp(Y, brickIndex*BRICK, brickIndex*BRICK + BRICK - 1);
     if (Y != own)
     {
-        ivec3 brick = Y/BRICK;
+        ivec3 brick = (Y << brickLevel)/BRICK;
         uvec4 tile = findBrick(table_sampler, brick);
-        if (tile.a != 0u)
+        int level = int(tile.a) - 1;
+        if (level == brickLevel)
         {
-            result = texelFetch(pool_sampler, ivec3(tile.xyz)*TILE + 1 - brick*BRICK + Y, 0);
+            result = texelFetch(pool_sampler, ivec3(tile.xyz)*TILE + 1 - (brick >> level)*BRICK + Y, 0);
+            return;
+        }
+        vec3 x = (vec3(Y) + 0.5)*brickVoxel();
+        if (level >= 0)
+        {
+            // (the same layer is missing there, so stay within the rest of that tile)
+            vec3 corner = vec3(ivec3(tile.xyz)*TILE);
+            vec3 p = clamp(inPool(tile, brick, x*float(uScale)), corner + 1.5, corner + float(TILE) - 1.5);
+            result = toHalf(textureLod(pool_sampler, p/vec3(textureSize(pool_sampler, 0)), 0.0));
             return;
         }
         if (!uExtend)
         {
-            result = toHalf(textureLod(T_sampler, (vec3(Y) + 0.5)/vec3(uN*uScale), 0.0));
+            result = toHalf(textureLod(T_sampler, x/vec3(uN), 0.0));
             return;
         }
     }
@@ -4285,7 +4332,7 @@ uniform sampler3D V0_sampler;   // velocity at the start of the step
 #endif
 uniform float uHeatSmoothing;   // fraction of any detail in the temperature to remove
 #else
-const int uScale = 1;
+float brickVoxel() { return 1.0; }
 #endif
 #ifdef HAS_MEDIUM
 uniform sampler3D absorption_sampler;
@@ -4352,21 +4399,19 @@ vec4 correctBricks(in ivec3 X, in vec3 x, in vec3 back, in vec3 forward)
     vec4 q1 = texelFetch(pool1_sampler, brickTexel, 0);
 
     // Where did the flow come from? Use the same brick if possible, otherwise the one which contains that point
-    vec3 P = clamp((x + back)*float(uScale), vec3(0.0), vec3(uN*uScale));
-    ivec3 cell = ivec3(floor(P - 0.5));
-    ivec3 brick = brickIndex;
-    ivec3 local = cell + 1 - brick*BRICK;
-    if (any(lessThan(local, ivec3(0))) || any(greaterThan(local, ivec3(TILE - 2))))
+    vec3 p = clamp(x + back, vec3(0.0), vec3(uN));
+    uvec4 tile = findBrick(table_sampler, brickIndex << brickLevel);
+    ivec3 local = ivec3(floor(p/brickVoxel() - 0.5)) + 1 - brickIndex*BRICK;
+    if (int(tile.a) != brickLevel + 1 || any(lessThan(local, ivec3(0))) || any(greaterThan(local, ivec3(TILE - 2))))
     {
-        brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
-        local = cell + 1 - brick*BRICK;
+        vec3 P = p*float(uScale);
+        ivec3 brick = brickAt(P);
+        tile = findBrick(table_sampler, brick);
+        if (tile.a == 0u) return q1; // (if it was not stored at high resolution, there is no detail to recover)
+        local = ivec3(floor(inPool(tile, brick, P) - 0.5)) - ivec3(tile.xyz)*TILE;
     }
 
-    // If it was not stored at high resolution, there is no detail to recover
-    uvec4 tile = findBrick(table_sampler, brick);
-    if (tile.a == 0u) return q1;
-
-    vec4 q0  = fetchBricks(pool_sampler, table_sampler, T_sampler, X);
+    vec4 q0  = fetchNearby(pool_sampler, table_sampler, T_sampler, X);
     vec4 q0r = sampleNearby(pool1_sampler, table1_sampler, T1_sampler, x + forward);
     ivec3 a = ivec3(tile.xyz)*TILE + local;
     return limit(q1 + 0.5*(q0 - q0r), pool_sampler, a, a + 1);
@@ -4395,7 +4440,7 @@ void kernel(in ivec3 X, out vec4 T_out)
 #endif
 {
     vec3 invN = 1.0/vec3(uN);
-    vec3 x = (vec3(X) + 0.5)/float(uScale);
+    vec3 x = (vec3(X) + 0.5)*brickVoxel();
     vec3 back    = textureLod(back_sampler,    x*invN, 0.0).xyz;
     vec3 forward = textureLod(forward_sampler, x*invN, 0.0).xyz;
 #ifdef HAS_TURBULENCE
@@ -4433,7 +4478,7 @@ void kernel(in ivec3 X, out vec4 T_out)
 #endif
 
     vec3 wsP = worldPosition(x);
-    float dL = uDL/float(uScale);
+    float dL = uDL*brickVoxel();
 #ifdef RECORD_HEATING
     heating_out = vec4(0.0);
 #endif
@@ -4659,7 +4704,8 @@ void kernel(in ivec3 X, out vec4 div_out)
 // How visible is the gas in each brick of the fine grid? This is written to a 2D image, with the horizontal slices of the grid
 // of bricks laid out side by side, which is read back by the CPU to decide which bricks to store (see js/bricks.js).
 //
-//   red:    0 if there is nothing to see, 1 if only just, otherwise increases by 8 for each doubling of the visibility
+//   red:    0 if there is nothing to see, 1 if only just, otherwise increases by 8 for each doubling of the visibility (up to about 70, since there is no point in
+//           telling opaque gas from even denser gas, or anything which is brighter than daylight from a fireball)
 //   green:  optical depth of the brick
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -4693,6 +4739,7 @@ void main()
         }
         depth /= float(size*size);
     }
+    visible /= 1.0 + 0.3*visible;
     float code = 0.0;
     if (visible > uThreshold) code = 2.0 + clamp(8.0*log2(visible/uThreshold), 0.0, 253.0);
     else if (visible > 0.4*uThreshold) code = 1.0;
@@ -4940,9 +4987,9 @@ void kernel(in ivec3 X, out vec4 T_out)
     }
 
     // each lookup averages 2^3 fine voxels
-    vec3 corner = vec3(ivec3(tile.xyz)*TILE + 1 + F - brick*BRICK);
+    vec3 corner = inPool(tile, brick, vec3(F));
     vec3 size = vec3(textureSize(pool_sampler, 0));
-    int taps = uScale/2;
+    int taps = uScale >> int(tile.a);
     vec4 sum = vec4(0.0);
     for (int k=0; k<taps; ++k)
     for (int j=0; j<taps; ++j)
@@ -5066,7 +5113,7 @@ vec3 turbulentDisplacement(in vec3 x)
     vec3 c1 = trueScale(x) + textureLod(offsets1_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift1;
     vec3 sum = vec3(0.0);
     float frequency = 1.0/3.0;  // of the largest vortices, per voxel
-    float octaves = log2(float(uScale)) + 1.0;
+    float octaves = log2(float(uScale)) + 1.0 - float(brickLevel);
     float phase = uNoisePhase;
     for (float n=0.0; n<octaves; ++n)
     {

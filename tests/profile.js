@@ -226,14 +226,15 @@ Profile.slice = function(which, channel, z=0.5, region=null, zoom=1)
         {
             let n = 4*(bx + bricks.size[0]*(by + bricks.size[1]*bz));
             if (!bricks.current[n + 3]) continue;
-            let tile = [0, 1, 2].map(a => bricks.current[n + a]*18 + 1);
-            gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture.glName, 0, tile[2] + k - 16*bz);
-            gl.readPixels(tile[0], tile[1], 16, 16, gl.RGBA, gl.FLOAT, texels);
+            let level = bricks.current[n + 3] - 1; // (see shaders/bricks.glsl)
+            let tile = [bx, by, bz].map((b, a) => bricks.current[n + a]*18 + 1 - (b >> level)*16);
+            gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture.glName, 0, tile[2] + (k >> level));
+            gl.readPixels(tile[0] + (16*bx >> level), tile[1] + (16*by >> level), 16, 16, gl.RGBA, gl.FLOAT, texels);
             for (let j=0; j<16; ++j)
                 for (let i=0; i<16; ++i)
                 {
                     let x = 16*bx + i - left, y = 16*by + j - bottom;
-                    if (x >= 0 && y >= 0 && x < width && y < height) values[y*width + x] = texels[4*(16*j + i) + channel];
+                    if (x >= 0 && y >= 0 && x < width && y < height) values[y*width + x] = texels[4*(16*(j >> level) + (i >> level)) + channel];
                 }
         }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

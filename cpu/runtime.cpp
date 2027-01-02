@@ -172,7 +172,7 @@ void tiles_clear(Texture* t, const int* tiles, int count)
     const size_t bytes = TILE_STRIDE*FORMAT_BYTES[t->format];
     std::vector<size_t> starts(count);
     for (int n=0; n<count; ++n)
-        starts[n] = t->tiledIndex(tiles[6*n]*TILE_SIZE, tiles[6*n + 1]*TILE_SIZE, tiles[6*n + 2]*TILE_SIZE)*FORMAT_BYTES[t->format];
+        starts[n] = t->tiledIndex(tiles[7*n]*TILE_SIZE, tiles[7*n + 1]*TILE_SIZE, tiles[7*n + 2]*TILE_SIZE)*FORMAT_BYTES[t->format];
     std::sort(starts.begin(), starts.end());
     for (int n=0; n<count; )
     {

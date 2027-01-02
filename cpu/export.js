@@ -50,24 +50,13 @@ module.exports = function(GLU, options)
             let density = grids.find(g => g.source == 'medium');
             for (const {source, channel, grid} of grids)
             {
-                if (source.startsWith('even'))
+                // Evaluate a part at a time where possible, to save memory
+                let batches = io.evaluateBatches(solver, source, even, 4096);
+                if (batches)
                 {
-                    for (const { texture, layers } of io.evaluateEven(solver, even, source == 'even-velocity', 4096))
+                    for (const { texture, layers } of batches)
                     {
                         encode(grid, texture, channel, layers.flat());
-                        native.clearTiles(texture.pointer, bricks.selected.data, bricks.selected.count);
-                    }
-                    continue;
-                }
-                if (source == 'medium' && bricks)
-                {
-                    // Evaluate a part at a time, to save memory
-                    let tiles = bricks.listTiles(bricks.current).flat();
-                    for (let n=0; n<tiles.length; n+=4096)
-                    {
-                        let batch = tiles.slice(n, n + 4096);
-                        let texture = complete(io.evaluateDensity(solver, [batch]));
-                        encode(grid, texture, channel, VolumeIO.listBlocks(solver, source, texture.size, [batch]).flat());
                         native.clearTiles(texture.pointer, bricks.selected.data, bricks.selected.count);
                     }
                     continue;

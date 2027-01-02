@@ -72,20 +72,20 @@ function load(options)
     {
         let native = GLU.native;
         let travel = Math.max(native.max(uniforms.back_sampler.pointer, 2), native.max(uniforms.forward_sampler.pointer, 2)) + 12.0*(uniforms.uTurbulence || 0.0);
-        let reach = 1 + Math.ceil((travel*this.scale + 2)/BrickGrid.BRICK);
+        let reach = this.levels + Math.ceil((travel*this.scale + 2*this.levels)/BrickGrid.BRICK);
         let depth = this.size[2];
-        let layers = table => {
+        let layers = (table, last) => { // (blocks which share a tile are two layers deep: include them in either the first or the last of these)
             let lists = Array.from({length: depth}, () => []);
-            for (const entry of this.listTiles(table).flat()) lists[entry.brick[2]].push(entry);
+            for (const entry of this.listTiles(table).flat()) lists[Math.min(depth - 1, ((entry.brick[2] + (last ? 1 : 0)) << entry.level) - (last ? 1 : 0))].push(entry);
             return lists.map(list => { let tiles = new GLU.TileList(); tiles.set([list]); return tiles; });
         };
-        let before = layers(this.current), after = layers(this.next);
+        let before = layers(this.current, true), starting = layers(this.next, false), after = layers(this.next, true);
         let [old, middle, result] = this.pools;
         uniforms = Object.assign({ pool1_sampler: middle, table1_sampler: this.tables[1] }, uniforms);
         let done = 0;
         for (let k=0; k<depth+reach; ++k)
         {
-            while (done < depth && done <= k + reach) yield* first.jobs(after[done++], middle, uniforms);
+            while (done < depth && done <= k + reach) yield* first.jobs(starting[done++], middle, uniforms);
             if (k < depth) yield* second.jobs(after[k], result, uniforms);
             let finished = k - reach;
             if (finished < 0) continue;

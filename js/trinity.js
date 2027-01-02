@@ -728,7 +728,7 @@ Trinity.remember = function(key, value)
 /** Choose a resolution which this machine is likely to cope with (see GUI.resolutions) */
 Trinity.prototype.choose_quality = function()
 {
-    let saved = Trinity.remember('resolution');
+    let saved = Trinity.remember('quality');
     this.automatic_quality = (saved === null);
     let level = 0;
     if (saved !== null) level = Math.min(GUI.resolutions.length - 1, Math.max(0, Number(saved) || 0));
@@ -770,7 +770,7 @@ Trinity.prototype.apply_quality = function(level)
     this.solver.quality = quality;
     this.solver.detail_boost = detail/4;
     this.solver.memory_budget = memory*1.0e9;
-    if (!this.automatic_quality) Trinity.remember('resolution', level);
+    if (!this.automatic_quality) Trinity.remember('quality', level);
     this.steps_timed = 0;
     this.renderer.workload = 1.0;
     this.step_time = 0.0;

@@ -673,12 +673,14 @@ Renderer.prototype.buildUp = function(solver, view)
     if (!this.history) this.history = [0, 1].map(() => new GLU.RenderTarget([new GLU.Texture(this.output_size, 'rgba16f', {linear: true})]));
     let S = this.settings;
     let old = this.history_valid ? this.previous_view : view;
+    let moved = (this.history_valid && solver.traced_last) ? Math.min(3.0, Math.max(0.0, (solver.shown_time - old.uTime)/(solver.time - solver.previous_time))) : 0.0;
+    let still = this.history_valid && ['uCamPos', 'uCamDir'].every(name => old[name].every((x, n) => Math.abs(x - view[name][n]) < 1.0e-3*Math.abs(x) + 1.0e-3));
     this.history[1].bind();
     this.programs['upsample'].bind().set(view).set({
         image_sampler: this.images[0].textures[0], history_sampler: this.history[0].textures[0], exposure_sampler: this.exposure[0].textures[0],
         uAutoExposure: S.auto_exposure && this.exposure_age > 0, uExposure: S.exposure, uImageSize: this.image_size, uOutputSize: this.output_size, uKeep: this.history_valid,
         uOldPos: old.uCamPos, uOldDir: old.uCamDir, uOldX: old.uCamX, uOldY: old.uCamY, uOldTanHalfFov: old.uTanHalfFov,
-        uMoved: (this.history_valid && solver.traced_last) ? Math.min(3.0, Math.max(0.0, (solver.shown_time - old.uTime)/(solver.time - solver.previous_time))) : 0.0,
+        uMoved: moved, uFade: (still && moved > 0.0) ? solver.behind/(solver.behind + moved) : 0.0,
         uOldVolMin: old.uVolMin, uOldDL: old.uDL });
     GLU.drawFullscreen();
     this.history.reverse();

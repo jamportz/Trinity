@@ -16,9 +16,9 @@ void kernel(in ivec3 X, out vec4 T_out)
     }
 
     // each lookup averages 2^3 fine voxels
-    vec3 corner = vec3(ivec3(tile.xyz)*TILE + 1 + F - brick*BRICK);
+    vec3 corner = inPool(tile, brick, vec3(F));
     vec3 size = vec3(textureSize(pool_sampler, 0));
-    int taps = uScale/2;
+    int taps = uScale >> int(tile.a);
     vec4 sum = vec4(0.0);
     for (int k=0; k<taps; ++k)
     for (int j=0; j<taps; ++j)

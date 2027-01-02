@@ -363,6 +363,13 @@ Solver.prototype.domainAt = function(time)
             let t = Math.max(0.0, Math.abs(s) - core[a]);
             return boundsMin[a] + anchor[a]*L[a] + dL*reach*(s + Math.sign(s)*growth[a]*t*t);
         },
+        /** The opposite of that */
+        voxels: (x, a) => {
+            let reach = (1.0 - anchor[a])*N[a];
+            let s = (x - boundsMin[a] - anchor[a]*L[a])/(dL*reach);
+            let t = Math.max(0.0, Math.abs(s) - core[a]);
+            return anchor[a]*N[a] + reach*Math.sign(s)*(Math.min(Math.abs(s), core[a]) + 2.0*t/(1.0 + Math.sqrt(1.0 + 4.0*growth[a]*t)));
+        },
         scale: scale,
         cameraScale: this.cameraScale(time),
         anchor: anchor,
@@ -871,9 +878,9 @@ Solver.prototype.restoreJobs = function*(state)
 
         let texels = new Float32Array(4*TILE*TILE*TILE);
         let value = [0, 0, 0, 0];
-        for (const {tile, brick} of bricks.listTiles(bricks.next).flat())
+        for (const {tile, brick, level} of bricks.listTiles(bricks.next).flat())
         {
-            let coordinate = (a, n) => domain.boundsMin[a] + (brick[a] + (n - 0.5)/BrickGrid.BRICK)*size;
+            let coordinate = (a, n) => domain.boundsMin[a] + (brick[a] + (n - 0.5)/BrickGrid.BRICK)*size*(1 << level);
             let interior = n => Math.min(Math.max(n, 1), BrickGrid.BRICK);
             for (let k=0, t=0; k<TILE; ++k)
                 for (let j=0; j<TILE; ++j)
@@ -1056,7 +1063,8 @@ Solver.prototype.stepBricks = function*(back, forward, time, dt, velocity)
 {
     let bricks = this.bricks;
     yield* bricks.importance.receive(bricks.readback);
-    bricks.update();
+    let camera = trinity.getCamera && trinity.getCamera();
+    bricks.update(camera && camera.position.toArray().map((x, a) => this.domain.voxels(x, a)*bricks.scale/BrickGrid.BRICK));
 
     // Advect, in the same two stages as on the coarse grid
     let turbulence = (this.settings.turbulence > 0.0 || this.usesBillows()) ? yield* this.stepPatterns(back, time, dt) : {};

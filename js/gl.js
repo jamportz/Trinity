@@ -776,7 +776,7 @@ ${store}    }
         gl.bindVertexArray(null);
     }
 
-    /** Specify the tiles, given for each layer of the pool a list of { tile: position in the pool, brick: position in the virtual grid } */
+    /** Specify the tiles, given for each layer of the pool a list of { tile: position in the pool, brick: position in the virtual grid, level: see js/bricks.js (optional) } */
     this.TileList.prototype.set = function(rows)
     {
         let total = rows.reduce((sum, row) => sum + row.length, 0);
@@ -786,11 +786,11 @@ ${store}    }
         for (const row of rows)
         {
             this.rows.push({ first: n/6, count: row.length });
-            for (const {tile, brick} of row)
+            for (const {tile, brick, level} of row)
             {
                 data[n++] = tile[0]; data[n++] = tile[1];
                 data[n++] = brick[0]; data[n++] = brick[1]; data[n++] = brick[2];
-                n++;
+                data[n++] = level || 0;
             }
         }
         gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
@@ -812,9 +812,9 @@ uniform int uTileSize;
 uniform int uInset;
 //CULL
 layout(location = 0) in ivec2 aTile;     // position in the pool, within this row of tiles
-layout(location = 1) in ivec3 aBrick;    // position in the virtual grid
+layout(location = 1) in ivec4 aBrick;    // position in the virtual grid, and level
 flat out ivec2 vOrigin;
-flat out ivec3 vBrick;
+flat out ivec4 vBrick;
 void main()
 {
     vOrigin = aTile*uTileSize;
@@ -822,7 +822,7 @@ void main()
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
     gl_Position = vec4(2.0*(vec2(vOrigin) + mix(vec2(uInset), vec2(uTileSize - uInset), corner))/uPoolTexels.xy - 1.0, 0.0, 1.0);
 #ifdef CULL
-    if (texelFetch(busy_sampler, aBrick, 0).r == 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    if (texelFetch(busy_sampler, aBrick.xyz, 0).r == 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 #endif
 }
 `;
@@ -831,7 +831,7 @@ void main()
     * Like GLU.Kernel, but evaluated at the voxels of a sparse grid (see js/bricks.js), writing to its pool texture.
     * Each draw call covers a slab of the pool, and draws one square for each of the tiles which it intersects.
     * The kernel has the same form as for a regular grid. It also has access to the position of the texel being written, as brickTexel, and
-    * that of the brick, as brickIndex.
+    * that of the brick, as brickIndex (and its level, as brickLevel).
     *
     * In the options, brick is the size of the bricks (by default 16^3 voxels), border the number of extra voxels stored all
     * round each (by default 1), interior whether to leave those out, and fields the number of pools written (by default 1). If cull is set, it skips the
@@ -848,18 +848,19 @@ void main()
         this.slab = [8, 6, 4, 3, 2, 1].find(n => this.tile % n == 0 && n <= Math.min(Math.floor(GLU.maxTargets/fields), options.slab || 6));
         let { outputs, zeros, results, store } = layeredOutputs(this.slab, fields);
         let main = `
-${/ivec3 brickTexel;/.test(source) ? '' : 'ivec3 brickTexel, brickIndex;'}
+${/ivec3 brickTexel;/.test(source) ? '' : 'ivec3 brickTexel, brickIndex; int brickLevel;'}
 uniform int uLayer;       // first layer of the slab, in the pool
 uniform int uTileLayer;   // the same relative to the tiles
 uniform int uLayers;
 flat in ivec2 vOrigin;
-flat in ivec3 vBrick;
+flat in ivec4 vBrick;
 ${outputs}
 void main()
 {
     ivec2 ij = ivec2(gl_FragCoord.xy);
-    ivec3 X = vBrick*${brick} + ivec3(ij - vOrigin, uTileLayer) - ${border};
-    brickIndex = vBrick;
+    ivec3 X = vBrick.xyz*${brick} + ivec3(ij - vOrigin, uTileLayer) - ${border};
+    brickIndex = vBrick.xyz;
+    brickLevel = vBrick.w;
     ${options.preamble || ''}
 ${zeros}    for (int layer=0; layer<uLayers; ++layer)
     {
@@ -903,7 +904,7 @@ ${store}    }
                     begin();
                 }
                 gl.vertexAttribIPointer(0, 2, gl.SHORT, 12, 12*first);
-                gl.vertexAttribIPointer(1, 3, gl.SHORT, 12, 12*first + 4);
+                gl.vertexAttribIPointer(1, 4, gl.SHORT, 12, 12*first + 4);
                 let layer = this.tile*row + this.slab*j;
                 gl.bindFramebuffer(gl.FRAMEBUFFER, fbos[layer/this.slab]);
                 program.set({ uLayer: layer, uTileLayer: this.slab*j });

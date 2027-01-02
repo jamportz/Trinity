@@ -430,7 +430,7 @@ const physics = {
 };
 
 add('Trinity', 'Trinity',
-    { N: [160, 144, 160], size: 740.0, smallest: 0.4, growing: 0.06, blast: 0.65, spreading: 8.0, timestep: 0.125, duration: 45.0, camera: { pos: [0.0, 45.0, 700.0], tar: [0.0, 188.0, 0.0] } },
+    { N: [144, 176, 144], size: 740.0, stretch: [1.713, 1.261, 1.713], core: [0.6, 0.8, 0.6], smallest: 0.6, growing: 0.06, blast: 0.65, spreading: 8.0, timestep: 0.125, duration: 45.0, camera: { pos: [0.0, 45.0, 700.0], tar: [0.0, 188.0, 0.0] } },
     {
         group: 'Nuclear',
         description: 'The first nuclear test: 21 kilotons, on a 30 m tower in the New Mexico desert, 16 July 1945. Or try one of the others in the same place.',
@@ -441,7 +441,7 @@ add('Trinity', 'Trinity',
     });
 
 add('Bikini Atoll', 'Castle Bravo',
-    { N: [176, 128, 176], size: 704.0, smallest: 0.36, growing: 0.06, blast: 1.0, spreading: 10.0, timestep: 0.125, duration: 60.0, camera: { pos: [0.0, 24.0, 1080.0], tar: [0.0, 235.0, 0.0] } },
+    { N: [160, 144, 160], size: 704.0, stretch: [1.571, 1.27, 1.571], core: [0.65, 0.8, 0.65], smallest: 0.5, growing: 0.06, blast: 1.0, spreading: 10.0, timestep: 0.125, duration: 60.0, camera: { pos: [0.0, 24.0, 1080.0], tar: [0.0, 235.0, 0.0] } },
     {
         group: 'Nuclear',
         description: 'A hydrogen bomb in the Pacific: 15 megatons, on a reef, at dawn on 1 March 1954. The air is warm and damp, so the shock wave and the rising cloud leave fog behind.',

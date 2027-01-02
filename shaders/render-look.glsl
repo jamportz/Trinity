@@ -26,9 +26,9 @@ float thickness(in vec3 x, in float voxel)
     if (uHasLook)
     {
         vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
-        ivec3 brick = min(ivec3(P)/BRICK, uN*uScale/BRICK - 1);
+        ivec3 brick = brickAt(P);
         uvec4 tile = findBrick(previous_table_sampler, brick);
-        if (tile.a != 0u) return min(THICKEST, voxel/uLookUnit*textureLod(look_sampler, (vec3(ivec3(tile.xyz)*TILE + 1 - brick*BRICK) + P)/vec3(textureSize(look_sampler, 0)), 0.0).a);
+        if (tile.a != 0u) return min(THICKEST, voxel/uLookUnit*textureLod(look_sampler, inPool(tile, brick, P)/vec3(textureSize(look_sampler, 0)), 0.0).a);
     }
     return min(THICKEST, voxel*dot(textureLod(extinction_sampler, x/vec3(uN), 0.0).rgb, vec3(1.0/3.0)));
 }
@@ -38,8 +38,8 @@ float depthTowards(in vec3 x, in vec3 dir, in int steps, in float first, in floa
 {
     vec3 through = dir/voxelSize(x);
     float voxel = 1.0/length(through);
-    through *= voxel/float(uScale);
-    voxel *= uDL/float(uScale);
+    through *= voxel*brickVoxel();
+    voxel *= uDL*brickVoxel();
     float depth = 0.0;
     float t = 0.0;
     float dt = first;
@@ -74,7 +74,7 @@ float shelter(in vec3 uvw, in vec3 x)
 void kernel(in ivec3 X, out vec4 look_out)
 {
     look_out = vec4(0.0);
-    vec3 x = (vec3(X) + 0.5)/float(uScale);
+    vec3 x = (vec3(X) + 0.5)*brickVoxel();
     vec3 uvw = x/vec3(uN);
     if (textureLod(extinction_sampler, uvw, 2.0).a <= 0.0) return; // (there is nothing anywhere near here)
 
@@ -92,7 +92,7 @@ void kernel(in ivec3 X, out vec4 look_out)
 
     vec3 extinction, scattering, emission;
     if (hidden) evaluateFields(uvw, fineFields(uvw), extinction, scattering, emission);
-    else evaluateMedium(uvw, extinction, scattering, emission, 0.35/float(uScale));
+    else evaluateMedium(uvw, extinction, scattering, emission, 0.35*brickVoxel());
     if (dot(extinction + emission, vec3(1.0)) <= 0.0) return;
 
     vec3 source = emission;

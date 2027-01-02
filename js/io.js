@@ -173,26 +173,55 @@ VolumeIO.describeGrids = function(solver, options, even=null)
     return grids;
 }
 
-/** Evaluate the density of the current state. Returns the texture it is written to, which has the same layout as the smoke. (This one, and
-*   that of the velocity below, are only used in the middle of each timestep, so can be overwritten)
-*   @param {object[][]} [tiles] - the tiles to evaluate (defaults to all, see BrickGrid.listTiles) */
-VolumeIO.prototype.evaluateDensity = function*(solver, tiles)
+/** Evaluate the density of the current state (in scenes without a sparse grid). Returns the texture it is written to. (This one, and that of the
+*   velocity below, are only used in the middle of each timestep, so can be overwritten) */
+VolumeIO.prototype.evaluateDensity = function*(solver)
+{
+    yield* this.getKernel('export', VolumeIO.mediumShader(solver) + '\n#define uExportScale 1\n' + Shaders['export-medium'], { slab: 4, preamble: 'init();' }).jobs(
+        [solver.T[1]], VolumeIO.mediumUniforms(solver));
+    return solver.T[1];
+}
+
+/** What is needed to evaluate the optical properties of the gas */
+VolumeIO.mediumShader = function(solver)
+{
+    return Renderer.programOptions() + solver.commonShader() + trinity.getProgramGlsl(['common', 'collide', 'render'])
+         + (solver.getBricks() ? '#define HAS_BRICKS\n' + Shaders['bricks'] : '') + solver.billowsShader() + Shaders['render-medium'];
+}
+
+VolumeIO.mediumUniforms = function(solver)
+{
+    solver.setGridUniforms(solver.getDomain(), solver.time, 0.0);
+    return Object.assign({}, solver.getUserUniforms(), solver.uniforms_grid, trinity.getRenderer().mediumUniforms(), solver.scalarUniforms(0),
+                         solver.getBricks() ? solver.getBricks().getUniforms() : {}, solver.billowUniforms());
+}
+
+/** In scenes with a sparse grid, evaluate the density (if the source is 'medium') or the stored fields (if it is 'T') of everything which it contains, all at its
+*   finest level. This works in the same way as evaluateEven */
+VolumeIO.prototype.evaluateBricks = function*(solver, source, most=Infinity)
 {
     let bricks = solver.getBricks();
-    solver.setGridUniforms(solver.getDomain(), solver.time, 0.0);
-    let uniforms = Object.assign({}, solver.getUserUniforms(), solver.uniforms_grid, trinity.getRenderer().mediumUniforms(),
-                                 { uExportScale: bricks ? bricks.scale : 1 }, solver.scalarUniforms(0), bricks ? bricks.getUniforms() : {}, solver.billowUniforms());
-    let source = Renderer.programOptions() + trinity.getSolver().commonShader() + trinity.getProgramGlsl(['common', 'collide', 'render'])
-               + (bricks ? '#define HAS_BRICKS\n' + Shaders['bricks'] : '') + solver.billowsShader() + Shaders['render-medium']
-               + '\nuniform int uExportScale;\n' + Shaders['export-medium'];
-    if (!bricks)
+    let uniforms = VolumeIO.mediumUniforms(solver);
+    let kernel = (source == 'medium') ? this.getKernel('export-bricks', VolumeIO.mediumShader(solver) + '\n#define uExportScale uScale\n' + Shaders['export-medium'], { bricks: true, preamble: 'init();' })
+                                      : this.getKernel('export-fields', solver.commonShader() + Shaders['bricks'] + Shaders['export-fields'], { bricks: true });
+    yield* VolumeIO.evaluateBlocks(solver, kernel, uniforms, bricks.listBricks(bricks.current), most);
+}
+
+/** Run one of these programs for some blocks of 16^3 voxels, given their positions. Yields batches of them: for each, the texture which they were written to, and a list
+*   of blocks of 8^3 texels in the same form as that from listBlocks */
+VolumeIO.evaluateBlocks = function*(solver, kernel, uniforms, blocks, most)
+{
+    let bricks = solver.getBricks();
+    let [nx, ny, nz] = bricks.tiles;
+    let batch = Math.min(most, nx*ny*nz);
+    for (let first=0; first<blocks.length; first+=batch)
     {
-        yield* this.getKernel('export', source, { slab: 4, preamble: 'init();' }).jobs([solver.T[1]], uniforms);
-        return solver.T[1];
+        let rows = Array.from({length: nz}, () => []);
+        blocks.slice(first, first + batch).forEach((block, n) => { let z = Math.floor(n/(nx*ny)); rows[z].push({ tile: [n % nx, Math.floor(n/nx) % ny, z], brick: block }); });
+        bricks.selected.set(rows);
+        GLU.complete(kernel.jobs(bricks.selected, bricks.pools[1], uniforms));
+        yield { texture: bricks.pools[1], layers: VolumeIO.listBlocks(solver, 'T', bricks.pools[1].size, rows) };
     }
-    bricks.selected.set(tiles || bricks.listTiles(bricks.current));
-    yield* this.getKernel('export-bricks', source, { bricks: true, preamble: 'init();' }).jobs(bricks.selected, bricks.pools[1], uniforms);
-    return bricks.pools[1];
 }
 
 /** Evaluate the velocity at the center of each voxel. Returns the texture it is written to. */
@@ -213,8 +242,8 @@ VolumeIO.evenBlocks = function(solver)
     if (!solver.isStretched() || !bricks) return null;
     let domain = solver.getDomain();
     let volume = 0.0;
-    let boxes = bricks.listTiles(bricks.current).flat().map(({brick}) => {
-        let [low, high] = [0, 1].map(side => brick.map((x, a) => domain.position((x + side)*B/bricks.scale, a) - domain.boundsMin[a]));
+    let boxes = bricks.listTiles(bricks.current).flat().map(({brick, level}) => {
+        let [low, high] = [0, 1].map(side => brick.map((x, a) => domain.position((x + side)*(B << level)/bricks.scale, a) - domain.boundsMin[a]));
         volume += high.reduce((product, x, a) => product*(x - low[a]), 1.0);
         return [low, high];
     });
@@ -233,29 +262,24 @@ VolumeIO.evenBlocks = function(solver)
     return { voxel: voxel, blocks: Array.from(blocks, key => key.split(',').map(Number)) };
 }
 
-/** Evaluate the density and temperature in some of these blocks, or the velocity (at a lower resolution). This is a generator, which yields batches of them: for each,
-*   the texture which they were written to, and a list of blocks of 8^3 texels in the same form as that from listBlocks */
+/** Evaluate the density and temperature in these blocks, or the velocity (at a lower resolution). See evaluateBlocks for what this returns */
 VolumeIO.prototype.evaluateEven = function*(solver, even, velocity=false, most=Infinity)
 {
-    const B = BrickGrid.BRICK, TILE = BrickGrid.TILE;
     let bricks = solver.getBricks();
-    solver.setGridUniforms(solver.getDomain(), solver.time, 0.0);
-    let uniforms = Object.assign({}, solver.getUserUniforms(), solver.uniforms_grid, trinity.getRenderer().mediumUniforms(), solver.scalarUniforms(0), bricks.getUniforms(),
-                                 solver.billowUniforms(), { V_sampler: solver.V[0], uEvenVoxel: even.voxel*(velocity ? bricks.scale : 1) });
-    let source = (velocity ? '#define EXPORT_VELOCITY\n' : '') + Renderer.programOptions() + solver.commonShader() + trinity.getProgramGlsl(['common', 'collide', 'render'])
-               + '#define HAS_BRICKS\n' + Shaders['bricks'] + solver.billowsShader() + Shaders['render-medium'] + Shaders['export-even'];
+    let uniforms = Object.assign(VolumeIO.mediumUniforms(solver), { V_sampler: solver.V[0], uEvenVoxel: even.voxel*(velocity ? bricks.scale : 1) });
+    let source = (velocity ? '#define EXPORT_VELOCITY\n' : '') + VolumeIO.mediumShader(solver) + Shaders['export-even'];
     let kernel = this.getKernel(velocity ? 'export-even-velocity' : 'export-even', source, { bricks: true, preamble: 'init();' });
     let blocks = velocity ? Array.from(new Set(even.blocks.map(block => block.map(x => Math.floor(x/bricks.scale)).join())), key => key.split(',').map(Number)) : even.blocks;
-    let [nx, ny, nz] = bricks.tiles;
-    let batch = Math.min(most, nx*ny*nz);
-    for (let first=0; first<blocks.length; first+=batch)
-    {
-        let rows = Array.from({length: nz}, () => []);
-        blocks.slice(first, first + batch).forEach((block, n) => { let z = Math.floor(n/(nx*ny)); rows[z].push({ tile: [n % nx, Math.floor(n/nx) % ny, z], brick: block }); });
-        bricks.selected.set(rows);
-        GLU.complete(kernel.jobs(bricks.selected, bricks.pools[1], uniforms));
-        yield { texture: bricks.pools[1], layers: VolumeIO.listBlocks(solver, 'T', bricks.pools[1].size, rows) };
-    }
+    yield* VolumeIO.evaluateBlocks(solver, kernel, uniforms, blocks, most);
+}
+
+/** Those of the sources listed by describeGrids which are worked out a batch at a time, by one of the above. Returns nothing for the others */
+VolumeIO.prototype.evaluateBatches = function(solver, source, even, most=Infinity)
+{
+    let bricks = solver.getBricks();
+    if (source.startsWith('even')) return this.evaluateEven(solver, even, source == 'even-velocity', most);
+    if (bricks && (source == 'medium' || (source == 'T' && bricks.has.includes(2)))) return this.evaluateBricks(solver, source, most);
+    return null;
 }
 
 /** The textures which already contain the fields of the current state, by the names used by describeGrids */
@@ -374,16 +398,16 @@ VolumeIO.prototype.createVDB = async function(options)
         }
     };
     let sources = new Set(grids.map(g => g.source));
-    if (sources.has('medium') || sources.has('velocity'))
-        await VolumeIO.complete((function*() {
-            textures.medium = yield* io.evaluateDensity(solver);
-            textures.velocity = yield* io.evaluateVelocity(solver);
-        })());
+    await VolumeIO.complete((function*() {
+        if (sources.has('medium') && !solver.getBricks()) textures.medium = yield* io.evaluateDensity(solver);
+        if (sources.has('velocity')) textures.velocity = yield* io.evaluateVelocity(solver);
+    })());
     for (const source of sources)
     {
-        if (source.startsWith('even'))
+        let batches = this.evaluateBatches(solver, source, even);
+        if (batches)
         {
-            for (const { texture, layers } of this.evaluateEven(solver, even, source == 'even-velocity')) await read(source, texture, layers);
+            for (const { texture, layers } of batches) await read(source, texture, layers);
             continue;
         }
         let density = grids.find(g => g.source == 'medium');

@@ -47,6 +47,9 @@ vec3 billows(in vec3 uvw, out float deep, out float near, out vec3 outwards)
 
     // (where the sets overlap, old billows sink as new ones swell up. There is no point in details which are smaller than the voxels)
     vec2 lod = log2(16.0/(uBillowSize*float(uScale))) + vec2(offset0.w, offset1.w);
+#ifdef NEARBY
+    lod += float(brickLevel);
+#endif
     vec3 large = max(uBillowWeights.x*textureLod(billows_sampler, c0, lod.x).xyz, uBillowWeights.y*textureLod(billows_sampler, c1, lod.y).xyz);
     lod += log2(6.1);
     vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, lod.x).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, lod.y).xyz);

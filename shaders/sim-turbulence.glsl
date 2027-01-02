@@ -27,7 +27,7 @@ vec3 turbulentDisplacement(in vec3 x)
     vec3 c1 = trueScale(x) + textureLod(offsets1_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift1;
     vec3 sum = vec3(0.0);
     float frequency = 1.0/3.0;  // of the largest vortices, per voxel
-    float octaves = log2(float(uScale)) + 1.0;
+    float octaves = log2(float(uScale)) + 1.0 - float(brickLevel);
     float phase = uNoisePhase;
     for (float n=0.0; n<octaves; ++n)
     {

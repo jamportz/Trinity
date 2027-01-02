@@ -12,6 +12,9 @@
 * space reduces the amount of detail in the least important places, rather than failing. In particular a fireball is opaque,
 * so the memory goes to its outer layers first, and then to whatever is hidden inside.
 *
+* There is an intermediate level of detail too: a block of 2^3 bricks can share one tile, at half the resolution. So each block is either refined into
+* bricks or not, like the nodes of an octree.
+*
 * The whole grid is written again in each step, so the tiles are also assigned from scratch: in an order which keeps bricks which are next to each
 * other close together in memory, because anything else makes looking up their neighbors many times slower.
 *
@@ -44,6 +47,17 @@ var BrickGrid = function(N, scale, bytes, looks=false)
     this.pools = [];
     this.tables = [];
     this.columns = Math.ceil(Math.sqrt(this.size[2]));
+
+    // Which block does each brick belong to? (If the fine grid only has twice the resolution of the coarse one, there is nothing in between, so these are the bricks themselves)
+    this.levels = (scale > 2) ? 2 : 1;
+    let blocks = this.size.map(n => Math.ceil(n/this.levels));
+    let [nx, ny, nz] = this.size;
+    this.blocks = blocks[0]*blocks[1]*blocks[2];
+    this.block = new Uint32Array(this.count);
+    for (let k=0, n=0; k<nz; ++k)
+        for (let j=0; j<ny; ++j)
+            for (let i=0; i<nx; ++i, ++n)
+                this.block[n] = Math.floor(i/this.levels) + blocks[0]*(Math.floor(j/this.levels) + blocks[1]*Math.floor(k/this.levels));
 }
 
 BrickGrid.BRICK = 16;
@@ -132,9 +146,9 @@ BrickGrid.prototype.bytes = function()
 /** Empty the grid */
 BrickGrid.prototype.clear = function()
 {
-    this.has = new Uint8Array(this.count);              // is each brick stored?
-    this.stored = 0;                                    // number of bricks stored
-    this.wanted = 0;                                    // number which should be
+    this.has = new Uint8Array(this.count);              // how is each brick stored? Zero if it is not, otherwise its level plus one
+    this.stored = 0;                                    // number of tiles in use
+    this.wanted = 0;                                    // number needed to store everything at the finest level
     this.looks_ready = false;                           // is this.look up to date?
     this.looks_next = false;                            // has the next one been worked out?
     this.current.fill(0);
@@ -154,8 +168,9 @@ BrickGrid.prototype.getNextUniforms = function()
     return { uScale: this.scale, pool_sampler: this.pools[1], table_sampler: this.tables[1] };
 }
 
-/** Decide which bricks to store from now on, given the image written by shaders/sim-importance.glsl (in this.readback) */
-BrickGrid.prototype.update = function()
+/** Decide which bricks to store from now on, given the image written by shaders/sim-importance.glsl (in this.readback)
+*   @param {number[]} [camera] - where it is seen from, in units of the bricks. Anything which is hidden from there, or far away, can do with less detail */
+BrickGrid.prototype.update = function(camera=null)
 {
     let [nx, ny, nz] = this.size;
     let {count, readback, places, has} = this;
@@ -205,63 +220,139 @@ BrickGrid.prototype.update = function()
                 }
     }
 
+    let hidden = camera && this.findHidden(camera, depth);
+
     // The importance falls by half (i.e. by 8, see sim-importance.glsl) for each 0.69 of optical depth in the way. Once that hides a brick completely there is
     // no point in storing it. Those already stored are preferred slightly, to avoid throwing away their detail and storing them again soon after.
+    const BONUS = [0, 12, 6];
     for (let k=0, n=0; k<nz; ++k)
         for (let j=0; j<ny; ++j)
             for (let i=0, m=(k + 1)*sz + (j + 1)*sy + 1; i<nx; ++i, ++n, ++m)
             {
                 if (codes[n] <= 1) continue;
                 let cover = covered[m] - depth[m];
-                if (cover > BrickGrid.HIDDEN + 2.0*has[n]) codes[n] = 0;
-                else codes[n] = Math.min(255, Math.max(2, codes[n] + 8*has[n] - 11.5*cover));
+                if (cover > BrickGrid.HIDDEN + (has[n] ? 2.0 : 0.0)) codes[n] = 0;
+                else codes[n] = Math.min(255, Math.max(2, codes[n] + BONUS[has[n]] - 11.5*cover - (hidden ? hidden[m] : 0.0)));
             }
     this.assign(codes);
 }
 
+/**
+* How much less important is each brick, given where it is seen from? This follows the lines of sight through the grid, outwards from the camera, one brick at a time.
+* The result is reduced by a factor of four (i.e. by 16) at most, so that there is still something to see when the camera moves.
+* @param {number[]} camera     - in units of the bricks
+* @param {Float32Array} depth  - the optical depth of each brick, with an extra layer all round (see above)
+*/
+BrickGrid.prototype.findHidden = function(camera, depth)
+{
+    let [nx, ny, nz] = this.size;
+    let stride = [1, nx + 2, (nx + 2)*(ny + 2)];
+    let covered = new Float32Array(depth.length), result = new Float32Array(depth.length);
+    let usual = Math.max(1.0, Math.hypot(...this.size.map((n, a) => (a == 1 ? 0.3 : 0.5)*n - camera[a])));
+
+    // Visit the bricks in an order such that those on the way to each of them come first
+    let [xs, ys, zs] = this.size.map((n, a) => Array.from({length: n}, (_, i) => i).sort((i, j) => Math.abs(i + 0.5 - camera[a]) - Math.abs(j + 0.5 - camera[a])));
+    for (const k of zs)
+    {
+        let dz = k + 0.5 - camera[2];
+        for (const j of ys)
+        {
+            let dy = j + 0.5 - camera[1];
+            for (const i of xs)
+            {
+                let dx = i + 0.5 - camera[0];
+                let m = (i + 1) + (j + 1)*stride[1] + (k + 1)*stride[2];
+                let [wx, wy, wz] = [Math.abs(dx), Math.abs(dy), Math.abs(dz)];
+                let cover = 0.0;
+                if (wx > 0.5) { let a = m - Math.sign(dx);           cover += wx*(covered[a] + depth[a]); }
+                if (wy > 0.5) { let a = m - Math.sign(dy)*stride[1]; cover += wy*(covered[a] + depth[a]); }
+                if (wz > 0.5) { let a = m - Math.sign(dz)*stride[2]; cover += wz*(covered[a] + depth[a]); }
+                covered[m] = Math.min(20.0, cover/Math.max(1.0e-6, wx + wy + wz));
+                let far = 8.0*Math.log2(Math.max(1.0, Math.sqrt(wx*wx + wy*wy + wz*wz))/usual);
+                result[m] = Math.min(16.0, 5.0*covered[m]) + Math.max(-8.0, Math.min(8.0, far));
+            }
+        }
+    }
+    return result;
+}
+
 BrickGrid.HIDDEN = 5.0; // bricks covered by this optical depth are not stored
+
+// How much less important can something be before its detail is thrown away completely, compared to where this first starts to happen? (8 is a factor of two)
+BrickGrid.RANGE = 24;
 
 /** Choose which bricks to store, given the importance of each: 0 to drop it, 1 to keep it only if already stored, or anything from 2 to
 *   255 to store it. This updates tables[1], while tables[0] still describes the previous state. */
 BrickGrid.prototype.assign = function(codes)
 {
-    // Find the lowest importance for which there is room
-    let {count, has, next, order, slots} = this;
-    let histogram = new Uint32Array(256);
+    let {count, has, next, order, slots, block, blocks, capacity, size: [nx, ny]} = this;
+    let range = (this.levels > 1) ? BrickGrid.RANGE : 0;
+    let importance = new Uint8Array(blocks); // of the most important brick in each block
+    this.wanted = 0;
     for (let n=0; n<count; ++n)
     {
         if (codes[n] == 1 && !has[n]) codes[n] = 0;
-        histogram[codes[n]]++;
+        if (!codes[n]) continue;
+        this.wanted++;
+        if (codes[n] > importance[block[n]]) importance[block[n]] = codes[n];
     }
-    this.wanted = count - histogram[0];
-    let cutoff = 255;
-    let room = this.capacity;
-    while (cutoff > 0 && histogram[cutoff] <= room) room -= histogram[cutoff--];
-    cutoff++; // store those with at least this importance, and as many as possible of the next below
-    let partial = cutoff - 1;
-    let keep = new Uint8Array(count);
-    for (let n=0; n<count; ++n)
+
+    // Blocks with at least a certain importance are refined, and then store each brick which is not much less important than that. Others use one tile, unless they
+    // are much less important. Find the lowest limit for which there is room
+    let needed = (limit, members=null) => {
+        let least = Math.max(1, limit - range);
+        let total = 0;
+        for (let n=0; n<count; ++n)
+            if (codes[n] >= least && (importance[block[n]] >= limit)) total++;
+            else if (members && codes[n] >= least) members[block[n]]++;
+        if (range)
+            for (let b=0; b<blocks; ++b)
+                if (importance[b] >= least && importance[b] < limit) total++;
+        return total;
+    };
+    let low = 1, high = 256 + range;
+    while (low < high)
     {
-        if (codes[n] >= cutoff) keep[n] = 1;
-        else if (partial > 0 && codes[n] == partial && has[n] && room > 0) { keep[n] = 1; room--; }
+        let middle = (low + high) >> 1;
+        if (needed(middle) <= capacity) high = middle;
+        else low = middle + 1;
     }
-    if (partial > 0)
-        for (let n=0; n<count && room > 0; ++n)
-            if (!keep[n] && codes[n] == partial) { keep[n] = 1; room--; }
+    let limit = high;
+    let least = Math.max(1, limit - range);
+    let members = new Uint8Array(blocks);                     // number of bricks which would need to be stored if a block was refined, for those which are not yet
+    let room = capacity - needed(limit, members);
+    let level = new Int8Array(blocks);                        // 1 if it is refined, 2 if it uses one tile, or 0 if it is not stored
+    for (let b=0; b<blocks; ++b) level[b] = (importance[b] >= limit) ? 1 : (range && importance[b] >= least) ? 2 : 0;
+
+    // Fill up what is left with those which only just missed this. Start with any which were stored like this before
+    let current = new Uint8Array(blocks);
+    for (let n=0; n<count; ++n) if (has[n]) current[block[n]] = has[n];
+    for (const pass of [0, 1])
+        for (let b=0; b<blocks && room > 0; ++b)
+        {
+            if (range && level[b] == 0 && importance[b] == least - 1 && importance[b] > 0 && (pass || current[b])) { level[b] = 2; room--; }
+            if (level[b] == 1 || importance[b] != limit - 1 || !importance[b] || !(pass || current[b] == 1)) continue;
+            let extra = (range ? members[b] : 0) - (level[b] ? 1 : 0);
+            if (!range) { level[b] = 1; room--; }
+            else if (extra <= room) { level[b] = 1; room -= extra; }
+        }
 
     // Assign the tiles
     let [ax, ay] = this.tiles;
     next.fill(0);
+    let keep = new Uint8Array(count);
+    let shared = new Int32Array(blocks).fill(-1);
     let used = 0;
     for (let m=0; m<count; ++m)
     {
-        let n = order[m];
-        if (!keep[n]) continue;
-        let t = slots[used++];
+        let n = order[m], b = block[n];
+        if (!level[b] || (level[b] == 1 && codes[n] < (range ? least : 1))) continue;
+        let t = (level[b] == 1) ? slots[used++] : shared[b];
+        if (t < 0) t = shared[b] = slots[used++];
         next[4*n + 0] = t % ax;
         next[4*n + 1] = Math.floor(t/ax) % ay;
         next[4*n + 2] = Math.floor(t/(ax*ay));
-        next[4*n + 3] = 1;
+        next[4*n + 3] = keep[n] = level[b];
     }
     this.stored = used;
     this.has = keep;
@@ -286,15 +377,35 @@ BrickGrid.prototype.finish = function*(kernel, uniforms)
     yield* kernel.jobs(this.selected, this.pools[1], Object.assign({}, uniforms, this.unfinished()));
 }
 
-/** The tiles in each horizontal row of the pool, and which brick each of them holds, given the contents of a table */
+/** The tiles in each horizontal row of the pool, and what each of them holds, given the contents of a table: its level, and the position of that brick, in units
+*   of the size which bricks have at that level */
 BrickGrid.prototype.listTiles = function(table)
 {
-    let [nx, ny, nz] = this.size;
     let rows = Array.from({length: this.tiles[2]}, () => []);
     for (let n=0; n<this.count; ++n)
-        if (table[4*n + 3])
-            rows[table[4*n + 2]].push({ tile: [table[4*n], table[4*n + 1], table[4*n + 2]], brick: [n % nx, Math.floor(n/nx) % ny, Math.floor(n/(nx*ny))] });
+    {
+        let level = table[4*n + 3] - 1;
+        if (level < 0) continue;
+        let brick = this.position(n);
+        if (level > 0 && brick.some(x => x & 1)) continue; // (the whole block has the same tile)
+        rows[table[4*n + 2]].push({ tile: [table[4*n], table[4*n + 1], table[4*n + 2]], brick: brick.map(x => x >> level), level: level });
+    }
     return rows;
+}
+
+/** The positions of all the bricks which are stored in any form */
+BrickGrid.prototype.listBricks = function(table)
+{
+    let list = [];
+    for (let n=0; n<this.count; ++n) if (table[4*n + 3]) list.push(this.position(n));
+    return list;
+}
+
+/** The position of a brick, given its index */
+BrickGrid.prototype.position = function(n)
+{
+    let [nx, ny] = this.size;
+    return [n % nx, Math.floor(n/nx) % ny, Math.floor(n/(nx*ny))];
 }
 
 /** Make the updated state the current one. If pools[2] now contains what it looks like, that is finished here, because this writes over the previous state
