@@ -299,6 +299,13 @@ INLINE void store(const Texture* t, size_t index, vec4 v)
 {
     storeTexel(t->mips[0].data + index*FORMAT_BYTES[t->format], t->format, _mm_loadu_ps(&v.x));
 }
+
+INLINE vec4 load(const Texture* t, size_t index)
+{
+    vec4 v;
+    _mm_storeu_ps(&v.x, loadTexel(t->mips[0].data + index*FORMAT_BYTES[t->format], t->format));
+    return v;
+}
 }
 
 extern "C" void run(const double* uniforms, Texture* const* textures, Texture* const* outputs, long first, long last, const int* tiles)
@@ -461,6 +468,7 @@ ${loop}}
                     vec4 ${fields.map(f => 'o' + f).join(', ')};
                     s.brickTexel = tile + ivec3(x, y, z);
                     s.kernel(brick + ivec3(x, y, z) - 1, ${fields.map(f => 'o' + f).join(', ')});
+                    ${options.largest ? fields.map(f => `o${f} = Shader::max(o${f}, load(outputs[${f}], index));`).join(' ') : ''}
                     ${fields.map(f => `store(outputs[${f}], index, o${f});`).join(' ')}
                 }
     }

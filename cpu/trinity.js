@@ -64,7 +64,7 @@ function load(options)
     global.GLU = require('./glu.js')(options);
     ['shaders.js', 'presets.js'].forEach(run);
     fs.readdirSync(path.join(root, 'presets')).sort().forEach(file => run('presets/' + file));
-    ['multigrid.js', 'bricks.js', 'flow.js', 'blast.js', 'city.js', 'structure.js', 'solver.js', 'renderer.js', 'vdb.js', 'io.js'].forEach(run);
+    ['multigrid.js', 'bricks.js', 'flow.js', 'fragments.js', 'blast.js', 'city.js', 'structure.js', 'solver.js', 'renderer.js', 'vdb.js', 'io.js'].forEach(run);
 
     // Only keep one copy of the smoke in memory (rather than three, as on the GPU), by working through it a layer of bricks at a time. Each layer
     // only depends on those which the gas can have come from, so the memory of the others can be given back.

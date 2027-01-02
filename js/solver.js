@@ -100,6 +100,8 @@ Solver.defaults = {
     scatter: 1.2,               // the same: how fast these move apart to begin with, in m/s
     reach: 1.0,                 // the same: how far things can stick out without support, relative to what is usual for each material
 
+    fragments: null,            // burning fragments which fly out of an explosion, if any (see Fragments.defaults)
+
     explosion: '',              // name of the historical explosion which this reproduces, if any (see js/presets/nuclear.js)
 
     use_medium: true,           // advect the absorption and scattering fields (otherwise, use only the temperature)
@@ -200,6 +202,7 @@ Solver.prototype.compileShaders = function()
             'restrict-bricks': [common + bricks,   'sim-restrict-bricks', { slab: 8 }],
             'aprons':          [common + bricks,   'sim-aprons',          { bricks: true }]
         });
+        if (S.fragments) programs['fragments'] = [common + bricks, 'sim-fragments', { bricks: true, interior: true, largest: true }];
     }
     if (this.usesFlow())
     {
@@ -505,7 +508,7 @@ Solver.prototype.tryAllocate = function(N, quality)
     let openHi = [!(S.solid_x || thin[0]), !(S.solid_ceiling || thin[1]), !(S.solid_z || thin[2])].map(Number);
 
     let detail = this.usesBricks() ? [8, 4, 2].find(n => S.detail*this.detail_boost >= n) : 1;
-    let key = JSON.stringify([N, detail, openLo, openHi, S.use_medium, S.si_units, this.usesBlast(), this.memory_budget, this.usesFlow() ? this.flow_share : 0.0, S.structure]);
+    let key = JSON.stringify([N, detail, openLo, openHi, S.use_medium, S.si_units, this.usesBlast(), this.memory_budget, this.usesFlow() ? this.flow_share : 0.0, S.structure, S.fragments]);
     if (key == this.allocation) return true;
     this.dispose();
 
@@ -557,6 +560,7 @@ Solver.prototype.tryAllocate = function(N, quality)
     // Use whatever is left of the memory budget for the sparse grid
     this.bricks = null;
     this.flow = null;
+    this.fragments = null;
     if (detail > 1)
     {
         let bytes = Math.max(0.1e9, this.memory_budget - this.memoryNeeded(N) - (this.structure ? this.structure.bytes() : 0));
@@ -573,6 +577,7 @@ Solver.prototype.tryAllocate = function(N, quality)
             let flow = new FineFlow(N, this.bricks, share*bytes, openLo, openHi);
             if (flow.allocate()) this.flow = flow;
         }
+        if (this.bricks && S.fragments) this.fragments = new Fragments(S.fragments);
     }
 
     this.allocation = key;
@@ -590,6 +595,8 @@ Solver.prototype.dispose = function()
     this.bricks = null;
     if (this.flow) this.flow.dispose();
     this.flow = null;
+    if (this.fragments) this.fragments.dispose();
+    this.fragments = null;
     if (this.blast) this.blast.dispose();
     this.blast = null;
     if (this.structure) this.structure.dispose();
@@ -1122,7 +1129,9 @@ Solver.prototype.stepBricks = function*(back, forward, time, dt, velocity)
     let bricks = this.bricks;
     yield* bricks.importance.receive(bricks.readback);
     let camera = trinity.getCamera && trinity.getCamera();
-    bricks.update(camera && camera.position.toArray().map((x, a) => this.domain.voxels(x, a)*bricks.scale/BrickGrid.BRICK));
+    let domain = this.domainAt(time + dt);
+    let burning = this.fragments && this.fragments.follow(time, dt, this.uniforms_user);
+    bricks.update(camera && camera.position.toArray().map((x, a) => this.domain.voxels(x, a)*bricks.scale/BrickGrid.BRICK), burning ? this.fragments.bricks(domain, bricks) : []);
 
     // Advect, in the same two stages as on the coarse grid
     let turbulence = (this.settings.turbulence > 0.0 || this.usesBillows()) ? yield* this.stepPatterns(back, time, dt) : {};
@@ -1137,6 +1146,7 @@ Solver.prototype.stepBricks = function*(back, forward, time, dt, velocity)
         variants.push({ first: this.kernels['advect-refined'], second: this.kernels['correct-refined'], uniforms: this.flow.getUniforms(), accepts: entry => this.flow.covers(entry) });
     }
     yield* bricks.advect(variants, Object.assign({}, this.uniforms_user, this.uniforms_grid, uniforms));
+    if (burning) yield* this.fragments.burn(this, domain);
 
     yield* this.run('restrict-bricks', [this.T[1]], Object.assign({ T_sampler: this.T[2] }, bricks.unfinished()));
     yield* bricks.finish(this.kernels['aprons'], Object.assign({ T_sampler: this.T[1], uExtend: false }, this.uniforms_grid));

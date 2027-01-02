@@ -261,6 +261,7 @@ Presets.add('Fuel explosion', {
         detail: 4, billows: 1.8, billow_contrast: 0.25, heat_smoothing: 0.05, vorticity_scale: 0.1, pressure_cycles: 2, si_units: true,
         air_pressure: 1.013e5, air_temperature: 290.0,
         solid_floor: true, use_medium: false, ambient_inflow: true,
+        fragments: { count: 30, from: [0.0, 1.4, 0.0], within: 0.9, start: [0.0, 0.08], speed: [7.0, 25.0], up: 0.25, drag: 0.012, lasts: 2.6, width: 0.17, gives: [2100.0, 0.3, 1.2, 0.0] },
         channels: ['temperature', 'soot', 'fuel', 'dust']
     },
     renderer: {

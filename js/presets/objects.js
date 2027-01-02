@@ -832,6 +832,7 @@ void car(in vec3 c, in float paint, inout float d, inout int material, inout flo
         description: 'A tanker catches fire next to the pumps. When it bursts, the fuel inside turns into a fireball and takes the building with it.',
         solver: Object.assign({}, solver, grid, {
             timestep: 1.0/48.0, pace: 24.0, max_time: 16.0, piece_size: 1.8, fire_speed: 6.0, wind_load: 1.5,
+            fragments: { after: 'delay', count: 28, from: [-3.5, 2.6, -3.2], within: 1.6, start: [0.0, 0.1], speed: [7.0, 24.0], up: 0.3, drag: 0.012, lasts: 3.0, width: 0.2, gives: [2100.0, 0.3, 1.0, 0.0] },
             structure: { model: 'Petrol station', size: [57.6, 24, 48], voxel: 0.2 }
         }),
         renderer: Object.assign({}, renderer, { sunLatitude: 6.0, sunLongitude: 150.0, turbidity: 6.0, clouds: 0.6, exposure: 0.3, highlights: 0.6, groundColor: [0.20, 0.20, 0.13] }),

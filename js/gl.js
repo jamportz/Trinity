@@ -838,7 +838,8 @@ void main()
     *
     * In the options, brick is the size of the bricks (by default 16^3 voxels), border the number of extra voxels stored all
     * round each (by default 1), interior whether to leave those out, and fields the number of pools written (by default 1). If cull is set, it skips the
-    * bricks for which the texture busy_sampler, which has one texel for each, contains zero.
+    * bricks for which the texture busy_sampler, which has one texel for each, contains zero. If largest is set, this does not replace what the pool contains. Instead it
+    * keeps the larger of that and the result, for each of the channels.
     * @constructor
     */
     this.BrickKernel = function(name, source, options={})
@@ -847,6 +848,7 @@ void main()
         let border = (options.border === undefined) ? 1 : options.border;
         this.tile = brick + 2*border;
         this.inset = options.interior ? border : 0;
+        this.largest = !!options.largest;
         let fields = options.fields || 1;
         this.slab = [8, 6, 4, 3, 2, 1].find(n => this.tile % n == 0 && n <= Math.min(Math.floor(GLU.maxTargets/fields), options.slab || 6));
         let { outputs, zeros, results, store } = layeredOutputs(this.slab, fields);
@@ -890,7 +892,9 @@ ${store}    }
             gl.viewport(0, 0, pool.size[0], pool.size[1]);
             gl.bindVertexArray(tiles.vao);
             gl.bindBuffer(gl.ARRAY_BUFFER, tiles.instances);
+            if (this.largest) { gl.enable(gl.BLEND); gl.blendEquation(gl.MAX); }
         };
+        let end = () => { if (this.largest) gl.disable(gl.BLEND); };
         begin();
         let pending = 0;
         const perTile = this.tile*this.tile*this.slab;
@@ -902,6 +906,7 @@ ${store}    }
             {
                 if (pending > 1.0e6)
                 {
+                    end();
                     yield GLU.did(program.name, pending);
                     pending = 0;
                     begin();
@@ -915,6 +920,7 @@ ${store}    }
                 pending += perTile*count;
             }
         }
+        end();
         gl.bindVertexArray(null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         yield GLU.did(program.name, pending);

@@ -174,8 +174,9 @@ BrickGrid.prototype.getNextUniforms = function()
 }
 
 /** Decide which bricks to store from now on, given the image written by shaders/sim-importance.glsl (in this.readback)
-*   @param {number[]} [camera] - where it is seen from, in units of the bricks. Anything which is hidden from there, or far away, can do with less detail */
-BrickGrid.prototype.update = function(camera=null)
+*   @param {number[]} [camera] - where it is seen from, in units of the bricks. Anything which is hidden from there, or far away, can do with less detail
+*   @param {Iterable<number>} [extra] - bricks where something is about to appear, so which are needed even if there is nothing to see yet */
+BrickGrid.prototype.update = function(camera=null, extra=[])
 {
     let [nx, ny, nz] = this.size;
     let {count, readback, places, has} = this;
@@ -239,6 +240,7 @@ BrickGrid.prototype.update = function(camera=null)
                 if (cover > BrickGrid.HIDDEN + (has[n] ? 2.0 : 0.0)) codes[n] = 0;
                 else codes[n] = Math.min(255, Math.max(2, codes[n] + BONUS[has[n]] - 11.5*cover - (hidden ? hidden[m] : 0.0)));
             }
+    for (const n of extra) codes[n] = Math.max(codes[n], BrickGrid.EXPECTED);
     this.assign(codes);
     this.codes = codes;
 }
@@ -283,6 +285,7 @@ BrickGrid.prototype.findHidden = function(camera, depth)
 }
 
 BrickGrid.HIDDEN = 5.0; // bricks covered by this optical depth are not stored
+BrickGrid.EXPECTED = 48; // importance of bricks where something is about to appear
 
 // How much less important can something be before its detail is thrown away completely, compared to where this first starts to happen? (8 is a factor of two)
 BrickGrid.RANGE = 24;
