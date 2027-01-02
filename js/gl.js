@@ -32,7 +32,7 @@ var gl;
             if (this.setupGL(canvas)) return;
             await new Promise(resolve => setTimeout(resolve, 300 + 100*attempt));
         }
-        this.fail("Your browser is not letting this page use the graphics card. This can happen after something has crashed, in which case closing the page (or the browser) and opening it again should help.");
+        this.fail("Your browser is not letting this page use the graphics card. This can happen after the card stopped responding, perhaps because something else was using it. Trying again in a minute or two should help.", true);
     }
 
     /** Returns whether it worked */
@@ -1196,9 +1196,9 @@ void kernel(in ivec3 X, out vec4 result)
         if (window.trinity) trinity.terminated = true;
     }
 
-    this.fail = function(message)
+    this.fail = function(message, canReload=false)
     {
-        this.showFailure("Trinity can't run here", message);
+        this.showFailure("Trinity can't run here", message, canReload);
         throw new Error("[Trinity] " + message);
     }
 
