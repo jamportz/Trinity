@@ -22,16 +22,10 @@ uniform float uVorticityScale;
 uniform float uImplicit;            // fraction of the force applied at the end of the step
 uniform float uMomentumKept;        // fraction of the velocity left after drag
 
-#ifdef AMBIENT_INFLOW
-bool entered(in vec3 p) { return any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(uN))); } // (see sim-advect-velocity.glsl)
-#else
-bool entered(in vec3 p) { return false; }
-#endif
-
 #define FETCH(i, j, k, C) texelFetch(V_sampler, clamp(q + ivec3(i, j, k), ivec3(0), uN - 1), 0).C
 
 // Each component has its own macro-generated function, since each lives at different points
-#define CORRECT(NAME, C, OFFSET)                                                                        \
+#define CORRECT(NAME, AXIS, C, OFFSET)                                                                        \
 float NAME(in vec3 x)                                                                                   \
 {                                                                                                       \
     vec3 invN = 1.0/vec3(uN);                                                                           \
@@ -39,7 +33,7 @@ float NAME(in vec3 x)                                                           
     vec3 forward = textureLod(forward_sampler, x*invN, 0.0).xyz;                                        \
     float v0  = textureLod(V_sampler,  (x + OFFSET)*invN, 0.0).C;                                       \
     float v1  = textureLod(V1_sampler, (x + OFFSET)*invN, 0.0).C;                                       \
-    if (entered(x + back)) return v1;                                                                   \
+    if (fromOutside(x + back, AXIS) > 0.0) return v1;                                                   \
     float v0r = textureLod(V1_sampler, (x + forward + OFFSET)*invN, 0.0).C;                             \
     float v = v1 + 0.5*(v0 - v0r);                                                                      \
     /* limit to the range of the values interpolated by the first stage, which guarantees stability */  \
@@ -50,9 +44,9 @@ float NAME(in vec3 x)                                                           
     vec4 hi = max(a, b);                                                                                \
     return clamp(v, min(min(lo.x, lo.y), min(lo.z, lo.w)), max(max(hi.x, hi.y), max(hi.z, hi.w)));      \
 }
-CORRECT(correct_u, x, vec3(0.5, 0.0, 0.0))
-CORRECT(correct_v, y, vec3(0.0, 0.5, 0.0))
-CORRECT(correct_w, z, vec3(0.0, 0.0, 0.5))
+CORRECT(correct_u, 0, x, vec3(0.5, 0.0, 0.0))
+CORRECT(correct_v, 1, y, vec3(0.0, 0.5, 0.0))
+CORRECT(correct_w, 2, z, vec3(0.0, 0.0, 0.5))
 
 vec3 acceleration(in vec3 x)
 {

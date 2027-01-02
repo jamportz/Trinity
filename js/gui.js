@@ -281,7 +281,9 @@ GUI.prototype.buildSettings = function()
         this.slider('Stop after', { min: 1.0, max: 300.0, log: true, hint: 'Simulated time after which to start again' }, () => solver().settings.max_time || 300.0, x => { solver().settings.max_time = x; }),
         physics('Small-scale turbulence', 'turbulence', { min: 0.0, max: 1.5, hint: 'Strength of the vortices added below the scale of the grid' }),
         physics('Vorticity boost', 'vorticity_scale', { min: 0.0, max: 1.0, hint: 'Vorticity confinement, which sharpens the vortices the grid can resolve' }),
-        physics('Pressure accuracy', 'pressure_cycles', { min: 1, max: 8, step: 1, integer: true, hint: 'Number of multigrid cycles per step' })
+        physics('Pressure accuracy', 'pressure_cycles', { min: 1, max: 8, step: 1, integer: true, hint: 'Number of multigrid cycles per step' }),
+        this.toggleSwitch('Finer flow near the smoke', () => solver().settings.refine, x => { trinity.cancel_job(); solver().settings.refine = x; solver().allocate(); trinity.start_compiling(); trinity.restartSim(); },
+                          'Double the resolution of the flow there')
     ];
     simulation.body.append(...this.simulationControls.map(c => c.row));
 
@@ -629,6 +631,7 @@ GUI.prototype.update = function()
     if (this.adjustPanel.hidden) return;
     let size = n => n.join(' × ');
     let facts = { 'Air flow': size(solver.N) };
+    if (solver.flow) facts['Near the smoke'] = size(solver.N.map(n => 2*n));
     if (solver.getBricks())
     {
         let bricks = solver.getBricks();

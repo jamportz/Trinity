@@ -776,8 +776,7 @@ float advected(in vec3 face, in int axis)
 {
     vec3 x = 0.5*face;
     vec3 p = x + sampleOwn(back_sampler, face);
-    if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(uN)))) // (it has just entered)
-        return sampleComponent(V2_sampler, x, axis) - sampleComponent(impulse_sampler, x, axis);
+    if (fromOutside(p, axis) > 0.0) return sampleComponent(V2_sampler, x, axis) - sampleComponent(impulse_sampler, x, axis);
 
     float w1 = fetchOwn(flow1_sampler, ivec3(0))[axis];
     vec3 q;
@@ -4378,12 +4377,9 @@ uniform sampler3D V_sampler;     // velocity at the start of the step
 uniform sampler3D back_sampler;  // backward displacements
 
 #ifdef AMBIENT_INFLOW
-// Gas which came in through an open side has the momentum of the undisturbed air, and not that of the gas which was already there. Otherwise a draft through
-// one of the sides could feed on itself, until it has blown everything out of the domain
 float fetchAmbient(in vec3 p, in int axis, in float v)
 {
-    vec3 beyond = max(-p, p - vec3(uN));
-    float entered = clamp(max(beyond.x, max(beyond.y, beyond.z)), 0.0, 1.0);
+    float entered = fromOutside(p, axis);
     if (entered <= 0.0) return v;
     vec3 wind = vec3(0.0);
     vec4 T = vec4(0.0);
@@ -4661,6 +4657,20 @@ vec3 sampleVelocity(in sampler3D V, in vec3 x)
     return vec3(textureLod(V, (x + vec3(0.5, 0.0, 0.0))*invN, 0.0).x,
                 textureLod(V, (x + vec3(0.0, 0.5, 0.0))*invN, 0.0).y,
                 textureLod(V, (x + vec3(0.0, 0.0, 0.5))*invN, 0.0).z);
+}
+
+// How much of the gas arriving at a face (i.e. one of the components of the velocity) came from outside the domain during the step, given where it was at the start? This goes from zero
+// at the outermost faces which are solved for to one at the next ones, which are outside. Gas which enters has the momentum of the undisturbed air, and not that of the gas which was
+// already there. Otherwise a draft through one of the sides could feed on itself, until it has blown everything out of the domain
+float fromOutside(in vec3 p, in int axis)
+{
+#ifdef AMBIENT_INFLOW
+    vec3 edge = 1.5 - 0.5*vec3(axis == 0, axis == 1, axis == 2);
+    vec3 beyond = max(vec3(uOpenLo)*(edge - p), vec3(uOpenHi)*(p - vec3(uN) + edge));
+    return clamp(max(beyond.x, max(beyond.y, beyond.z)), 0.0, 1.0);
+#else
+    return 0.0;
+#endif
 }
 
 // Round to the nearest value which a 16-bit float can represent. Graphics hardware may round towards zero when writing to
@@ -4981,16 +4991,10 @@ uniform float uVorticityScale;
 uniform float uImplicit;            // fraction of the force applied at the end of the step
 uniform float uMomentumKept;        // fraction of the velocity left after drag
 
-#ifdef AMBIENT_INFLOW
-bool entered(in vec3 p) { return any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(uN))); } // (see sim-advect-velocity.glsl)
-#else
-bool entered(in vec3 p) { return false; }
-#endif
-
 #define FETCH(i, j, k, C) texelFetch(V_sampler, clamp(q + ivec3(i, j, k), ivec3(0), uN - 1), 0).C
 
 // Each component has its own macro-generated function, since each lives at different points
-#define CORRECT(NAME, C, OFFSET)                                                                        \\
+#define CORRECT(NAME, AXIS, C, OFFSET)                                                                        \\
 float NAME(in vec3 x)                                                                                   \\
 {                                                                                                       \\
     vec3 invN = 1.0/vec3(uN);                                                                           \\
@@ -4998,7 +5002,7 @@ float NAME(in vec3 x)                                                           
     vec3 forward = textureLod(forward_sampler, x*invN, 0.0).xyz;                                        \\
     float v0  = textureLod(V_sampler,  (x + OFFSET)*invN, 0.0).C;                                       \\
     float v1  = textureLod(V1_sampler, (x + OFFSET)*invN, 0.0).C;                                       \\
-    if (entered(x + back)) return v1;                                                                   \\
+    if (fromOutside(x + back, AXIS) > 0.0) return v1;                                                   \\
     float v0r = textureLod(V1_sampler, (x + forward + OFFSET)*invN, 0.0).C;                             \\
     float v = v1 + 0.5*(v0 - v0r);                                                                      \\
     /* limit to the range of the values interpolated by the first stage, which guarantees stability */  \\
@@ -5009,9 +5013,9 @@ float NAME(in vec3 x)                                                           
     vec4 hi = max(a, b);                                                                                \\
     return clamp(v, min(min(lo.x, lo.y), min(lo.z, lo.w)), max(max(hi.x, hi.y), max(hi.z, hi.w)));      \\
 }
-CORRECT(correct_u, x, vec3(0.5, 0.0, 0.0))
-CORRECT(correct_v, y, vec3(0.0, 0.5, 0.0))
-CORRECT(correct_w, z, vec3(0.0, 0.0, 0.5))
+CORRECT(correct_u, 0, x, vec3(0.5, 0.0, 0.0))
+CORRECT(correct_v, 1, y, vec3(0.0, 0.5, 0.0))
+CORRECT(correct_w, 2, z, vec3(0.0, 0.0, 0.5))
 
 vec3 acceleration(in vec3 x)
 {

@@ -25,10 +25,12 @@ It needs a browser with WebGL2, and a reasonably fast graphics card for the high
 
 The gas is stored on a grid of voxels, as 3D textures. WebGL2 can not write to those directly from a shader, but it can attach their layers to a framebuffer, so each draw call updates up to 8 layers at once (see `GLU.Kernel` in [`js/gl.js`](js/gl.js)).
 
+- **The grid** can have its [smallest voxels in the middle](shaders/grid.glsl), where the cloud is, and get up to several times coarser towards the sides.
+- **Near the surface of the smoke**, which is where its billows are made, the flow is also solved for [at twice the resolution](js/flow.js), in tiles which follow the cloud. The coarse grid takes care of the pressure at large scales, and a few iterations in the tiles do the rest. This is a small version of the octrees used for films (see [Losasso et al. 2004](https://doi.org/10.1145/1015706.1015745)).
 - **Pressure** is found with a [multigrid solver](js/multigrid.js). Two cycles leave a few percent of any large scale compression, where the 32 Jacobi iterations more usual in graphics leave most of it. It allows for the density of the gas, as hot gas can be 10 times lighter than cold, and for solid obstacles which cover part of a voxel ([Batty et al. 2007](https://doi.org/10.1145/1276377.1276502)).
 - **The air** gets thinner and colder with height, so gas expands and cools as it rises, and the cloud of a large explosion stops at the stratosphere. This uses the pseudo-incompressible equations ([Durran 1989](https://doi.org/10.1175/1520-0469(1989)046%3C1453:ITAA%3E2.0.CO;2)), which leave out sound but allow any change of density.
 - **Advection** uses the MacCormack scheme ([Selle et al. 2008](https://doi.org/10.1007/s10915-007-9166-4)) along third order Runge-Kutta trajectories. Velocity is advected after being reflected by the pressure projection, which is second order accurate in time, so the flow keeps its energy ([Zehnder et al. 2018](https://doi.org/10.1145/3197517.3201324)).
-- **Smoke** can be stored at up to 8 times the resolution of the flow, on a [sparse grid of bricks](js/bricks.js). Memory goes first to the parts which can be seen. With a flow of 256³ and smoke at 8 times that, the effective resolution is 2048³.
+- **Smoke** can be stored at up to 8 times the resolution of the flow, on a [sparse grid of bricks](js/bricks.js). Memory goes first to the parts which can be seen, then the back and the inside of the cloud are stored at half of that. With a flow of 256³ and smoke at 8 times that, the effective resolution is 2048³.
 - **Billows** finer than that are added to the surface of dense smoke when it is drawn, or saved. They come from a [pattern](shaders/billows.glsl) which is carried along by the gas, so they are made up, but move as they should.
 - **The domain** can expand during the simulation, to follow a rising cloud.
 
@@ -59,13 +61,17 @@ This is meant to look and behave plausibly. It is not a tool for predicting dama
 
 ### Drawing
 
-The volume is raymarched, lit by the sun, a physically based sky, and its own glow. While the simulation runs, the appearance of every voxel of the smoke is [worked out once per timestep](shaders/render-look.glsl): how much light it sends towards the camera, and how much it absorbs, including the billows and the shadows they cast. Then each picture only needs one lookup per point along a ray, and takes a few milliseconds. In between timesteps, the picture follows the gas on its way from one to the next. Once paused, it is drawn in full instead, and gets better for as long as you leave it.
+The volume is raymarched, lit by the sun, a physically based sky, and its own glow. While the simulation runs, the appearance of every voxel of the smoke is [worked out once per timestep](shaders/render-look.glsl): how much light it sends towards the camera, and how much it absorbs, including the billows and the shadows they cast. Then each picture only needs one lookup per point along a ray, and takes a few milliseconds. In between timesteps, the picture follows the gas on its way from one to the next, while changes in the light and the details fade in. Once paused, it is drawn in full instead, and gets better for as long as you leave it.
 
 Light scattered many times is found by tracing cones through a low resolution copy of the volume, one bounce per frame. That is too coarse to show a fireball through the cracks in its crust, so the light which that casts on its surroundings comes from looking at it from many directions at full resolution. The same model of the atmosphere gives the color of the sky and the haze in front of distant things.
 
 ### Keeping up
 
 Graphics drivers stop any page which keeps them busy for too long, and nothing else on the screen can move in the meantime. So each timestep is divided into many small parts, which are [handed out](js/gl.js) as fast as the graphics card gets through them, with the pictures in between. This learns how long each program takes from timers, or from how soon they finish.
+
+Most of a city just stands there at any given moment. So only the blocks where there is wind, fire or something falling are updated in each step.
+
+To find out what takes the time on your own machine, choose "Test the speed" in the settings.
 
 Looking something up far away in memory takes a graphics card much longer than calculating with it. So the bricks of smoke are stored in an order which keeps neighbors close together, and each has a copy of the layer of voxels all round it.
 

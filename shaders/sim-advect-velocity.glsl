@@ -4,12 +4,9 @@ uniform sampler3D V_sampler;     // velocity at the start of the step
 uniform sampler3D back_sampler;  // backward displacements
 
 #ifdef AMBIENT_INFLOW
-// Gas which came in through an open side has the momentum of the undisturbed air, and not that of the gas which was already there. Otherwise a draft through
-// one of the sides could feed on itself, until it has blown everything out of the domain
 float fetchAmbient(in vec3 p, in int axis, in float v)
 {
-    vec3 beyond = max(-p, p - vec3(uN));
-    float entered = clamp(max(beyond.x, max(beyond.y, beyond.z)), 0.0, 1.0);
+    float entered = fromOutside(p, axis);
     if (entered <= 0.0) return v;
     vec3 wind = vec3(0.0);
     vec4 T = vec4(0.0);

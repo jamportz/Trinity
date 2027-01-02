@@ -22,8 +22,7 @@ float advected(in vec3 face, in int axis)
 {
     vec3 x = 0.5*face;
     vec3 p = x + sampleOwn(back_sampler, face);
-    if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(uN)))) // (it has just entered)
-        return sampleComponent(V2_sampler, x, axis) - sampleComponent(impulse_sampler, x, axis);
+    if (fromOutside(p, axis) > 0.0) return sampleComponent(V2_sampler, x, axis) - sampleComponent(impulse_sampler, x, axis);
 
     float w1 = fetchOwn(flow1_sampler, ivec3(0))[axis];
     vec3 q;

@@ -34,6 +34,20 @@ vec3 sampleVelocity(in sampler3D V, in vec3 x)
                 textureLod(V, (x + vec3(0.0, 0.0, 0.5))*invN, 0.0).z);
 }
 
+// How much of the gas arriving at a face (i.e. one of the components of the velocity) came from outside the domain during the step, given where it was at the start? This goes from zero
+// at the outermost faces which are solved for to one at the next ones, which are outside. Gas which enters has the momentum of the undisturbed air, and not that of the gas which was
+// already there. Otherwise a draft through one of the sides could feed on itself, until it has blown everything out of the domain
+float fromOutside(in vec3 p, in int axis)
+{
+#ifdef AMBIENT_INFLOW
+    vec3 edge = 1.5 - 0.5*vec3(axis == 0, axis == 1, axis == 2);
+    vec3 beyond = max(vec3(uOpenLo)*(edge - p), vec3(uOpenHi)*(p - vec3(uN) + edge));
+    return clamp(max(beyond.x, max(beyond.y, beyond.z)), 0.0, 1.0);
+#else
+    return 0.0;
+#endif
+}
+
 // Round to the nearest value which a 16-bit float can represent. Graphics hardware may round towards zero when writing to
 // half float textures. The loss is tiny, but always in the same direction, so over many steps it would slow the flow down.
 vec4 toHalf(in vec4 v)
