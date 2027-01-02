@@ -4,6 +4,7 @@
 
 <a href='https://jamportz.github.io/Trinity/?preset=Trinity'><img src="./thumbs/trinity.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=City'><img src="./thumbs/city.jpg" width="49%"/></a>
 <a href='https://jamportz.github.io/Trinity/?preset=Fuel%20explosion'><img src="./thumbs/fuel-explosion.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=Bikini%20Atoll'><img src="./thumbs/bikini-atoll.jpg" width="49%"/></a>
+<a href='https://jamportz.github.io/Trinity/?preset=Rocket%20launch'><img src="./thumbs/rocket-launch.jpg" width="49%"/></a> <a href='https://jamportz.github.io/Trinity/?preset=Fireworks'><img src="./thumbs/fireworks.jpg" width="49%"/></a>
 
 There is also a [version for the command line](#on-the-cpu), which runs the same simulation on all the cores of a CPU, for sizes which do not fit on a graphics card.
 
@@ -13,6 +14,7 @@ There is also a [version for the command line](#on-the-cpu), which runs the same
 - **Real cities**, built out of voxels from map data, on their real terrain: New York, London, Hong Kong, Paris, Tokyo, Shanghai, Chicago, San Francisco, Dubai, Sydney and Singapore, or any other by name. The blast knocks them down, covers them in dust and sets them on fire.
 - **Ordinary explosions**, with burning debris and sparks, as a starting point for making your own.
 - **Fireworks** over the East River in New York, at dusk.
+- **A rocket launch**, whose exhaust boils the water sprayed on the pad.
 - **Weather and volcanoes**: a thunderstorm, a sandstorm rolling over Dubai, a tornado, and an eruption of Vesuvius.
 - **Things falling to bits**: a house next to a nuclear test, cooling towers, a petrol station, and a castle with a dragon. These are still being worked on.
 - **OpenVDB** import and export. Save a moment or a whole sequence to render in Arnold, Houdini, Blender and so on. Or open volumes made elsewhere, and set them in motion.
