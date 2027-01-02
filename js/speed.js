@@ -25,13 +25,10 @@ SpeedTest.run = async function(progress)
     trinity.cancel_job();
     trinity.terminated = true;
     await SpeedTest.wait(300);
-    let pixel = new GLU.RenderTarget([new GLU.Texture([1, 1], 'rgba8')]);
     try
     {
-        let sync = () => { pixel.bind(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); gl.bindFramebuffer(gl.FRAMEBUFFER, null); };
-        sync();
         let empty = [];
-        for (let n=0; n<15; ++n) { let start = performance.now(); gl.flush(); sync(); empty.push(performance.now() - start); }
+        for (let n=0; n<15; ++n) { let start = performance.now(); await SpeedTest.sync(); empty.push(performance.now() - start); }
         let overhead = empty.sort((a, b) => a - b)[7];
 
         // (the first time round is only to get the graphics chip up to speed)
@@ -39,11 +36,26 @@ SpeedTest.run = async function(progress)
         let step = {}, picture = {}, began = solver.time;
         for (let n=-1; n<STEPS; ++n)
         {
-            await SpeedTest.time(solver.stepJobs(), 'rest', sync, overhead, n < 0 ? {} : step);
-            await SpeedTest.time(renderer.lightJobs(solver), 'rest', sync, overhead, n < 0 ? {} : step);
+            await SpeedTest.time(solver.stepJobs(), 'rest', overhead, n < 0 ? {} : step);
+            await SpeedTest.time(renderer.lightJobs(solver), 'rest', overhead, n < 0 ? {} : step);
             trinity.follow_domain();
             renderer.resetImage();
-            await SpeedTest.time(renderer.renderJobs(solver), 'finish', sync, overhead, n < 0 ? {} : picture);
+            await SpeedTest.time(renderer.renderJobs(solver), 'finish', overhead, n < 0 ? {} : picture);
+        }
+
+        // The same without waiting in between
+        let whole = [Infinity, Infinity, Infinity];
+        for (let n=0; n<3; ++n)
+        {
+            let parts = [() => GLU.complete(solver.stepJobs()), () => GLU.complete(renderer.lightJobs(solver)), () => { for (let m=0; m<4; ++m) { renderer.resetImage(); renderer.render(solver); } }];
+            for (let m=0; m<3; ++m)
+            {
+                let start = performance.now();
+                parts[m]();
+                await SpeedTest.sync();
+                whole[m] = Math.min(whole[m], performance.now() - start);
+                if (m == 1) trinity.follow_domain();
+            }
         }
         let describe = (table, most) => {
             let rows = Object.entries(table).sort((a, b) => b[1].time - a[1].time);
@@ -52,16 +64,16 @@ SpeedTest.run = async function(progress)
         };
         let s = describe(step, 30), p = describe(picture, 6);
         lines.push(`One picture: ${p.total.toFixed(0)} ms (${p.list.join(', ')}). While playing, ${costs}`);
+        lines.push(`All at once: step ${whole[0].toFixed(0)} ms, lighting ${whole[1].toFixed(0)} ms, picture ${(whole[2]/4).toFixed(1)} ms`);
         lines.push(`One step: ${s.total.toFixed(0)} ms, of which script ${s.script.toFixed(0)}, in ${s.draws.toFixed(0)} draws`);
         for (let n=0; n<s.list.length; n+=5) lines.push('   ' + s.list.slice(n, n + 5).join(',  '));
 
         progress('Measuring the graphics chip…');
-        lines.push(await SpeedTest.chip(sync));
+        lines.push(await SpeedTest.chip());
         lines.push(`Waiting ${overhead.toFixed(2)} ms, error ${gl.getError()}, lost ${trinity.times_lost || 0}, t = ${began.toPrecision(3)}`);
     }
     finally
     {
-        pixel.dispose();
         trinity.terminated = false;
         trinity.automatic_quality = automatic;
         trinity.render_dirty();
@@ -75,6 +87,15 @@ SpeedTest.run = async function(progress)
 }
 
 SpeedTest.wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+/** Wait until the graphics chip has done everything which it was asked to. (Reading something back is not enough: some browsers only wait for the work which that depends on) */
+SpeedTest.sync = async function()
+{
+    let fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    while (gl.clientWaitSync(fence, 0, 0) == gl.TIMEOUT_EXPIRED) await VolumeIO.pause();
+    gl.deleteSync(fence);
+}
 
 /** How smoothly does it play, when left alone? */
 SpeedTest.watch = async function(seconds)
@@ -98,7 +119,7 @@ SpeedTest.watch = async function(seconds)
 }
 
 /** Run a job (see GLU.Pacer), and add the time taken by each of the programs to a table, in milliseconds */
-SpeedTest.time = async function(job, rest, sync, overhead, table)
+SpeedTest.time = async function(job, rest, overhead, table)
 {
     let blocking = GLU.blocking;
     let draw = { drawArrays: gl.drawArrays, drawArraysInstanced: gl.drawArraysInstanced };
@@ -114,7 +135,7 @@ SpeedTest.time = async function(job, rest, sync, overhead, table)
             let start = performance.now();
             let next = job.next();
             let submitted = performance.now();
-            sync();
+            await SpeedTest.sync();
             let finished = performance.now();
             done = next.done;
             let name = GLU.working || rest;
@@ -122,8 +143,6 @@ SpeedTest.time = async function(job, rest, sync, overhead, table)
             entry.time += Math.max(0.0, finished - start - overhead);
             entry.script += submitted - start;
             entry.draws += draws;
-            GLU.blocking = blocking;
-            if (finished - (SpeedTest.paused || 0) > 100.0) { await SpeedTest.wait(0); SpeedTest.paused = performance.now(); } // (let the browser do other things)
         }
     }
     finally
@@ -134,30 +153,26 @@ SpeedTest.time = async function(job, rest, sync, overhead, table)
 }
 
 /** Some properties of the graphics chip: how fast it samples volumes, and how long it takes to switch between targets, and to write to memory */
-SpeedTest.chip = async function(sync)
+SpeedTest.chip = async function()
 {
     let speed = GLU.benchmark();
-    let measure = async (size, source, fresh) => {
+    let measure = async (size, source) => {
         let textures = [0, 1].map(() => new GLU.Texture3D(size, 'rgba16f', {linear: true}));
         let kernel = new GLU.Kernel('speed', `uniform sampler3D source_sampler;\nvoid kernel(in ivec3 X, out vec4 result) { result = ${source}; }`);
         let best = Infinity, passes = size[2]/kernel.slab;
-        let invalidate = gl.invalidateFramebuffer, draw = gl.drawArrays;
-        if (fresh) gl.drawArrays = function(...args) { gl.invalidateFramebuffer(gl.FRAMEBUFFER, Array.from({length: kernel.slab}, (x, n) => gl.COLOR_ATTACHMENT0 + n)); draw.apply(gl, args); };
         for (let n=0; n<8; ++n)
         {
             let start = performance.now();
             for (let m=0; m<4; ++m) { kernel.run([textures[1]], { source_sampler: textures[0] }); textures.reverse(); }
-            sync();
+            await SpeedTest.sync();
             if (n > 1) best = Math.min(best, (performance.now() - start)/4);
         }
-        delete gl.drawArrays;
         textures.forEach(t => t.dispose());
         kernel.dispose();
         await SpeedTest.wait(0);
         return [best, passes];
     };
-    let [small, passes] = await measure([16, 16, 256], 'vec4(X, 1.0)', false);
-    let plain = await measure([160, 160, 160], 'vec4(X, 1.0)', false), fresh = await measure([160, 160, 160], 'vec4(X, 1.0)', true);
-    let fetch = await measure([160, 160, 160], 'texelFetch(source_sampler, X, 0)', false);
-    return `Chip: ${speed.toFixed(2)} ms per million voxels with 8 samples, ${(1000.0*small/passes).toFixed(0)} µs per target, 4M voxels written in ${plain[0].toFixed(1)} ms (${fresh[0].toFixed(1)} without loading them), copied in ${fetch[0].toFixed(1)}`;
+    let [small, passes] = await measure([16, 16, 256], 'texelFetch(source_sampler, X, 0)');
+    let plain = await measure([160, 160, 160], 'vec4(X, 1.0)'), fetch = await measure([160, 160, 160], 'texelFetch(source_sampler, X, 0)');
+    return `Chip: ${speed.toFixed(2)} ms per million voxels with 8 samples, ${(1000.0*small/passes).toFixed(0)} µs per target, 4M voxels written in ${plain[0].toFixed(1)} ms, copied in ${fetch[0].toFixed(1)}`;
 }
