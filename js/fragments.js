@@ -121,7 +121,7 @@ Fragments.prototype.follow = function(time, dt, parameters={})
     let data = new Float32Array(4*3*count);
     this.moves.forEach(({ from, to, width }, n) => { data.set(from, 4*n); data.set(to, 4*(count + n)); data[4*(2*count + n)] = width; });
     if (this.paths) this.paths.dispose();
-    this.paths = new GLU.Texture([count, 3], 'rgba32f', { data: data });
+    this.paths = new GLU.Texture([count, 3], 'rgba16f', { data: data });
     return true;
 }
 
