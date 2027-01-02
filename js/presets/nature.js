@@ -450,7 +450,6 @@ ${phase}`
 {
     let { solver: grid, camera } = place([6600, 2200, 6600], [192, 64, 192], { pos: [-2050, 360, -2350], tar: [250, 470, 100], fov: 44 });
     Presets.add('Sandstorm', {
-        hidden: true, // (until it has been tested)
         group: 'Nature',
         description: 'A wall of dust a kilometer high rolls in from the desert and swallows Dubai. These happen when the cold air from a thunderstorm spreads out along the ground.',
         solver: Object.assign({}, physics, grid, {

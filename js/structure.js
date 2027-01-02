@@ -352,10 +352,11 @@ Structure.prototype.step = function*(solver, time, dt, V, T)
         return;
     }
     let parameters = solver.getUserUniforms();
-    let yield_kt = parameters.yield_kt || 20.0;
+    let bomb = !!parameters.yield_kt; // (not every scene has one)
+    let yield_kt = bomb ? parameters.yield_kt : 20.0;
     let height = City.groundLevel(this.map.terrain, 0.0, 0.0) + (parameters.burst_height || 0.0) + 90.0*Math.pow(yield_kt/20.0, 1.0/3.0);
     let radiated = Structure.thermalPulse(time + dt, yield_kt) - Structure.thermalPulse(time, yield_kt);
-    let energy = 0.35*yield_kt*4.184e12*radiated/(4.0*Math.PI)*0.75; // (some is absorbed by the air)
+    let energy = bomb ? 0.35*yield_kt*4.184e12*radiated/(4.0*Math.PI)*0.75 : 0.0; // (some is absorbed by the air)
 
     // Pieces can only move by one voxel at a time, so this may take several rounds
     let rounds = Math.min(12, Math.max(1, Math.ceil(dt*26.0/this.voxel)));
