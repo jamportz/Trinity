@@ -179,6 +179,9 @@ module.exports = function(options = {})
     /** Give back the memory of a texture, whose contents are no longer needed (until it is next written to) */
     GLU.release = function(texture) { texture.clear(); }
 
+    /** The same for some of the tiles of a sparse grid */
+    GLU.releaseTiles = function(pool, tiles) { if (tiles.count) native.clearTiles(pool.pointer, tiles.data, tiles.count); }
+
     ///////////////////////////////////////////////////////////////
     // Translation of GLSL to C++
     ///////////////////////////////////////////////////////////////
@@ -440,6 +443,7 @@ ${loop}}
 `);
                 return;
             }
+            let fields = Array.from({ length: options.fields || 1 }, (x, f) => f);
             define(this, name, source, `
     for (long n=first; n<last; ++n)
     {
@@ -454,10 +458,10 @@ ${loop}}
             for (int y=0; y<TILE_SIZE; ++y)
                 for (int x=0; x<TILE_SIZE; ++x, ++index)
                 {
-                    vec4 o;
+                    vec4 ${fields.map(f => 'o' + f).join(', ')};
                     s.brickTexel = tile + ivec3(x, y, z);
-                    s.kernel(brick + ivec3(x, y, z) - 1, o);
-                    store(outputs[0], index, o);
+                    s.kernel(brick + ivec3(x, y, z) - 1, ${fields.map(f => 'o' + f).join(', ')});
+                    ${fields.map(f => `store(outputs[${f}], index, o${f});`).join(' ')}
                 }
     }
 `);

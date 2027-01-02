@@ -24,26 +24,28 @@
 * @param {number[]} N  - resolution of the coarse grid
 * @param {number} scale - resolution of the fine grid relative to it (2, 4 or 8)
 * @param {number} bytes - amount of memory available for the pools
-* @param {boolean} [looks] - also make room for what the gas looks like (see Renderer.tabulateLook)
+* @param {object} [options] - {looks: also make room for what the gas looks like (see Renderer.tabulateLook), pools: how many others are needed (default 3),
+*                              within: make them no larger than this, in tiles}
 */
-var BrickGrid = function(N, scale, bytes, looks=false)
+var BrickGrid = function(N, scale, bytes, options={})
 {
     this.N = N;
     this.scale = scale;
-    this.looks = looks;
+    this.looks = !!options.looks;
+    this.poolCount = options.pools || 3;
     this.size = N.map(n => Math.ceil(n*scale/BrickGrid.BRICK)); // in bricks
     this.count = this.size[0]*this.size[1]*this.size[2];
 
     // Choose the dimensions of the pools, in tiles
-    const fields = looks ? 4 : 3;
+    const fields = this.poolCount + (this.looks ? 1 : 0);
     let tileBytes = Math.pow(BrickGrid.TILE, 3)*8;
     let capacity = Math.max(8, Math.min(this.count, Math.floor(bytes/(fields*tileBytes)), Math.floor(GLU.maxTextureBytes/tileBytes)));
     let limit = Math.min(255, Math.floor(GLU.max3D/BrickGrid.TILE));
     let a = Math.min(limit, Math.ceil(Math.cbrt(capacity)));
     let b = Math.min(limit, Math.ceil(Math.sqrt(capacity/a)));
     let c = Math.min(limit, Math.max(1, Math.floor(capacity/(a*b))));
-    this.tiles = [a, b, c];
-    this.capacity = a*b*c;
+    this.tiles = [a, b, c].map((x, n) => options.within ? Math.min(x, options.within[n]) : x);
+    this.capacity = this.tiles.reduce((x, y) => x*y);
     this.pools = [];
     this.tables = [];
     this.columns = Math.ceil(Math.sqrt(this.size[2]));
@@ -69,7 +71,7 @@ BrickGrid.prototype.allocate = function()
     let texels = this.tiles.map(n => n*BrickGrid.TILE);
     let make = () => new GLU.Texture3D(texels, 'rgba16f', {linear: true, tiled: true});
     let ok = GLU.tryAllocate(() => {
-        this.pools = [0, 1, 2].map(make);               // the current state, then two for use during the next step. It ends up in the first of them
+        this.pools = Array.from({length: this.poolCount}, make); // the current state, then two for use during the next step. It ends up in the first of them
         this.look = this.looks ? make() : null;         // what the current state looks like
         return this.pools.concat(this.look || []);
     });
@@ -97,6 +99,7 @@ BrickGrid.prototype.allocate = function()
                 this.places[n] = 4*((Math.floor(k/this.columns)*ny + j)*width + (k % this.columns)*nx + i);
 
     this.selected = new GLU.TileList(); // the tiles to update when running a kernel
+    this.parts = [];                    // or the same in several parts (see advect)
     this.clear();
     return true;
 }
@@ -133,6 +136,7 @@ BrickGrid.prototype.dispose = function()
     this.pools.concat(this.tables, this.look || []).forEach(t => t.dispose());
     if (this.importance) this.importance.dispose();
     if (this.selected) this.selected.dispose();
+    if (this.parts) this.parts.forEach(list => list.dispose());
     this.pools = [];
     this.tables = [];
     this.look = null;
@@ -151,6 +155,7 @@ BrickGrid.prototype.clear = function()
     this.wanted = 0;                                    // number needed to store everything at the finest level
     this.looks_ready = false;                           // is this.look up to date?
     this.looks_next = false;                            // has the next one been worked out?
+    this.codes = null;                                  // the importance of each brick (see update)
     this.current.fill(0);
     this.next.fill(0);
     this.tables.forEach(t => t.upload(this.next));
@@ -235,6 +240,7 @@ BrickGrid.prototype.update = function(camera=null)
                 else codes[n] = Math.min(255, Math.max(2, codes[n] + BONUS[has[n]] - 11.5*cover - (hidden ? hidden[m] : 0.0)));
             }
     this.assign(codes);
+    this.codes = codes;
 }
 
 /**
@@ -360,12 +366,26 @@ BrickGrid.prototype.assign = function(codes)
     this.selected.set(this.listTiles(next));
 }
 
-/** Advect the contents, by running the two stages of this in turn (a generator, see GLU.Pacer). This reads the current state (the first
-*   pool and table), and writes the next one to pools[2] in the tiles given by tables[1]. The voxels around the edges of the tiles still have to be filled in */
-BrickGrid.prototype.advect = function*(first, second, uniforms)
+/**
+* Advect the contents, by running the two stages of this in turn (a generator, see GLU.Pacer). This reads the current state (the first
+* pool and table), and writes the next one to pools[2] in the tiles given by tables[1]. The voxels around the edges of the tiles still have to be filled in
+* @param {object[]} variants - which programs to use, as a list of { first, second, uniforms, accepts }. If there are several, the last is a function which decides whether
+*                              to use this one for a given tile (see listTiles)
+* @param {object} uniforms   - for all of them
+*/
+BrickGrid.prototype.advect = function*(variants, uniforms)
 {
-    yield* first.jobs(this.selected, this.pools[1], uniforms);
-    yield* second.jobs(this.selected, this.pools[2], Object.assign({ pool1_sampler: this.pools[1], table1_sampler: this.tables[1] }, uniforms));
+    let lists = [this.selected];
+    if (variants.length > 1)
+    {
+        let rows = this.listTiles(this.next);
+        while (this.parts.length < variants.length) this.parts.push(new GLU.TileList());
+        lists = variants.map((variant, n) => { this.parts[n].set(rows.map(row => row.filter(variant.accepts))); return this.parts[n]; });
+    }
+    for (let n=0; n<variants.length; ++n)
+        yield* variants[n].first.jobs(lists[n], this.pools[1], Object.assign({}, uniforms, variants[n].uniforms));
+    for (let n=0; n<variants.length; ++n)
+        yield* variants[n].second.jobs(lists[n], this.pools[2], Object.assign({ pool1_sampler: this.pools[1], table1_sampler: this.tables[1] }, uniforms, variants[n].uniforms));
 }
 
 /** The next state, before this is done */
@@ -408,13 +428,18 @@ BrickGrid.prototype.position = function(n)
     return [n % nx, Math.floor(n/nx) % ny, Math.floor(n/(nx*ny))];
 }
 
+BrickGrid.prototype.swapTables = function()
+{
+    this.tables.reverse();
+    [this.current, this.next] = [this.next, this.current];
+}
+
 /** Make the updated state the current one. If pools[2] now contains what it looks like, that is finished here, because this writes over the previous state
 *   @param {GLU.BrickKernel} kernel - see sim-aprons.glsl */
 BrickGrid.prototype.commit = function(kernel, uniforms)
 {
     [this.pools[0], this.pools[1]] = [this.pools[1], this.pools[0]];
-    this.tables.reverse();
-    [this.current, this.next] = [this.next, this.current];
+    this.swapTables();
     this.looks_ready = this.looks_next;
     if (this.looks_next)
     {

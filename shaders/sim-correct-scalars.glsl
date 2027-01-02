@@ -4,8 +4,10 @@
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D V_sampler;
+#ifndef REFINED_FLOW
 uniform sampler3D back_sampler;
 uniform sampler3D forward_sampler;
+#endif
 uniform sampler3D T_sampler;    // at the start of the step
 uniform sampler3D T1_sampler;   // result of the first stage
 #ifdef BRICKS
@@ -129,8 +131,13 @@ void kernel(in ivec3 X, out vec4 T_out)
 {
     vec3 invN = 1.0/vec3(uN);
     vec3 x = (vec3(X) + 0.5)*brickVoxel();
+#ifdef REFINED_FLOW
+    vec3 back    = sampleFlow(flow_back_sampler, x);
+    vec3 forward = sampleFlow(flow_forward_sampler, x);
+#else
     vec3 back    = textureLod(back_sampler,    x*invN, 0.0).xyz;
     vec3 forward = textureLod(forward_sampler, x*invN, 0.0).xyz;
+#endif
 #ifdef HAS_TURBULENCE
     vec3 displacement = turbulentDisplacement(x);
     back -= displacement;

@@ -64,29 +64,33 @@ function load(options)
     global.GLU = require('./glu.js')(options);
     ['shaders.js', 'presets.js'].forEach(run);
     fs.readdirSync(path.join(root, 'presets')).sort().forEach(file => run('presets/' + file));
-    ['multigrid.js', 'bricks.js', 'blast.js', 'city.js', 'structure.js', 'solver.js', 'renderer.js', 'vdb.js', 'io.js'].forEach(run);
+    ['multigrid.js', 'bricks.js', 'flow.js', 'blast.js', 'city.js', 'structure.js', 'solver.js', 'renderer.js', 'vdb.js', 'io.js'].forEach(run);
 
     // Only keep one copy of the smoke in memory (rather than three, as on the GPU), by working through it a layer of bricks at a time. Each layer
     // only depends on those which the gas can have come from, so the memory of the others can be given back.
-    BrickGrid.prototype.advect = function*(first, second, uniforms)
+    BrickGrid.prototype.advect = function*(variants, uniforms)
     {
         let native = GLU.native;
-        let travel = Math.max(native.max(uniforms.back_sampler.pointer, 2), native.max(uniforms.forward_sampler.pointer, 2)) + 12.0*(uniforms.uTurbulence || 0.0);
+        let displacements = variants.flatMap(v => v.uniforms ? [v.uniforms.flow_back_sampler, v.uniforms.flow_forward_sampler] : [uniforms.back_sampler, uniforms.forward_sampler]);
+        let travel = Math.max(...displacements.map(texture => native.max(texture.pointer, 2))) + 12.0*(uniforms.uTurbulence || 0.0);
         let reach = this.levels + Math.ceil((travel*this.scale + 2*this.levels)/BrickGrid.BRICK);
         let depth = this.size[2];
-        let layers = (table, last) => { // (blocks which share a tile are two layers deep: include them in either the first or the last of these)
+        let layers = (table, last, accepts=() => true) => { // (blocks which share a tile are two layers deep: include them in either the first or the last of these)
             let lists = Array.from({length: depth}, () => []);
-            for (const entry of this.listTiles(table).flat()) lists[Math.min(depth - 1, ((entry.brick[2] + (last ? 1 : 0)) << entry.level) - (last ? 1 : 0))].push(entry);
+            for (const entry of this.listTiles(table).flat().filter(accepts)) lists[Math.min(depth - 1, ((entry.brick[2] + (last ? 1 : 0)) << entry.level) - (last ? 1 : 0))].push(entry);
             return lists.map(list => { let tiles = new GLU.TileList(); tiles.set([list]); return tiles; });
         };
-        let before = layers(this.current, true), starting = layers(this.next, false), after = layers(this.next, true);
+        let before = layers(this.current, true), after = layers(this.next, true);
+        for (const v of variants) { v.starting = layers(this.next, false, v.accepts); v.ending = layers(this.next, true, v.accepts); }
         let [old, middle, result] = this.pools;
         uniforms = Object.assign({ pool1_sampler: middle, table1_sampler: this.tables[1] }, uniforms);
         let done = 0;
         for (let k=0; k<depth+reach; ++k)
         {
-            while (done < depth && done <= k + reach) yield* first.jobs(starting[done++], middle, uniforms);
-            if (k < depth) yield* second.jobs(after[k], result, uniforms);
+            for (; done<depth && done<=k+reach; ++done)
+                for (const v of variants) yield* v.first.jobs(v.starting[done], middle, Object.assign({}, uniforms, v.uniforms));
+            if (k < depth)
+                for (const v of variants) yield* v.second.jobs(v.ending[k], result, Object.assign({}, uniforms, v.uniforms));
             let finished = k - reach;
             if (finished < 0) continue;
             if (before[finished].count) native.clearTiles(old.pointer, before[finished].data, before[finished].count);

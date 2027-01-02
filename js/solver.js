@@ -20,6 +20,7 @@ var Solver = function()
     this.quality = 1.0;             // resolution multiplier
     this.detail_boost = 1.0;        // the same for the resolution of the smoke relative to the flow (in scenes where they differ)
     this.memory_budget = 2.0e9;     // bytes of GPU memory to use (approximately)
+    this.flow_share = 0.15;         // fraction of the memory for the sparse grids which is used to refine the flow (see js/flow.js)
     this.output_interval = 0.0;     // when recording, make sure that the timesteps reach every multiple of this time
     this.most_substeps = Infinity;  // during a blast, divide any timestep which would need more substeps than this (see js/blast.js)
     this.haste = 1.0;               // length of the last timestep relative to what it would have been without this
@@ -44,6 +45,7 @@ Solver.defaults = {
     stretch: [1.0, 1.0, 1.0],   // the voxels can get larger towards the sides (see shaders/grid.glsl). How much larger does this make the domain along each axis?
     core: [0.5, 0.6, 0.5],      // and how far out does this start, as a fraction of the voxels?
     detail: 1,                  // resolution of the smoke relative to the flow: 1, or 2, 4 or 8 to use a sparse grid
+    refine: true,               // double the resolution of the flow near the surface of the smoke (this needs the sparse grid)
 
     // Timestep: either constant, or increasing with time from timestep_start at the given rate, up to timestep
     timestep: 1.0,
@@ -199,6 +201,22 @@ Solver.prototype.compileShaders = function()
             'aprons':          [common + bricks,   'sim-aprons',          { bricks: true }]
         });
     }
+    if (this.usesFlow())
+    {
+        let bricks = Shaders['bricks'], flow = Shaders['flow-common'], tile = bricks + flow + Shaders['flow-tile'], smoke = bricks + flow + Shaders['flow-smoke'] + turbulent;
+        Object.assign(programs, {
+            'flow-trace':      ['#define REFINED\n' + common + bricks + flow,     'sim-trace',     { bricks: true, fields: 2 }],
+            'flow-advect':     [common + tile,                                    'flow-advect',   { bricks: true }],
+            'flow-correct':    [influence + tile + Shaders['flow-gas'],           'flow-correct',  { bricks: true, preamble: init }],
+            'flow-restrict':   [common + flow,                                    'flow-restrict', { slab: 8 }],
+            'flow-detail':     [influence + tile + Shaders['flow-gas'],           'flow-detail',   { bricks: true, preamble: init }],
+            'flow-divergence': ['#define FIRST_SWEEP\n' + common + tile,          'flow-pressure', { bricks: true, interior: true }],
+            'flow-relax':      [common + tile,                                    'flow-pressure', { bricks: true, interior: true }],
+            'flow-project':    [common + tile,                                    'flow-project',  { bricks: true }],
+            'advect-refined':  ['#undef HAS_BLAST\n#define BRICKS\n' + entering + smoke, 'sim-advect-scalars',  { bricks: true, preamble: S.ambient_inflow ? init : '' }],
+            'correct-refined': ['#undef HAS_BLAST\n#define BRICKS\n' + inject + smoke,   'sim-correct-scalars', { bricks: true, interior: true, preamble: init }]
+        });
+    }
 
     if (this.usesBlast())
     {
@@ -298,6 +316,12 @@ Solver.prototype.voxelEdges = function(N)
 Solver.prototype.usesBricks = function()
 {
     return this.settings.detail >= 2 && !this.settings.use_medium;
+}
+
+/** Is the flow refined near the surface of the smoke? */
+Solver.prototype.usesFlow = function()
+{
+    return this.settings.refine && this.flow_share > 0.0 && this.usesBricks();
 }
 
 /** Does the user's "inject" program call openness(), to find out how much of the heat radiated at each point escapes? */
@@ -480,7 +504,7 @@ Solver.prototype.tryAllocate = function(N, quality)
     let openHi = [!(S.solid_x || thin[0]), !(S.solid_ceiling || thin[1]), !(S.solid_z || thin[2])].map(Number);
 
     let detail = this.usesBricks() ? [8, 4, 2].find(n => S.detail*this.detail_boost >= n) : 1;
-    let key = JSON.stringify([N, detail, openLo, openHi, S.use_medium, S.si_units, this.usesBlast(), this.memory_budget, S.structure]);
+    let key = JSON.stringify([N, detail, openLo, openHi, S.use_medium, S.si_units, this.usesBlast(), this.memory_budget, this.usesFlow() ? this.flow_share : 0.0, S.structure]);
     if (key == this.allocation) return true;
     this.dispose();
 
@@ -531,15 +555,22 @@ Solver.prototype.tryAllocate = function(N, quality)
 
     // Use whatever is left of the memory budget for the sparse grid
     this.bricks = null;
+    this.flow = null;
     if (detail > 1)
     {
         let bytes = Math.max(0.1e9, this.memory_budget - this.memoryNeeded(N) - (this.structure ? this.structure.bytes() : 0));
         let renderer = trinity.getRenderer();
+        let share = this.usesFlow() ? this.flow_share : 0.0;
         while (bytes > 1.0e7)
         {
-            let bricks = new BrickGrid(N, detail, bytes, !!(renderer && renderer.tabulateLook));
+            let bricks = new BrickGrid(N, detail, (1.0 - share)*bytes, { looks: !!(renderer && renderer.tabulateLook) });
             if (bricks.allocate()) { this.bricks = bricks; break; }
             bytes *= 0.6;
+        }
+        if (this.bricks && share > 0.0)
+        {
+            let flow = new FineFlow(N, this.bricks, share*bytes, openLo, openHi);
+            if (flow.allocate()) this.flow = flow;
         }
     }
 
@@ -556,6 +587,8 @@ Solver.prototype.dispose = function()
 {
     if (this.bricks) this.bricks.dispose();
     this.bricks = null;
+    if (this.flow) this.flow.dispose();
+    this.flow = null;
     if (this.blast) this.blast.dispose();
     this.blast = null;
     if (this.structure) this.structure.dispose();
@@ -573,7 +606,7 @@ Solver.prototype.dispose = function()
 Solver.prototype.bytes = function()
 {
     if (!this.textures) return 0;
-    return this.textures.reduce((sum, t) => sum + t.bytes(), this.multigrid.bytes()) + (this.bricks ? this.bricks.bytes() : 0) + (this.blast ? this.blast.bytes() : 0) + (this.structure ? this.structure.bytes() : 0);
+    return this.textures.reduce((sum, t) => sum + t.bytes(), this.multigrid.bytes()) + (this.bricks ? this.bricks.bytes() : 0) + (this.flow ? this.flow.bytes() : 0) + (this.blast ? this.blast.bytes() : 0) + (this.structure ? this.structure.bytes() : 0);
 }
 
 /** Resolution of the smoke (which may be stored sparsely) */
@@ -621,6 +654,12 @@ Solver.prototype.settle = function()
 Solver.prototype.run = function*(name, outputs, uniforms)
 {
     yield* this.kernels[name].jobs(outputs, Object.assign({}, this.uniforms_user, this.uniforms_grid, uniforms));
+}
+
+/** The same for the tiles of a sparse grid */
+Solver.prototype.runTiles = function*(name, tiles, pools, uniforms)
+{
+    yield* this.kernels[name].jobs(tiles, pools, Object.assign({}, this.uniforms_user, this.uniforms_grid, uniforms));
 }
 
 /** Declare that the contents of some textures are no longer needed. The CPU version then reuses their memory until they are next
@@ -750,6 +789,7 @@ Solver.prototype.initialize = function*()
     this.heat = null;
     this.excess_heat = 0.0;
     if (this.bricks) this.bricks.clear();
+    if (this.flow) this.flow.clear();
     yield* this.preparePatterns();
     this.resetPatterns();
     yield* this.run('initial-velocity', [this.V[1]], {});
@@ -774,6 +814,7 @@ Solver.prototype.prepareJobs = function*()
     this.blasting = false;
     this.setGridUniforms(this.domain, 0.0, 0.0);
     if (this.bricks) this.bricks.clear();
+    if (this.flow) this.flow.clear();
     yield* this.preparePatterns();
     this.resetPatterns();
     yield* this.run('initial-velocity', [this.V[0]], {});
@@ -806,6 +847,7 @@ Solver.prototype.restoreJobs = function*(state)
     this.excess_heat = 0.0;
     this.setGridUniforms(domain, this.time, 0.0);
     if (this.bricks) this.bricks.clear();
+    if (this.flow) this.flow.clear();
     yield* this.preparePatterns();
     this.resetPatterns();
     yield* this.run('initial-velocity', [this.V[1]], {});
@@ -956,6 +998,7 @@ Solver.prototype.stepBlast = function*(time, dt, domain)
     yield* this.blast.step(this, time, dt);
     yield* this.blast.update(this, 'blast-sources', {});
     this.release(...this.blast.spare());
+    this.refined = false;
 
     // Once it is over, hand over to the main solver. The flow left behind has no more sound waves, so can be made incompressible.
     let finished = (time + dt >= S.blast_duration);
@@ -1086,7 +1129,13 @@ Solver.prototype.stepBricks = function*(back, forward, time, dt, velocity)
         V_sampler: this.V[velocity], V0_sampler: this.V[1 - velocity], uDLold: this.domain.dL, uStarting: this.blasting && this.frame == 0,
         back_sampler: back, forward_sampler: forward, T_sampler: this.T[0], T1_sampler: this.T[1],
         T2_sampler: this.T[2], uBlast: this.blasting, uExcessHeat: this.excess_heat, uHeatSmoothing: this.settings.heat_smoothing });
-    yield* bricks.advect(this.kernels['advect-bricks'], this.kernels['correct-bricks'], Object.assign({}, this.uniforms_user, this.uniforms_grid, uniforms));
+    let variants = [{ first: this.kernels['advect-bricks'], second: this.kernels['correct-bricks'] }];
+    if (this.flow && !this.blasting)
+    {
+        variants[0].accepts = entry => !this.flow.covers(entry);
+        variants.push({ first: this.kernels['advect-refined'], second: this.kernels['correct-refined'], uniforms: this.flow.getUniforms(), accepts: entry => this.flow.covers(entry) });
+    }
+    yield* bricks.advect(variants, Object.assign({}, this.uniforms_user, this.uniforms_grid, uniforms));
 
     yield* this.run('restrict-bricks', [this.T[1]], Object.assign({ T_sampler: this.T[2] }, bricks.unfinished()));
     yield* bricks.finish(this.kernels['aprons'], Object.assign({ T_sampler: this.T[1], uExtend: false }, this.uniforms_grid));
@@ -1139,6 +1188,7 @@ Solver.prototype.stepJobs = function*()
     for (const field of [this.T, this.absorption, this.scattering])
         if (field.length) [field[0], field[updated]] = [field[updated], field[0]];
     if (this.bricks) this.bricks.commit(this.kernels['aprons'], this.uniforms_grid);
+    if (this.flow && this.refined) this.flow.commit();
     if (this.pattern_phase_next !== null)
     {
         this.offsets.reverse();
@@ -1163,6 +1213,8 @@ Solver.prototype.stepFlow = function*(time, dt, domain)
     let [back, forward] = this.displacement;
     yield* this.run('trace', [back, forward], { V_sampler: this.V[0], uDLold: this.domain.dL });
     this.traced = true;
+    this.refined = !!this.flow;
+    if (this.refined) yield* this.flow.begin(this);
     this.release(this.V[0]);
 
     // First stage of advection (0 -> 1)
@@ -1183,17 +1235,19 @@ Solver.prototype.stepFlow = function*(time, dt, domain)
         V_sampler: this.advected, V1_sampler: this.V[1], back_sampler: back, forward_sampler: forward,
         W_sampler: this.vorticity, P_sampler: this.multigrid.getSolution(), uVorticityScale: S.vorticity_scale,
         uImplicit: 1.0 - explicit, uMomentumKept: Math.exp(-S.drag*dt) }, this.scalarUniforms(2)));
-    this.release(this.advected, this.V[1]);
+    this.release(this.V[1]);
     yield* this.run('inject-velocity', [this.V[1]], { V_sampler: this.V[2], T_sampler: this.T[2] });
-    this.release(this.V[2]);
+    if (this.refined) yield* this.flow.step(this, 2, Math.exp(-S.drag*dt));
+    else this.release(this.V[2]);
+    this.release(this.advected);
 
     // Pressure (1 -> 0). The solver works with p dt/h, so correct the initial guess for any change in this.
     let unit = dt/domain.dL;
     let guess = (this.frame > 0 && this.pressure_unit > 0.0) ? unit/this.pressure_unit : 0.0;
     this.pressure_unit = unit;
     let reflect = explicit/(1.0 - explicit) * this.timestepAt(time + dt)/dt;
-    yield* this.project(this.V[1], this.V[0], 2, Math.max(1, Math.round(S.pressure_cycles)), guess, reflect, true);
-    this.release(this.impulse);
+    yield* this.project(this.V[this.refined ? 2 : 1], this.V[0], 2, Math.max(1, Math.round(S.pressure_cycles)), guess, reflect, true);
+    this.release(this.impulse, this.V[1], this.V[2]);
 
     // Finally, the scalars at high resolution
     let updated = 2;

@@ -3,7 +3,9 @@
 // This is compiled in two versions: for the regular grid, and for the bricks of the sparse fine grid.
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
+#ifndef REFINED_FLOW
 uniform sampler3D back_sampler;
+#endif
 uniform sampler3D T_sampler;
 #ifdef BRICKS
 uniform sampler3D pool_sampler;
@@ -25,7 +27,11 @@ void kernel(in ivec3 X, out vec4 T_out)
 {
     vec3 invN = 1.0/vec3(uN);
     vec3 x = (vec3(X) + 0.5)*brickVoxel();
+#ifdef REFINED_FLOW
+    vec3 p = x + sampleFlow(flow_back_sampler, x);
+#else
     vec3 p = x + textureLod(back_sampler, x*invN, 0.0).xyz;
+#endif
 #ifdef HAS_TURBULENCE
     p -= turbulentDisplacement(x);
 #endif

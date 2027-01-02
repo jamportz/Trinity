@@ -29,13 +29,18 @@ vec3 turbulentDisplacement(in vec3 x)
     float frequency = 1.0/3.0;  // of the largest vortices, per voxel
     float octaves = log2(float(uScale)) + 1.0 - float(brickLevel);
     float phase = uNoisePhase;
+#ifdef REFINED_FLOW
+    const float SKIP = 1.0; // (the refined flow includes the largest of them)
+#else
+    const float SKIP = 0.0;
+#endif
     for (float n=0.0; n<octaves; ++n)
     {
         // The pattern drifts through the gas, so that vortices come and go in about the time they take to turn over (which is less for small
         // ones). Otherwise each would keep stirring the same bit of gas, which draws out its surface into something like fur.
         vec3 drift = phase*vec3(sin(2.4*n + 0.6), cos(2.4*n + 0.6), sin(1.7*n + 2.0));
-        sum += amplitude*(uNoiseWeights.x*textureLod(noise_sampler, (c0*frequency + drift)/16.0, 0.0).xyz +
-                          uNoiseWeights.y*textureLod(noise_sampler, (c1*frequency - drift)/16.0, 0.0).xyz);
+        if (n >= SKIP) sum += amplitude*(uNoiseWeights.x*textureLod(noise_sampler, (c0*frequency + drift)/16.0, 0.0).xyz +
+                                         uNoiseWeights.y*textureLod(noise_sampler, (c1*frequency - drift)/16.0, 0.0).xyz);
         amplitude *= 0.79;
         frequency *= 2.03;
         phase *= 1.6;

@@ -679,6 +679,387 @@ void kernel(in ivec3 X, out vec4 V_out)
 }
 `,
 
+'flow-advect': `
+// First stage of advection of the refined flow: look up the detail where the flow came from (see sim-advect-velocity.glsl)
+
+uniform sampler3D flow_sampler;         // the detail which is to be advected, at the start of the step,
+uniform usampler3D flow_table_sampler;  // and where to find it
+uniform sampler3D back_sampler;         // backward displacements (in the new tiles)
+
+void kernel(in ivec3 X, out vec4 flow_out)
+{
+    findTile(X);
+    flow_out = vec4(0.0);
+    for (int axis=ZERO; axis<3; ++axis)
+    {
+        vec3 face = vec3(X) + 0.5 - 0.5*axisVector(axis);
+        flow_out[axis] = sampleDetail(flow_sampler, flow_table_sampler, 0.5*face + sampleOwn(back_sampler, face), axis);
+    }
+    flow_out = toHalf(flow_out);
+}
+`,
+
+'flow-common': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Access to the refined flow (see js/flow.js).
+//
+// Near the surface of the smoke, the flow is solved for at twice the resolution. This is done in blocks of 8^3 voxels of the coarse grid, i.e. 16^3 fine ones. Each
+// is stored as a tile of 18^3 texels in a pool, in the same way as the smoke (see bricks.glsl). What is stored there is the difference between the
+// velocity and that of the coarse grid (interpolated), on the lower faces of the fine voxels. So it is zero everywhere else.
+//
+// Positions are given in voxels of the coarse grid, as usual, unless they are called X, which are in fine voxels.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+const int FLOW_BRICK = 16;
+const int FLOW_TILE = 18;
+
+// Is the flow refined at this point? If so, where is that in the pool, in texels?
+bool findFlow(in usampler3D table, in vec3 x, out vec3 p)
+{
+    vec3 X = 2.0*clamp(x, vec3(0.0), vec3(uN));
+    ivec3 brick = min(ivec3(X)/FLOW_BRICK, (2*uN - 1)/FLOW_BRICK);
+    uvec4 tile = texelFetch(table, brick, 0);
+    p = vec3(ivec3(tile.xyz)*FLOW_TILE + 1 - brick*FLOW_BRICK) + X;
+    return tile.a != 0u;
+}
+
+vec3 axisVector(in int axis) { return vec3(axis == 0, axis == 1, axis == 2); }
+
+// The difference between the velocity at some point and that of the coarse grid
+vec3 sampleDetail(in sampler3D pool, in usampler3D table, in vec3 x)
+{
+    vec3 p;
+    if (!findFlow(table, x, p)) return vec3(0.0);
+    vec3 texel = 1.0/vec3(textureSize(pool, 0));
+    return vec3(textureLod(pool, (p + vec3(0.5, 0.0, 0.0))*texel, 0.0).x,
+                textureLod(pool, (p + vec3(0.0, 0.5, 0.0))*texel, 0.0).y,
+                textureLod(pool, (p + vec3(0.0, 0.0, 0.5))*texel, 0.0).z);
+}
+
+// Just one of its components
+float sampleDetail(in sampler3D pool, in usampler3D table, in vec3 x, in int axis)
+{
+    vec3 p;
+    if (!findFlow(table, x, p)) return 0.0;
+    return textureLod(pool, (p + 0.5*axisVector(axis))/vec3(textureSize(pool, 0)), 0.0)[axis];
+}
+
+// The same component of a velocity on the coarse grid
+float sampleComponent(in sampler3D V, in vec3 x, in int axis)
+{
+    return textureLod(V, (x + 0.5*axisVector(axis))/vec3(uN), 0.0)[axis];
+}
+`,
+
+'flow-correct': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Second stage of advection of the refined flow (MacCormack, see sim-correct-velocity.glsl), then add the forces. The result is the whole velocity, rather than
+// just the detail.
+//
+// The forces are those on the coarse grid, apart from what is due to differences in density which that can't resolve. This is the buoyancy of each fine voxel relative to its
+// surroundings, i.e. to the gas in the coarse voxels there. (Its buoyancy relative to the undisturbed air would be far too much, since inside a fireball nearly all of that is balanced
+// by the pressure, which also accelerates light gas more than heavy gas).
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D flow_sampler;         // the detail which is to be advected, at the start of the step,
+uniform usampler3D flow_table_sampler;  // and where to find it
+uniform sampler3D flow1_sampler;        // the result of the first stage (in the new tiles)
+uniform usampler3D flow1_table_sampler;
+uniform sampler3D forward_sampler;      // forward displacements (also in the new tiles)
+uniform sampler3D V_sampler;            // on the coarse grid: the velocity to be advected at the start of the step (see sim-project.glsl),
+uniform sampler3D V2_sampler;           // the same after advection, with the forces,
+uniform sampler3D V1_sampler;           // and after injecting more gas
+uniform sampler3D impulse_sampler;
+uniform float uMomentumKept;
+
+float advected(in vec3 face, in int axis)
+{
+    vec3 x = 0.5*face;
+    vec3 p = x + sampleOwn(back_sampler, face);
+    if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(uN)))) // (it has just entered)
+        return sampleComponent(V2_sampler, x, axis) - sampleComponent(impulse_sampler, x, axis);
+
+    float w1 = fetchOwn(flow1_sampler, ivec3(0))[axis];
+    vec3 q;
+    if (findFlow(flow_table_sampler, p, q))
+    {
+        float w0  = sampleDetail(flow_sampler, flow_table_sampler, x, axis);
+        float w0r = sampleDetail(flow1_sampler, flow1_table_sampler, x + sampleOwn(forward_sampler, face), axis);
+        ivec3 a = ivec3(floor(q + 0.5*axisVector(axis) - 0.5));
+        float lo = 1.0e10, hi = -1.0e10;
+        for (int n=ZERO; n<8; ++n)
+        {
+            float w = texelFetch(flow_sampler, a + ivec3(n & 1, (n >> 1) & 1, n >> 2), 0)[axis];
+            lo = min(lo, w);
+            hi = max(hi, w);
+        }
+        w1 = clamp(w1 + 0.5*(w0 - w0r), lo, hi);
+    }
+    return uMomentumKept*(sampleComponent(V_sampler, p, axis) + w1);
+}
+
+float buoyancy(in vec3 x, in vec4 q)
+{
+    vec3 wsP = worldPosition(x);
+    return externalForces(wsP, uTime, uL, uDL, vec3(0.0), 0.0, unpackFields(q, wsP.y), vec3(0.0)).y;
+}
+
+void kernel(in ivec3 X, out vec4 flow_out)
+{
+    findTile(X);
+    flow_out = vec4(0.0);
+    for (int axis=ZERO; axis<3; ++axis)
+    {
+        vec3 face = vec3(X) + 0.5 - 0.5*axisVector(axis);
+        vec3 x = 0.5*face;
+        flow_out[axis] = advected(face, axis) + sampleComponent(impulse_sampler, x, axis) + sampleComponent(V1_sampler, x, axis) - sampleComponent(V2_sampler, x, axis);
+    }
+    vec3 x = 0.5*(vec3(X) + vec3(0.5, 0.0, 0.5));
+    vec4 fine = smokeAt(x), coarse = textureLod(T2_sampler, x/vec3(uN), 0.0);
+    flow_out.y += uDt*(buoyancy(x, fine) - buoyancy(x, coarse)*density(x, coarse)/density(x, fine));
+    flow_out = toHalf(flow_out);
+}
+`,
+
+'flow-detail': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Subtract the velocity of the coarse grid again. Since that is now the average of the refined flow, what is left has some divergence, but only at the scale of the
+// fine voxels. Anything larger is dealt with by the pressure on the coarse grid.
+//
+// The last channel is the specific volume (i.e. one over the density) at the center of the voxel, or zero if it is solid.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D flow_sampler;         // the result of flow-correct.glsl
+uniform sampler3D V_sampler;            // that of flow-restrict.glsl
+
+void kernel(in ivec3 X, out vec4 flow_out)
+{
+    findTile(X);
+    vec4 velocity = fetchOwn(flow_sampler, ivec3(0));
+    flow_out = vec4(0.0);
+    for (int axis=ZERO; axis<3; ++axis) flow_out[axis] = velocity[axis] - sampleComponent(V_sampler, 0.5*(vec3(X) + 0.5 - 0.5*axisVector(axis)), axis);
+
+    vec3 x = 0.5*(vec3(X) + 0.5);
+    vec3 wsP = worldPosition(x);
+    bool solid = any(lessThan(x, -1.0e3*vec3(uOpenLo))) || any(greaterThan(x, vec3(uN) + 1.0e3*vec3(uOpenHi))); // (beyond the walls of the domain)
+    solid = solid || collisionSDF(wsP, uTime, uL, 0.5*uDL) < 0.0;
+#ifdef HAS_STRUCTURE
+    solid = solid || wsP.y < groundLevel(wsP.xz - 0.5*uL.xz);
+#endif
+    flow_out.w = solid ? 0.0 : 1.0/density(x, smokeAt(x));
+    flow_out = toHalf(flow_out);
+}
+`,
+
+'flow-gas': `
+// What is in each voxel of the refined flow? This looks it up in the smoke, which has not been updated yet at this point. So first find out where it comes from
+
+uniform sampler3D back_sampler;     // backward displacements (in the same tiles)
+uniform sampler3D T_sampler;        // the smoke at the start of the step
+uniform sampler3D pool_sampler;
+uniform usampler3D table_sampler;
+uniform sampler3D T2_sampler;       // the smoke on the coarse grid after advection
+
+vec4 smokeAt(in vec3 x) { return sampleBricks(pool_sampler, table_sampler, T_sampler, x + sampleOwn(back_sampler, 2.0*x)); }
+
+// Relative to that of the undisturbed air
+float density(in vec3 x, in vec4 q)
+{
+#ifdef HAS_DENSITY
+    vec3 wsP = worldPosition(x);
+    return max(1.0e-2, fluidDensity(wsP, uTime, uL, uDL, unpackFields(q, wsP.y), vec3(0.0)));
+#else
+    return 1.0;
+#endif
+}
+`,
+
+'flow-pressure': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Remove the remaining divergence of the refined flow. That is a local problem, since the coarse grid has dealt with everything larger than its voxels. So a few sweeps of
+// Jacobi iteration are enough. Where there is no refined flow next to a tile, there is no pressure.
+//
+// The channels are the pressure, the divergence, and the specific volume (see flow-detail.glsl). This is compiled twice: the first sweep also calculates the divergence.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform sampler3D flow_sampler;         // the result of flow-detail.glsl, or of the last sweep
+uniform usampler3D flow_table_sampler;
+uniform float uOmega;
+
+// The value in the next voxel along, in the same tile or another one
+vec3 fetchNext(in ivec3 X, in ivec3 offset, in float volume)
+{
+    ivec3 local = flowLocal + offset;
+    if (all(greaterThan(local, ivec3(0))) && all(lessThan(local, ivec3(FLOW_TILE - 1)))) return texelFetch(flow_sampler, flowOrigin + local, 0).xyz;
+    ivec3 Y = X + offset;
+    if (any(lessThan(Y, ivec3(0))) || any(greaterThanEqual(Y, 2*uN))) return vec3(0.0);
+    ivec3 brick = Y/FLOW_BRICK;
+    uvec4 tile = texelFetch(flow_table_sampler, brick, 0);
+    if (tile.a == 0u) return vec3(0.0, 0.0, volume);
+    return texelFetch(flow_sampler, ivec3(tile.xyz)*FLOW_TILE + 1 - brick*FLOW_BRICK + Y, 0).xyz;
+}
+
+// Conductance of the face between two voxels, for gas of the given specific volumes
+float conductance(in float a, in float b) { return 2.0*a*b/max(1.0e-6, a + b); }
+
+void kernel(in ivec3 X, out vec4 pressure_out)
+{
+    findTile(X);
+    vec3 size = voxelSize(0.5*(vec3(X) + 0.5));
+    vec3 area = size.yzx*size.zxy;
+#ifdef FIRST_SWEEP
+    vec4 here = fetchOwn(flow_sampler, ivec3(0));
+    float volume = here.w;
+#else
+    vec3 here = fetchNext(X, ivec3(0), 0.0);
+    float volume = here.z;
+#endif
+    float divergence = 0.0, diagonal = 0.0, sum = 0.0;
+    for (int axis=ZERO; axis<3; ++axis)
+    {
+        ivec3 e = ivec3(axis == 0, axis == 1, axis == 2);
+#ifdef FIRST_SWEEP
+        vec4 next = fetchOwn(flow_sampler, e);
+        float lower = conductance(volume, fetchOwn(flow_sampler, -e).w), upper = conductance(volume, next.w);
+        divergence += area[axis]*((upper > 0.0 ? next[axis] : 0.0) - (lower > 0.0 ? here[axis] : 0.0));
+#else
+        vec3 before = fetchNext(X, -e, volume), after = fetchNext(X, e, volume);
+        float lower = conductance(volume, before.z), upper = conductance(volume, after.z);
+        sum += area[axis]/size[axis]*(lower*before.x + upper*after.x);
+#endif
+        diagonal += area[axis]/size[axis]*(lower + upper);
+    }
+    pressure_out = vec4(0.0, 0.0, volume, 0.0);
+    if (diagonal <= 0.0) return;
+#ifdef FIRST_SWEEP
+    pressure_out.xy = vec2(-uOmega*divergence/diagonal, divergence);
+#else
+    pressure_out.xy = vec2(mix(here.x, (sum - here.y)/diagonal, uOmega), here.y);
+#endif
+    pressure_out = toHalf(pressure_out);
+}
+`,
+
+'flow-project': `
+// Finally, subtract the gradient of that pressure
+
+uniform sampler3D flow_sampler;         // the result of flow-detail.glsl
+uniform sampler3D pressure_sampler;     // the result of flow-pressure.glsl
+uniform usampler3D flow_table_sampler;
+
+// The pressure in any voxel
+float fetchPressure(in ivec3 X)
+{
+    ivec3 Y = clamp(X, ivec3(0), 2*uN - 1);
+    ivec3 brick = Y/FLOW_BRICK;
+    uvec4 tile = texelFetch(flow_table_sampler, brick, 0);
+    return (tile.a == 0u) ? 0.0 : texelFetch(pressure_sampler, ivec3(tile.xyz)*FLOW_TILE + 1 - brick*FLOW_BRICK + Y, 0).x;
+}
+
+// The detail fades out towards the sides of a tile, unless there is another one next to it
+float fade()
+{
+    float result = 1.0;
+    for (int axis=ZERO; axis<3; ++axis)
+    {
+        float inside = float(min(flowLocal[axis], FLOW_TILE - 1 - flowLocal[axis]));
+        if (inside > 4.0) continue;
+        ivec3 brick = brickIndex + (2*flowLocal[axis] < FLOW_TILE ? -1 : 1)*ivec3(axis == 0, axis == 1, axis == 2);
+        if (any(lessThan(brick, ivec3(0))) || any(greaterThanEqual(brick, textureSize(flow_table_sampler, 0)))) continue;
+        if (texelFetch(flow_table_sampler, brick, 0).a == 0u) result *= inside/4.0;
+    }
+    return result;
+}
+
+void kernel(in ivec3 X, out vec4 flow_out)
+{
+    findTile(X);
+    vec4 detail = fetchOwn(flow_sampler, ivec3(0));
+    vec3 size = voxelSize(0.5*(vec3(X) + 0.5));
+    float here = fetchPressure(X);
+    flow_out = vec4(0.0);
+    for (int axis=ZERO; axis<3; ++axis)
+    {
+        ivec3 e = ivec3(axis == 0, axis == 1, axis == 2);
+        float lower = fetchOwn(flow_sampler, -e).w;
+        if (detail.w <= 0.0 || lower <= 0.0) continue; // (there is no flow through solid surfaces)
+        flow_out[axis] = detail[axis] - 2.0*detail.w*lower/(detail.w + lower)*(here - fetchPressure(X - e))/size[axis];
+    }
+    flow_out = toHalf(fade()*flow_out);
+}
+`,
+
+'flow-restrict': `
+// Where the flow is refined, replace the velocity on the coarse grid by the average over the four fine faces which make up each of its faces
+
+uniform sampler3D V_sampler;
+uniform sampler3D flow_sampler;
+uniform usampler3D flow_table_sampler;
+
+void kernel(in ivec3 X, out vec4 V_out)
+{
+    V_out = texelFetch(V_sampler, X, 0);
+    ivec3 block = X/(FLOW_BRICK/2);
+    uvec4 own = texelFetch(flow_table_sampler, block, 0);
+    for (int axis=ZERO; axis<3; ++axis)
+    {
+        ivec3 brick = block;
+        uvec4 tile = own;
+        if (tile.a == 0u && X[axis] == brick[axis]*(FLOW_BRICK/2) && X[axis] > 0)
+        {
+            // (this could be the upper side of the next block)
+            brick -= ivec3(axis == 0, axis == 1, axis == 2);
+            tile = texelFetch(flow_table_sampler, brick, 0);
+        }
+        if (tile.a == 0u) continue;
+        vec3 p = vec3(ivec3(tile.xyz)*FLOW_TILE + 1 - brick*FLOW_BRICK + 2*X) + 1.0 - 0.5*axisVector(axis);
+        V_out[axis] = textureLod(flow_sampler, p/vec3(textureSize(flow_sampler, 0)), 0.0)[axis];
+    }
+    V_out = toHalf(V_out);
+}
+`,
+
+'flow-smoke': `
+// The smoke in the tiles where the flow is refined follows that (see sim-advect-scalars.glsl and sim-correct-scalars.glsl)
+
+#define REFINED_FLOW
+
+uniform usampler3D flow_table_sampler;
+uniform sampler3D flow_back_sampler;
+uniform sampler3D flow_forward_sampler;
+
+// Displacement of the gas at a point in the brick which is being updated, or right next to it
+vec3 sampleFlow(in sampler3D pool, in vec3 x)
+{
+    ivec3 block = (brickIndex << brickLevel)*BRICK/(uScale*FLOW_BRICK/2);
+    uvec4 tile = texelFetch(flow_table_sampler, block, 0);
+    vec3 local = clamp(2.0*x - vec3(block*FLOW_BRICK) + 1.0, 0.5, float(FLOW_TILE) - 0.5);
+    return textureLod(pool, (vec3(ivec3(tile.xyz)*FLOW_TILE) + local)/vec3(textureSize(pool, 0)), 0.0).xyz;
+}
+`,
+
+'flow-tile': `
+// For the kernels which update the tiles of the refined flow
+
+ivec3 flowOrigin;  // the lowest corner of the tile being written, in texels of the pool
+ivec3 flowLocal;   // and the position of the voxel within it (from 0 to 17, of which the first and last belong to the neighbors)
+
+void findTile(in ivec3 X)
+{
+    flowLocal = X - brickIndex*FLOW_BRICK + 1;
+    flowOrigin = brickTexel - flowLocal;
+}
+
+// Interpolate a field which is stored at the centers of the voxels, in the same tile
+vec3 sampleOwn(in sampler3D pool, in vec3 X)
+{
+    vec3 local = clamp(X - vec3(brickIndex*FLOW_BRICK) + 1.0, 0.5, float(FLOW_TILE) - 0.5);
+    return textureLod(pool, (vec3(flowOrigin) + local)/vec3(textureSize(pool, 0)), 0.0).xyz;
+}
+
+vec4 fetchOwn(in sampler3D pool, in ivec3 offset) { return texelFetch(pool, flowOrigin + clamp(flowLocal + offset, ivec3(0), ivec3(FLOW_TILE - 1)), 0); }
+`,
+
 'grid': `
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 // Where the voxels are.
@@ -3911,7 +4292,9 @@ void kernel(in ivec3 X, out vec4 activity_out)
 // This is compiled in two versions: for the regular grid, and for the bricks of the sparse fine grid.
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
+#ifndef REFINED_FLOW
 uniform sampler3D back_sampler;
+#endif
 uniform sampler3D T_sampler;
 #ifdef BRICKS
 uniform sampler3D pool_sampler;
@@ -3933,7 +4316,11 @@ void kernel(in ivec3 X, out vec4 T_out)
 {
     vec3 invN = 1.0/vec3(uN);
     vec3 x = (vec3(X) + 0.5)*brickVoxel();
+#ifdef REFINED_FLOW
+    vec3 p = x + sampleFlow(flow_back_sampler, x);
+#else
     vec3 p = x + textureLod(back_sampler, x*invN, 0.0).xyz;
+#endif
 #ifdef HAS_TURBULENCE
     p -= turbulentDisplacement(x);
 #endif
@@ -4339,8 +4726,10 @@ void kernel(in ivec3 X, out vec4 offsets0_out, out vec4 offsets1_out)
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D V_sampler;
+#ifndef REFINED_FLOW
 uniform sampler3D back_sampler;
 uniform sampler3D forward_sampler;
+#endif
 uniform sampler3D T_sampler;    // at the start of the step
 uniform sampler3D T1_sampler;   // result of the first stage
 #ifdef BRICKS
@@ -4464,8 +4853,13 @@ void kernel(in ivec3 X, out vec4 T_out)
 {
     vec3 invN = 1.0/vec3(uN);
     vec3 x = (vec3(X) + 0.5)*brickVoxel();
+#ifdef REFINED_FLOW
+    vec3 back    = sampleFlow(flow_back_sampler, x);
+    vec3 forward = sampleFlow(flow_forward_sampler, x);
+#else
     vec3 back    = textureLod(back_sampler,    x*invN, 0.0).xyz;
     vec3 forward = textureLod(forward_sampler, x*invN, 0.0).xyz;
+#endif
 #ifdef HAS_TURBULENCE
     vec3 displacement = turbulentDisplacement(x);
     back -= displacement;
@@ -5074,6 +5468,8 @@ void kernel(in ivec3 X, out vec4 surface_out, out vec4 height_out)
 //
 // The domain may expand during the step, about the center of its floor. This just changes the mapping between a voxel
 // of the new grid and its position in the old one, so it costs nothing extra: like a comoving grid in cosmology.
+//
+// This is compiled in two versions: for the regular grid, and for the tiles in which the flow is refined (see js/flow.js).
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D V_sampler;  // velocity at the start of the step
@@ -5085,7 +5481,13 @@ vec3 confine(in vec3 x)
     return clamp(x, -8.0*vec3(uOpenLo), vec3(uN) + 8.0*vec3(uOpenHi));
 }
 
+#ifdef REFINED
+uniform sampler3D flow_sampler;
+uniform usampler3D flow_table_sampler;
+vec3 speed(in vec3 x) { return (sampleVelocity(V_sampler, x) + sampleDetail(flow_sampler, flow_table_sampler, x))/voxelSize(x); }
+#else
 vec3 speed(in vec3 x) { return sampleVelocity(V_sampler, x)/voxelSize(x); }
+#endif
 
 // Third order Runge-Kutta (Ralston)
 vec3 trace(in vec3 x, in float c)
@@ -5099,6 +5501,9 @@ vec3 trace(in vec3 x, in float c)
 void kernel(in ivec3 X, out vec4 back_out, out vec4 forward_out)
 {
     vec3 x = vec3(X) + 0.5;
+#ifdef REFINED
+    x *= 0.5;
+#endif
     float c = uDt/uDLold;
     float expanded = uDL/uDLold;
     back_out    = toHalf(vec4(trace(inVoxels(trueScale(x)*expanded), -c) - x, 0.0));
@@ -5138,13 +5543,18 @@ vec3 turbulentDisplacement(in vec3 x)
     float frequency = 1.0/3.0;  // of the largest vortices, per voxel
     float octaves = log2(float(uScale)) + 1.0 - float(brickLevel);
     float phase = uNoisePhase;
+#ifdef REFINED_FLOW
+    const float SKIP = 1.0; // (the refined flow includes the largest of them)
+#else
+    const float SKIP = 0.0;
+#endif
     for (float n=0.0; n<octaves; ++n)
     {
         // The pattern drifts through the gas, so that vortices come and go in about the time they take to turn over (which is less for small
         // ones). Otherwise each would keep stirring the same bit of gas, which draws out its surface into something like fur.
         vec3 drift = phase*vec3(sin(2.4*n + 0.6), cos(2.4*n + 0.6), sin(1.7*n + 2.0));
-        sum += amplitude*(uNoiseWeights.x*textureLod(noise_sampler, (c0*frequency + drift)/16.0, 0.0).xyz +
-                          uNoiseWeights.y*textureLod(noise_sampler, (c1*frequency - drift)/16.0, 0.0).xyz);
+        if (n >= SKIP) sum += amplitude*(uNoiseWeights.x*textureLod(noise_sampler, (c0*frequency + drift)/16.0, 0.0).xyz +
+                                         uNoiseWeights.y*textureLod(noise_sampler, (c1*frequency - drift)/16.0, 0.0).xyz);
         amplitude *= 0.79;
         frequency *= 2.03;
         phase *= 1.6;
