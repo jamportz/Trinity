@@ -766,23 +766,53 @@ float groundLevel(in vec2 xz)
 `,
 
 'mg-coarsen': `
-// Coefficients of the next coarser level: the average over the (up to four) fine faces which make up each coarse face
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Coefficients of the next coarser level.
+//
+// These are like the conductances of a network of resistors between the centers of the voxels. Each coarse face consists of up to four fine ones, so there are that many
+// wires in parallel. Each leads from the center of one coarse voxel to that of the next, through whatever resistance there is along the way.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D C_sampler;  // coefficients of the finer level
-uniform ivec3 uFineN;         // resolution of the finer level
-uniform ivec3 uRatio;         // coarsening ratio (1 or 2) per axis
+uniform sampler2D map_sampler; // which voxels are combined (see Multigrid.combine)
 
-vec3 fetchC(in ivec3 X) { return texelFetch(C_sampler, min(X, uFineN - 1), 0).xyz; }
+float conductance(in ivec3 F, in ivec3 along, in vec4 before, in vec4 after)
+{
+    vec3 direction = vec3(along);
+    float c = dot(texelFetch(C_sampler, F, 0).xyz, direction);
+    if (c <= 0.0) return 0.0;
+    float resistance = 1.0/c;
+    if (before.y > 1.5)
+    {
+        c = dot(texelFetch(C_sampler, F - along, 0).xyz, direction);
+        if (c <= 0.0) return 0.0;
+        resistance += before.w/c;
+    }
+    if (after.y > 1.5)
+    {
+        c = dot(texelFetch(C_sampler, F + along, 0).xyz, direction);
+        if (c <= 0.0) return 0.0;
+        resistance += after.z/c;
+    }
+    return 1.0/resistance;
+}
 
 void kernel(in ivec3 X, out vec4 C_out)
 {
-    ivec3 F = X*uRatio;
-    ivec3 d = uRatio - 1;
-    vec3 c00 = fetchC(F);
-    float x = c00.x + fetchC(F + ivec3(0, d.y, 0)).x + fetchC(F + ivec3(0, 0, d.z)).x + fetchC(F + ivec3(0, d.y, d.z)).x;
-    float y = c00.y + fetchC(F + ivec3(d.x, 0, 0)).y + fetchC(F + ivec3(0, 0, d.z)).y + fetchC(F + ivec3(d.x, 0, d.z)).y;
-    float z = c00.z + fetchC(F + ivec3(d.x, 0, 0)).z + fetchC(F + ivec3(0, d.y, 0)).z + fetchC(F + ivec3(d.x, d.y, 0)).z;
-    C_out = vec4(0.25*vec3(x, y, z), 0.0);
+    vec4 x = texelFetch(map_sampler, ivec2(X.x, 0), 0), xb = texelFetch(map_sampler, ivec2(max(X.x - 1, 0), 0), 0);
+    vec4 y = texelFetch(map_sampler, ivec2(X.y, 1), 0), yb = texelFetch(map_sampler, ivec2(max(X.y - 1, 0), 1), 0);
+    vec4 z = texelFetch(map_sampler, ivec2(X.z, 2), 0), zb = texelFetch(map_sampler, ivec2(max(X.z - 1, 0), 2), 0);
+    ivec3 F = ivec3(x.x, y.x, z.x);
+    ivec3 count = ivec3(x.y, y.y, z.y);
+    vec3 sum = vec3(0.0);
+    for (int b=0; b<2; ++b)
+    for (int a=0; a<2; ++a)
+    {
+        if (X.x > 0 && a < count.y && b < count.z) sum.x += conductance(F + ivec3(0, a, b), ivec3(1, 0, 0), xb, x);
+        if (X.y > 0 && a < count.x && b < count.z) sum.y += conductance(F + ivec3(a, 0, b), ivec3(0, 1, 0), yb, y);
+        if (X.z > 0 && a < count.x && b < count.y) sum.z += conductance(F + ivec3(a, b, 0), ivec3(0, 0, 1), zb, z);
+    }
+    C_out = vec4(0.5*sum, 0.0); // (this and the right hand side are both halved, which keeps the coefficients about the same size on all levels)
 }
 `,
 
@@ -796,11 +826,8 @@ void kernel(in ivec3 X, out vec4 C_out)
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform ivec3 uN;            // resolution of this level
-uniform vec3  uWeight;       // geometric weight of the interior faces of this level, per axis: (h_finest/h)^2
-uniform vec3  uWeightLo;     // the same for the faces on the sides of the domain (zero for walls)
-uniform vec3  uWeightHi;
 uniform ivec3 uOutsideLo;    // number of layers of voxels on each side which represent the outside, where p = 0
-uniform ivec3 uOutsideHi;    // (this is one on the open sides of the finest level)
+uniform ivec3 uOutsideHi;    // (this is one on the open sides)
 uniform float uLeak;         // tiny extra diagonal term, which makes the problem well-posed in a sealed box
 
 bool isOutside(in ivec3 X)
@@ -808,20 +835,18 @@ bool isOutside(in ivec3 X)
     return any(lessThan(X, uOutsideLo)) || any(greaterThanEqual(X, uN - uOutsideHi));
 }
 
-// Coefficients coupling voxel X to its six neighbors
+// Coefficients coupling voxel X to its six neighbors (or zero on the sides of the domain)
 void stencil(in sampler3D C, in ivec3 X, out vec3 lo, out vec3 hi)
 {
     const ivec2 e = ivec2(1, 0);
-    bvec3 first = equal(X, ivec3(0));
-    bvec3 last  = equal(X, uN - 1);
-    vec3 c = texelFetch(C, X, 0).xyz;
-    lo = c*mix(uWeight, uWeightLo, first);
-    hi = vec3(last.x ? c.x*uWeightHi.x : texelFetch(C, X + e.xyy, 0).x*uWeight.x,
-              last.y ? c.y*uWeightHi.y : texelFetch(C, X + e.yxy, 0).y*uWeight.y,
-              last.z ? c.z*uWeightHi.z : texelFetch(C, X + e.yyx, 0).z*uWeight.z);
+    lo = texelFetch(C, X, 0).xyz*vec3(greaterThan(X, ivec3(0)));
+    hi = vec3(0.0);
+    if (X.x < uN.x-1) hi.x = texelFetch(C, X + e.xyy, 0).x;
+    if (X.y < uN.y-1) hi.y = texelFetch(C, X + e.yxy, 0).y;
+    if (X.z < uN.z-1) hi.z = texelFetch(C, X + e.yyx, 0).z;
 }
 
-// Sum over faces of C_f p_neighbor (with p = 0 beyond the sides of the domain)
+// Sum over faces of C_f p_neighbor
 float neighborSum(in floatSampler3D P, in ivec3 X, in vec3 lo, in vec3 hi)
 {
     const ivec2 e = ivec2(1, 0);
@@ -843,9 +868,7 @@ uniform floatSampler3D P_sampler;        // current solution of this level
 uniform sampler3D C_sampler;
 uniform floatSampler3D coarse_sampler;   // solution of the coarser level
 uniform ivec3 uCoarseN;
-uniform ivec3 uRatio;
-uniform vec3 uMirrorLo;             // factors which extrapolate the coarse solution past the sides of the domain:
-uniform vec3 uMirrorHi;             // 1 at walls (zero gradient), negative at open sides (so p passes through zero)
+uniform sampler2D map_sampler;           // where each voxel is relative to the coarser ones (see Multigrid.combine)
 
 void kernel(in ivec3 X, out vec4 P_out)
 {
@@ -855,34 +878,32 @@ void kernel(in ivec3 X, out vec4 P_out)
     stencil(C_sampler, X, lo, hi);
     if (dot(lo + hi, vec3(1.0)) < 1.0e-6) return;
 
-    vec3 c = (vec3(X) + 0.5)/vec3(uRatio) - 0.5;
-    ivec3 a = ivec3(floor(c));
-    vec3 f = c - vec3(a);
+    vec2 x = texelFetch(map_sampler, ivec2(X.x, 3), 0).xy, y = texelFetch(map_sampler, ivec2(X.y, 4), 0).xy, z = texelFetch(map_sampler, ivec2(X.z, 5), 0).xy;
+    ivec3 a = ivec3(x.x, y.x, z.x);
+    vec3 f = vec3(x.y, y.y, z.y);
     float sum = 0.0;
     for (int n=0; n<8; ++n)
     {
         ivec3 o = ivec3(n & 1, (n >> 1) & 1, (n >> 2) & 1);
         vec3 w = mix(1.0 - f, f, vec3(o));
-        ivec3 q = a + o;
-        vec3 m = mix(vec3(1.0), uMirrorLo, lessThan(q, ivec3(0))) * mix(vec3(1.0), uMirrorHi, greaterThanEqual(q, uCoarseN));
-        sum += w.x*w.y*w.z * m.x*m.y*m.z * fetchFloat(coarse_sampler, clamp(q, ivec3(0), uCoarseN - 1)).x;
+        sum += w.x*w.y*w.z*fetchFloat(coarse_sampler, min(a + o, uCoarseN - 1)).x;
     }
     P_out = vec4(fetchFloat(P_sampler, X).x + sum);
 }
 `,
 
 'mg-restrict': `
-// Average the residual error of the finer level, to form the right hand side of the next coarser level.
+// Add up the residual error of the voxels of the finer level, to form the right hand side of the next coarser level.
 // (Here the mg-common.glsl uniforms describe the finer level).
 
 uniform floatSampler3D P_sampler;
 uniform sampler3D C_sampler;
 uniform floatSampler3D R_sampler;
-uniform ivec3 uRatio;
+uniform sampler2D map_sampler;  // which voxels are combined (see Multigrid.combine)
 
 float residual(in ivec3 X)
 {
-    if (any(greaterThanEqual(X, uN)) || isOutside(X)) return 0.0;
+    if (isOutside(X)) return 0.0;
     vec3 lo, hi;
     stencil(C_sampler, X, lo, hi);
     float diagonal = dot(lo + hi, vec3(1.0));
@@ -893,13 +914,15 @@ float residual(in ivec3 X)
 
 void kernel(in ivec3 X, out vec4 R_out)
 {
-    ivec3 F = X*uRatio;
+    vec2 x = texelFetch(map_sampler, ivec2(X.x, 0), 0).xy, y = texelFetch(map_sampler, ivec2(X.y, 1), 0).xy, z = texelFetch(map_sampler, ivec2(X.z, 2), 0).xy;
+    ivec3 F = ivec3(x.x, y.x, z.x);
+    ivec3 count = ivec3(x.y, y.y, z.y);
     float sum = 0.0;
-    for (int k=0; k<uRatio.z; ++k)
-    for (int j=0; j<uRatio.y; ++j)
-    for (int i=0; i<uRatio.x; ++i)
+    for (int k=0; k<count.z; ++k)
+    for (int j=0; j<count.y; ++j)
+    for (int i=0; i<count.x; ++i)
         sum += residual(F + ivec3(i, j, k));
-    R_out = vec4(sum/float(uRatio.x*uRatio.y*uRatio.z));
+    R_out = vec4(0.5*sum); // (see mg-coarsen.glsl)
 }
 `,
 

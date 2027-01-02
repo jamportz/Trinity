@@ -7,11 +7,8 @@
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform ivec3 uN;            // resolution of this level
-uniform vec3  uWeight;       // geometric weight of the interior faces of this level, per axis: (h_finest/h)^2
-uniform vec3  uWeightLo;     // the same for the faces on the sides of the domain (zero for walls)
-uniform vec3  uWeightHi;
 uniform ivec3 uOutsideLo;    // number of layers of voxels on each side which represent the outside, where p = 0
-uniform ivec3 uOutsideHi;    // (this is one on the open sides of the finest level)
+uniform ivec3 uOutsideHi;    // (this is one on the open sides)
 uniform float uLeak;         // tiny extra diagonal term, which makes the problem well-posed in a sealed box
 
 bool isOutside(in ivec3 X)
@@ -19,20 +16,18 @@ bool isOutside(in ivec3 X)
     return any(lessThan(X, uOutsideLo)) || any(greaterThanEqual(X, uN - uOutsideHi));
 }
 
-// Coefficients coupling voxel X to its six neighbors
+// Coefficients coupling voxel X to its six neighbors (or zero on the sides of the domain)
 void stencil(in sampler3D C, in ivec3 X, out vec3 lo, out vec3 hi)
 {
     const ivec2 e = ivec2(1, 0);
-    bvec3 first = equal(X, ivec3(0));
-    bvec3 last  = equal(X, uN - 1);
-    vec3 c = texelFetch(C, X, 0).xyz;
-    lo = c*mix(uWeight, uWeightLo, first);
-    hi = vec3(last.x ? c.x*uWeightHi.x : texelFetch(C, X + e.xyy, 0).x*uWeight.x,
-              last.y ? c.y*uWeightHi.y : texelFetch(C, X + e.yxy, 0).y*uWeight.y,
-              last.z ? c.z*uWeightHi.z : texelFetch(C, X + e.yyx, 0).z*uWeight.z);
+    lo = texelFetch(C, X, 0).xyz*vec3(greaterThan(X, ivec3(0)));
+    hi = vec3(0.0);
+    if (X.x < uN.x-1) hi.x = texelFetch(C, X + e.xyy, 0).x;
+    if (X.y < uN.y-1) hi.y = texelFetch(C, X + e.yxy, 0).y;
+    if (X.z < uN.z-1) hi.z = texelFetch(C, X + e.yyx, 0).z;
 }
 
-// Sum over faces of C_f p_neighbor (with p = 0 beyond the sides of the domain)
+// Sum over faces of C_f p_neighbor
 float neighborSum(in floatSampler3D P, in ivec3 X, in vec3 lo, in vec3 hi)
 {
     const ivec2 e = ivec2(1, 0);

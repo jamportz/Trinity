@@ -1,14 +1,14 @@
-// Average the residual error of the finer level, to form the right hand side of the next coarser level.
+// Add up the residual error of the voxels of the finer level, to form the right hand side of the next coarser level.
 // (Here the mg-common.glsl uniforms describe the finer level).
 
 uniform floatSampler3D P_sampler;
 uniform sampler3D C_sampler;
 uniform floatSampler3D R_sampler;
-uniform ivec3 uRatio;
+uniform sampler2D map_sampler;  // which voxels are combined (see Multigrid.combine)
 
 float residual(in ivec3 X)
 {
-    if (any(greaterThanEqual(X, uN)) || isOutside(X)) return 0.0;
+    if (isOutside(X)) return 0.0;
     vec3 lo, hi;
     stencil(C_sampler, X, lo, hi);
     float diagonal = dot(lo + hi, vec3(1.0));
@@ -19,11 +19,13 @@ float residual(in ivec3 X)
 
 void kernel(in ivec3 X, out vec4 R_out)
 {
-    ivec3 F = X*uRatio;
+    vec2 x = texelFetch(map_sampler, ivec2(X.x, 0), 0).xy, y = texelFetch(map_sampler, ivec2(X.y, 1), 0).xy, z = texelFetch(map_sampler, ivec2(X.z, 2), 0).xy;
+    ivec3 F = ivec3(x.x, y.x, z.x);
+    ivec3 count = ivec3(x.y, y.y, z.y);
     float sum = 0.0;
-    for (int k=0; k<uRatio.z; ++k)
-    for (int j=0; j<uRatio.y; ++j)
-    for (int i=0; i<uRatio.x; ++i)
+    for (int k=0; k<count.z; ++k)
+    for (int j=0; j<count.y; ++j)
+    for (int i=0; i<count.x; ++i)
         sum += residual(F + ivec3(i, j, k));
-    R_out = vec4(sum/float(uRatio.x*uRatio.y*uRatio.z));
+    R_out = vec4(0.5*sum); // (see mg-coarsen.glsl)
 }

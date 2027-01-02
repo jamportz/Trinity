@@ -280,6 +280,20 @@ Solver.prototype.gridUniforms = function()
     return { uCore: core, uGrowth: stretch.map((x, a) => (x - 1.0)/Math.pow(1.0 - core[a], 2)) };
 }
 
+/** Where the sides of the voxels are along each axis, in units of the smallest (the same as trueScale in shaders/grid.glsl, for a grid of the given resolution) */
+Solver.prototype.voxelEdges = function(N)
+{
+    let { uCore: core, uGrowth: growth } = this.gridUniforms();
+    return N.map((n, a) => {
+        let center = (a == 1) ? 0.0 : 0.5*n, reach = n - center;
+        return Array.from({length: n + 1}, (_, i) => {
+            let s = (i - center)/reach;
+            let t = Math.max(0.0, Math.abs(s) - core[a]);
+            return reach*(s + Math.sign(s)*growth[a]*t*t);
+        });
+    });
+}
+
 /** Is the smoke stored at higher resolution than the flow? (This is only supported without the separate medium fields) */
 Solver.prototype.usesBricks = function()
 {
@@ -429,7 +443,7 @@ Solver.prototype.resolutionAt = function(quality)
 Solver.prototype.memoryNeeded = function(N)
 {
     let perVoxel = 8*(3 + 2 + 3 + 3 + 1 + 4) + 12 + (this.settings.use_medium ? 48 : 0) // see allocate()
-                 + 20*8/7                                                      // multigrid
+                 + 20*(this.isStretched() ? 1.45 : 8/7)                        // multigrid
                  + (this.usesBlast() ? 64 : 0)
                  + 40*Math.pow(Math.min(1.0, 112.0/Math.max(...N)), 3);        // lighting (see Renderer.allocateLighting)
     return perVoxel*N[0]*N[1]*N[2];
@@ -488,7 +502,7 @@ Solver.prototype.tryAllocate = function(N, quality)
         let half = N.map(n => Math.ceil(n/2));
         this.surface      = [0, 1].map(() => ['rgba16f', 'r16f'].map(format => new GLU.Texture3D(half, format, {linear: true}))); // (see sim-surface.glsl)
         this.heating      = S.si_units ? volumes(1, 'r16f') : []; // rate of expansion due to this (see sim-correct-scalars.glsl)
-        this.multigrid    = new Multigrid(N, openLo, openHi);
+        this.multigrid    = new Multigrid(N, openLo, openHi, this.voxelEdges(N));
         this.textures = [].concat(this.V, [this.advected, this.impulse], this.T, this.absorption, this.scattering,
                                   this.displacement, ...this.offsets, ...this.surface, [this.motion, this.vorticity, this.aperture, this.activity, this.openness], this.heating);
         return this.textures.concat(...this.multigrid.levels.map(level => [level.P[0], level.P[1], level.R, level.C]));

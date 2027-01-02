@@ -135,7 +135,11 @@ module.exports = function(options = {})
 
     class Texture extends Texture3D
     {
-        constructor(size, format, options = {}) { super([size[0], size[1], 1], format, options); }
+        constructor(size, format, options = {})
+        {
+            super([size[0], size[1], 1], format, options);
+            if (options.data) this.upload(options.data);
+        }
     }
 
     class RenderTarget

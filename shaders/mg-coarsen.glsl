@@ -1,18 +1,48 @@
-// Coefficients of the next coarser level: the average over the (up to four) fine faces which make up each coarse face
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Coefficients of the next coarser level.
+//
+// These are like the conductances of a network of resistors between the centers of the voxels. Each coarse face consists of up to four fine ones, so there are that many
+// wires in parallel. Each leads from the center of one coarse voxel to that of the next, through whatever resistance there is along the way.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D C_sampler;  // coefficients of the finer level
-uniform ivec3 uFineN;         // resolution of the finer level
-uniform ivec3 uRatio;         // coarsening ratio (1 or 2) per axis
+uniform sampler2D map_sampler; // which voxels are combined (see Multigrid.combine)
 
-vec3 fetchC(in ivec3 X) { return texelFetch(C_sampler, min(X, uFineN - 1), 0).xyz; }
+float conductance(in ivec3 F, in ivec3 along, in vec4 before, in vec4 after)
+{
+    vec3 direction = vec3(along);
+    float c = dot(texelFetch(C_sampler, F, 0).xyz, direction);
+    if (c <= 0.0) return 0.0;
+    float resistance = 1.0/c;
+    if (before.y > 1.5)
+    {
+        c = dot(texelFetch(C_sampler, F - along, 0).xyz, direction);
+        if (c <= 0.0) return 0.0;
+        resistance += before.w/c;
+    }
+    if (after.y > 1.5)
+    {
+        c = dot(texelFetch(C_sampler, F + along, 0).xyz, direction);
+        if (c <= 0.0) return 0.0;
+        resistance += after.z/c;
+    }
+    return 1.0/resistance;
+}
 
 void kernel(in ivec3 X, out vec4 C_out)
 {
-    ivec3 F = X*uRatio;
-    ivec3 d = uRatio - 1;
-    vec3 c00 = fetchC(F);
-    float x = c00.x + fetchC(F + ivec3(0, d.y, 0)).x + fetchC(F + ivec3(0, 0, d.z)).x + fetchC(F + ivec3(0, d.y, d.z)).x;
-    float y = c00.y + fetchC(F + ivec3(d.x, 0, 0)).y + fetchC(F + ivec3(0, 0, d.z)).y + fetchC(F + ivec3(d.x, 0, d.z)).y;
-    float z = c00.z + fetchC(F + ivec3(d.x, 0, 0)).z + fetchC(F + ivec3(0, d.y, 0)).z + fetchC(F + ivec3(d.x, d.y, 0)).z;
-    C_out = vec4(0.25*vec3(x, y, z), 0.0);
+    vec4 x = texelFetch(map_sampler, ivec2(X.x, 0), 0), xb = texelFetch(map_sampler, ivec2(max(X.x - 1, 0), 0), 0);
+    vec4 y = texelFetch(map_sampler, ivec2(X.y, 1), 0), yb = texelFetch(map_sampler, ivec2(max(X.y - 1, 0), 1), 0);
+    vec4 z = texelFetch(map_sampler, ivec2(X.z, 2), 0), zb = texelFetch(map_sampler, ivec2(max(X.z - 1, 0), 2), 0);
+    ivec3 F = ivec3(x.x, y.x, z.x);
+    ivec3 count = ivec3(x.y, y.y, z.y);
+    vec3 sum = vec3(0.0);
+    for (int b=0; b<2; ++b)
+    for (int a=0; a<2; ++a)
+    {
+        if (X.x > 0 && a < count.y && b < count.z) sum.x += conductance(F + ivec3(0, a, b), ivec3(1, 0, 0), xb, x);
+        if (X.y > 0 && a < count.x && b < count.z) sum.y += conductance(F + ivec3(a, 0, b), ivec3(0, 1, 0), yb, y);
+        if (X.z > 0 && a < count.x && b < count.y) sum.z += conductance(F + ivec3(a, b, 0), ivec3(0, 0, 1), zb, z);
+    }
+    C_out = vec4(0.5*sum, 0.0); // (this and the right hand side are both halved, which keeps the coefficients about the same size on all levels)
 }
