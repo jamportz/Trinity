@@ -3291,6 +3291,7 @@ uniform sampler3D colors_sampler;     // colors of the walls in each column
 uniform sampler3D around_sampler;     // what covers the surrounding area: (water, plants, anything else)
 uniform float uAroundWidth;           // width of that in meters, or zero if it is not known
 uniform float uLights;                // brightness of windows and streets at night
+uniform float uSharpness;             // size of the pixels of the final image, relative to those of this one (see render-upsample.glsl)
 uniform vec2  uFlattened;             // distances from the center within which the shock wave has flattened and damaged whatever is outside the map
 
 // Normal of the side of a box through which a ray passes, given its direction, and the distances at which it crosses each of the three planes
@@ -3854,7 +3855,7 @@ Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 norm
     float shade;
     int material = describe(state.r, shade);
     vec3 s = fromCenter(pos);
-    float pixel = 2.0*dist*uTanHalfFov/uResolution.y;
+    float pixel = 2.0*dist*uTanHalfFov/uResolution.y*uSharpness;
     float variation = hash2(vec2(cell.xz)*0.71 + float(cell.y)*3.17);
 
     vec3 wall = (material == GLASS)    ? mix(vec3(0.20, 0.25, 0.29), vec3(0.34, 0.31, 0.27), shade) :
@@ -3918,7 +3919,7 @@ Surface outskirtsSurface(in vec3 pos, in float dist, in ivec2 cell, in vec3 norm
 {
     vec3 s = fromCenter(pos);
     vec3 r = hash3(cell + 977);
-    float pixel = 2.0*dist*uTanHalfFov/uResolution.y;
+    float pixel = 2.0*dist*uTanHalfFov/uResolution.y*uSharpness;
 
     // Borrow the color of some building on the map
     vec4 actual = texelFetch(colors_sampler, ivec3(ivec2(r.xy*vec2(uStructureN.xz)), 0), 0);

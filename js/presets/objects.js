@@ -1168,19 +1168,19 @@ void groundRemap(in vec3 X, in float time, inout vec3 albedo)
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 {
-    let { solver: grid, camera } = place([360, 288, 270], [160, 128, 120], { pos: [-168, 7, 262], tar: [14, 76, 0], fov: 41 });
+    let { solver: grid, camera } = place([360, 288, 270], [160, 128, 120], { pos: [-80, 8, 134], tar: [7, 46, 0], fov: 50 });
     Presets.add('Rocket launch', {
         group: 'Space',
         description: 'The exhaust hits a wedge under the launch pad, which turns it aside, and boils the water sprayed there to protect the pad from the noise. Most of what you see is steam.',
         solver: Object.assign({}, solver, grid, {
-            timestep: 1.0/48.0, pace: 24.0, max_time: 18.0, wind_load: 0.0, start_label: 'Launch', start_paused: false, billows: 1.8, billow_contrast: 0.1, vorticity_scale: 0.15,
+            timestep: 1.0/48.0, pace: 24.0, max_time: 15.0, watch: [[5, 0, 0, 0], [7, 0, 5, 0], [9, 0, 18, 0], [11, 0, 42, 0], [13, 0, 76, 0], [15, 0, 118, 0]], wind_load: 0.0, start_label: 'Launch', start_paused: false, billows: 1.8, billow_contrast: 0.1, vorticity_scale: 0.15,
             fragments: { count: 0, from: [0.0, 13.6, 0.0], within: 2.4, start: [0.5, 2.4], speed: [3.0, 15.0], up: -0.4, drag: 0.03, lasts: 1.0, width: 0.35,
                          points: { glow: 3.0, size: 0.3, sheds: 0, more: [
                              { count: 900 },
                              { count: 700, from: [0.0, 42.0, 0.0], within: [2.7, 24.0, 2.7], start: [3.6, 9.0], speed: [0.2, 2.5], up: -1.0, drag: 0.02, lasts: 4.0, width: 0.5, color: [0.045, 0.045, 0.045], cools: 0.0 }] } }, // (ice)
             structure: { model: 'Rocket launch', size: [160, 96, 128], voxel: 1.0 }
         }),
-        renderer: Object.assign({}, renderer, { sunLatitude: 7.0, sunLongitude: 205.0, turbidity: 3.5, clouds: 0.5, exposure: 0.4, highlights: 0.35, contrast: 1.25, groundColor: [0.20, 0.21, 0.12],
+        renderer: Object.assign({}, renderer, { sunLatitude: 7.0, sunLongitude: 205.0, turbidity: 3.5, clouds: 0.5, exposure: 0.8, highlights: 0.3, contrast: 1.25, groundColor: [0.20, 0.21, 0.12],
                                                 colliderSpec: [0.10, 0.10, 0.10], colliderRoughness: 0.05 }),
         parameters: {},
         camera: camera,
@@ -1203,8 +1203,8 @@ vec3 fromRocket(in vec3 X, in float time)
     return X - vec3(0.0, DECK + 1.2 + 0.5*climb*t*t*(1.0 + 0.02*t), 0.0);
 }
 `,
-            defaults: { wind: 2.0, dust_lift: 0.35, dust_opacity: 0.25, dust_color: [0.62, 0.55, 0.45], burn_rate: 7.0, heat: 1500.0, soot: 0.25, cooling: 0.3,
-                        smoke_opacity: 0.45, smoke_color: [0.93, 0.93, 0.94], glow: 0.05 },
+            defaults: { wind: 2.0, dust_lift: 0.35, dust_opacity: 0.25, dust_color: [0.62, 0.55, 0.45], burn_rate: 8.0, heat: 2200.0, soot: 0.15, cooling: 0.3,
+                        smoke_opacity: 0.8, smoke_color: [0.97, 0.97, 0.975], glow: 0.25 },
             sources: `
     // Exhaust from the engines
     vec3 q = fromRocket(X, time);
@@ -1215,7 +1215,7 @@ vec3 fromRocket(in vec3 X, in float time)
     {
         float core = 1.0 - 0.3*min(1.0, across/width);
         v = mix(v, vec3(0.0, -exhaust_speed*core, 0.0), jet);
-        T = mix(T, vec4(2350.0*core, 0.9, 0.5, 0.0), jet);
+        T = mix(T, vec4(2500.0*core, 0.8, 1.0, 0.0), jet);
     }
 
     // The water boils where the exhaust meets it, which takes most of the heat away
@@ -1290,11 +1290,23 @@ float colliderDistance(in vec3 X, in float time)
 }
 `,
             render: `
+// The brightest part of the flame, close to the engines, where the pressure of the exhaust goes up and down until it matches that of the air (optional function)
+vec3 emissionAt(in vec3 wsP, in float time, in vec3 L, in float dL, in vec4 T)
+{
+    vec3 q = fromRocket(fromCenter(wsP, L), time);
+    float burning = smoothstep(ignition, ignition + 0.5, time);
+    if (burning <= 0.0 || q.y > 0.6 || q.y < -22.0) return vec3(0.0);
+    float width = 1.9 - 0.03*q.y;
+    float core = smoothstep(width, 0.35*width, length(q.xz))*smoothstep(-22.0, -4.0, q.y)*smoothstep(0.6, 0.0, q.y);
+    float diamonds = 0.7 + 0.9*pow(0.5 + 0.5*cos(2.0*PI*q.y/4.4), 5.0);
+    return burning*core*diamonds*glow*0.5*blackbody(2700.0)/6.8e-5;
+}
+
 // Color of anything which can't be destroyed (optional function)
 vec3 colliderColor(in vec3 X, in vec3 normal)
 {
     vec3 p = fromRocket(X, uTime);
-    if (rocketDistance(p) > 0.05) return vec3(0.40, 0.385, 0.36)*(0.85 + 0.3*noise(0.3*X) + 0.15*noise(2.0*X))*mix(0.45, 1.0, smoothstep(3.0, 13.0, length(X.xz)));
+    if (rocketDistance(p) > 0.25) return vec3(0.40, 0.385, 0.36)*(0.85 + 0.3*noise(0.3*X) + 0.15*noise(2.0*X))*mix(0.45, 1.0, smoothstep(3.0, 13.0, length(X.xz)));
     if (p.y < 1.8) return vec3(0.16, 0.15, 0.14);
     float around = atan(p.z, p.x);
     if (p.y > 45.2 && p.y < 47.0) return vec3(0.05);                                  // between the stages

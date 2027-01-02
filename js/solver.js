@@ -54,6 +54,7 @@ Solver.defaults = {
     max_timesteps: 100,
     max_time: 0.0,              // when to start again (if not zero)
     pace: 0.0,                  // number of timesteps to show per second (if not zero, see Trinity.advance_film)
+    watch: null,                // how the camera turns to follow what happens: a list of [time, x, y, z], where the last three are how far the point which it looks at has moved by then
 
     // Optional expansion of the domain, by the factor (1 + time/growth_time)^growth_power. The camera follows this
     growth_time: 0.0,

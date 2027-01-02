@@ -639,6 +639,7 @@ Renderer.prototype.renderJobs = function*(solver)
         uHazeExtinction: air*S.turbidity*4.44e-6,
         uClouds: air*S.clouds,
         uLights: this.cityLights(),
+        uSharpness: building ? Math.min(1.0, Math.max(0.35, this.image_size[1]/this.output_size[1])) : 1.0,
         uMountains: S.mountains && S.ground,
         uSea: S.sea,
         uBushes: S.bushes,

@@ -289,7 +289,7 @@ GUI.prototype.buildSettings = function()
 
     let appearance = this.section('Look');
     this.lookControls = [
-        look('Exposure', 'exposure', { min: -8.0, max: 8.0 }),
+        look('Exposure', 'exposure', { min: -8.0, max: 14.0 }),
         this.toggleSwitch('Automatic exposure', () => renderer().settings.auto_exposure, x => { renderer().settings.auto_exposure = x; trinity.render_dirty(); }),
         look('Height of the sun', 'sunLatitude', { min: -18.0, max: 90.0 }),
         look('Direction of the sun', 'sunLongitude', { min: 0.0, max: 360.0 }),

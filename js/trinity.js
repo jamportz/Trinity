@@ -132,11 +132,31 @@ Trinity.prototype.follow_domain = function()
     let domain = this.solver.getShownDomain();
     let ratio = domain.cameraScale/(this.followed_scale || 1.0);
     this.followed_scale = domain.cameraScale;
-    if (ratio == 1.0) return;
+    let turn = this.turn_at(this.solver.shown_time || 0.0);
+    let turned = turn.some((x, a) => x != this.followed_turn[a]);
+    if (ratio == 1.0 && !turned) return;
     let fixed = new THREE.Vector3(...domain.boundsMin.map((x, a) => x + domain.anchor[a]*domain.L[a]));
     for (const point of [this.camera.position, this.camControls.target])
         point.sub(fixed).multiplyScalar(ratio).add(fixed);
+    if (turned) this.camControls.target.add(new THREE.Vector3(...turn.map((x, a) => domain.cameraScale*(x - this.followed_turn[a]))));
+    this.followed_turn = turn;
     this.camControls.update();
+}
+
+/** How far the point which the camera looks at should have moved by a given time, in scenes with a setting for that (see Solver.defaults.watch) */
+Trinity.prototype.turn_at = function(time)
+{
+    let moves = this.solver.settings.watch;
+    if (!moves || !moves.length) return [0.0, 0.0, 0.0];
+    let n = moves.findIndex(move => move[0] > time);
+    if (n == 0) return moves[0].slice(1);
+    if (n < 0) return moves[moves.length - 1].slice(1);
+    let [before, after] = [moves[n-1], moves[n]];
+    let [earlier, later] = [moves[n-2] || before, moves[n+1] || after];
+    let step = after[0] - before[0];
+    let f = (time - before[0])/step;
+    let slope = (p, q, a) => step*(q[a] - p[a])/(q[0] - p[0]);
+    return [1, 2, 3].map(a => (1.0 + f*f*(2.0*f - 3.0))*before[a] + f*f*(3.0 - 2.0*f)*after[a] + f*(1.0 - f)*((1.0 - f)*slope(earlier, after, a) - f*slope(before, later, a)));
 }
 
 
@@ -150,7 +170,7 @@ Trinity.prototype.get_state = function()
     let domain = this.solver.getShownDomain();
     let scale = this.followed_scale || 1.0;
     let fixed = domain.boundsMin.map((x, a) => x + domain.anchor[a]*domain.L[a]);
-    let initial = p => p.toArray().map((x, a) => fixed[a] + (x - fixed[a])/scale);
+    let initial = p => p.toArray().map((x, a) => fixed[a] + (x - fixed[a])/scale - ((p === this.camControls.target) ? this.followed_turn[a] : 0.0));
 
     let editor_state = {};
     for (const name of Trinity.program_names)
@@ -202,6 +222,7 @@ Trinity.prototype.load_state = function(state)
     this.update_projection();
     this.solver.restart();
     this.followed_scale = 1.0;
+    this.followed_turn = [0.0, 0.0, 0.0];
     this.camera.position.fromArray(C.pos);
     this.camControls.target.fromArray(C.tar);
     this.camControls.update();

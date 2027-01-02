@@ -163,7 +163,7 @@ Presets.add('Fireworks', {
         fragments: {
             bounces: false, seed: 4,
             display: { places: [[0.0, 0.0], [-75.0, 62.0], [75.0, -62.0]], until: 56.0, every: 1.25, heights: [215.0, 285.0], width: 0.9, smoke: 0.08, colors: COLORS },
-            points: { glow: 2.5, size: 0.45, cools: 0.0, spark_glow: 1.6, spark_size: 0.5, lasts: [0.4, 2.0], speed: 2.5, keeps: 0.25, drag: 2.5, falls: 3.0, drift: [0.8, 0.0, -0.6], glitter: 0.7 }
+            points: { glow: 1.3, size: 0.45, cools: 0.0, spark_glow: 0.7, spark_size: 0.45, lasts: [0.4, 2.0], speed: 2.5, keeps: 0.25, drag: 2.5, falls: 3.0, drift: [0.8, 0.0, -0.6], glitter: 0.7 }
         },
         structure: { city: 'new-york', width: 5200, voxel: 4.0, center: [-650.0, 2330.0] },
         channels: ['temperature', 'smoke', 'light', 'color']
@@ -173,7 +173,7 @@ Presets.add('Fireworks', {
         sky: 'atmosphere', skyColor: [0.80, 1.0, 1.35], sunColor: [1.0, 1.0, 1.0], sunPower: 0.0,
         sunLatitude: -7.5, lights: 0.55, sunLongitude: 190.0, turbidity: 3.0, clouds: 0.3, air: 0.6,
         ground: true, groundColor: [0.20, 0.20, 0.18],
-        tonemapper: 'filmic', exposure: 0.0, auto_exposure: true, highlights: 0.35, saturation: 1.15, contrast: 1.2, bloom: 0.12,
+        tonemapper: 'filmic', exposure: 9.5, auto_exposure: false, saturation: 1.15, contrast: 1.2, bloom: 0.10,
         show_bounds: false
     },
     parameters: {},
