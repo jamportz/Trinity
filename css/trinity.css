@@ -285,6 +285,11 @@ select option { background: var(--glass-deep); color: var(--etched); }
 #notification.visible { opacity: 1; visibility: visible; }
 #notification.error { color: var(--alarm); }
 
+#speed { left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(860px, calc(100% - 2*var(--margin))); max-height: calc(100% - 2*var(--margin)); overflow: auto; padding: 16px 20px; z-index: 6; }
+#speed h2 { margin: 0; font-size: 19px; font-weight: normal; }
+#speed pre { margin: 12px 0; white-space: pre-wrap; font: 13px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; -webkit-user-select: text; user-select: text; }
+#speed button { background: var(--groove); }
+
 .fatal-error { position: absolute; inset: 0; z-index: 9; display: grid; place-content: center; justify-items: start; gap: 12px; padding: 30px; background: var(--glass-deep); }
 .fatal-error h1 { margin: 0; font-size: 27px; font-weight: normal; }
 .fatal-error p { margin: 0; max-width: 56ch; color: var(--trinitite); }

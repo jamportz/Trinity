@@ -272,7 +272,8 @@ GUI.prototype.buildSettings = function()
     this.resolutionMenu = this.menu('Resolution', GUI.resolutions.map((r, n) => [r.name, n]).concat([['Custom', -1]]),
                                     () => trinity.quality_level, n => trinity.set_quality_level(n));
     this.facts = GUI.element('dl', { className: 'facts' });
-    detail.body.append(this.resolutionMenu.row, this.facts);
+    detail.body.append(this.resolutionMenu.row, this.facts,
+                       GUI.element('div', { className: 'buttons' }, GUI.element('button', { type: 'button', textContent: 'Test the speed', onclick: () => this.testSpeed() })));
 
     let simulation = this.section('Simulation');
     this.simulationControls = [
@@ -313,6 +314,33 @@ GUI.prototype.buildSettings = function()
     if (!GUI.small() && !GLU.handheld)
         scroll.append(GUI.element('div', { className: 'section' }, GUI.element('p', { className: 'note',
             textContent: 'Keys: space to pause, escape to restart, F to reset the view, H to hide everything, P to save a picture.' })));
+}
+
+/** Find out how long each part of the simulation takes on this machine (see js/speed.js), and show the results in front of everything else */
+GUI.prototype.testSpeed = async function()
+{
+    if (GUI.find('speed') || !trinity.is_ready()) return;
+    let results = GUI.element('pre');
+    let note = GUI.element('p', { className: 'note', textContent: 'This takes about 15 seconds.' });
+    let close = GUI.element('button', { type: 'button', textContent: 'Close', hidden: true, onclick: () => box.remove() });
+    let copy = GUI.element('button', { type: 'button', textContent: 'Copy', hidden: true, onclick: () => {
+        navigator.clipboard.writeText(results.textContent).then(() => { copy.textContent = 'Copied'; }, () => { getSelection().selectAllChildren(results); });
+    } });
+    let box = GUI.element('section', { id: 'speed', className: 'glass', 'aria-label': 'Speed test' }, [GUI.element('h2', { textContent: 'Speed test' }), note, results, GUI.element('div', { className: 'buttons' }, [copy, close])]);
+    GUI.find('container').append(box);
+    try
+    {
+        results.textContent = await SpeedTest.run(text => { results.textContent = text; });
+        note.textContent = 'A screenshot of this shows what to work on.';
+        copy.hidden = false;
+    }
+    catch (e)
+    {
+        console.error(e);
+        results.textContent = String(e.stack || e);
+        note.textContent = 'The test failed.';
+    }
+    close.hidden = false;
 }
 
 /** Read the declarations of the scene's own settings from its programs */
