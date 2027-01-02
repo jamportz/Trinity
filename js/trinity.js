@@ -494,6 +494,7 @@ Trinity.PACE = 12.0; // number of timesteps per second on screen, unless the sce
 Trinity.prototype.stepJobs = function*()
 {
     let started = performance.now();
+    this.interrupted = false;
     this.solver.ready_at = 0;
     this.unprepared = false;
     yield* this.solver.stepJobs();
@@ -508,7 +509,7 @@ Trinity.prototype.stepJobs = function*()
         return;
     }
     yield* this.renderer.lightJobs(this.solver);
-    this.measure_speed((this.solver.ready_at || performance.now()) - started);
+    if (!this.interrupted) this.measure_speed((this.solver.ready_at || performance.now()) - started);
 }
 
 /** Work for the GPU while nothing is moving: show what the scene looks like before the start, or add to the quality of the picture */
@@ -552,6 +553,7 @@ Trinity.prototype.measure_speed = function(milliseconds)
 {
     this.steps_timed = (this.steps_timed || 0) + 1;
     if (this.steps_timed <= 4) return; // (the first few are slow, while the driver finishes compiling the shaders)
+    if (this.step_time) milliseconds = Math.min(milliseconds, 3000.0*this.step_time + 30.0); // (the film should not slow down much because of a single delay)
     this.step_time = this.step_time ? 0.8*this.step_time + 0.2*milliseconds/1000.0 : milliseconds/1000.0;
     if (this.steps_timed > 16 && this.step_time > GUI.SLOWEST && this.automatic_quality && this.quality_level > 0)
     {
@@ -629,6 +631,8 @@ Trinity.prototype.runFrame = function()
 {
     if (this.terminated) return false;
     let now = performance.now();
+    if (this.solver.paused || now - (this.ran_at || now) > 500.0) this.interrupted = true; // (so the time taken by this step is not typical. The page may have been hidden)
+    this.ran_at = now;
     if (this.preparing === true && now - this.compile_started > 800.0)
     {
         this.preparing = 'slowly';
