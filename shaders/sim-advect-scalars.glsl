@@ -38,8 +38,9 @@ void kernel(in ivec3 X, out vec4 T_out)
         vec4 T = vec4(0.0);
         vec3 medium = vec3(0.0);
         vec3 mediumAlbedo = vec3(0.0);
-        initial_conditions(x*uDL, uL, uDL/float(uScale), v, T, medium, mediumAlbedo);
-        T_out = packFields(T, x.y*uDL);
+        vec3 wsP = worldPosition(x);
+        initial_conditions(wsP, uL, uDL/float(uScale), v, T, medium, mediumAlbedo);
+        T_out = packFields(T, wsP.y);
     #ifdef HAS_MEDIUM
         absorption_out = vec4(medium*(1.0 - mediumAlbedo), 0.0);
         scattering_out = vec4(medium*mediumAlbedo, 0.0);
@@ -52,12 +53,12 @@ void kernel(in ivec3 X, out vec4 T_out)
     if (uStarting)
     {
         // Evaluate the initial state of the explosion at this resolution too, rather than blowing up that of the coarse grid
-        vec3 wsP = p*uDLold, v = vec3(0.0);
+        vec3 L = uL*uDLold/uDL, wsP = GRID_CENTER*L + uDLold*trueScale(p), v = vec3(0.0);
         vec4 T = vec4(0.0);
         vec3 medium = vec3(0.0), mediumAlbedo = vec3(0.0);
         float pressure = airPressure(wsP.y), density = airDensity(wsP.y);
-        initial_conditions(wsP, vec3(uN)*uDLold, uDLold/float(uScale), v, T, medium, mediumAlbedo);
-        initial_blast(wsP, vec3(uN)*uDLold, uDLold/float(uScale), pressure, density, v, T);
+        initial_conditions(wsP, L, uDLold/float(uScale), v, T, medium, mediumAlbedo);
+        initial_blast(wsP, L, uDLold/float(uScale), pressure, density, v, T);
         T.r = pressure/(GAS_CONSTANT*density) - airTemperature(wsP.y);
         T_out = toHalf(packFields(T, wsP.y));
         return;

@@ -16,7 +16,7 @@ uniform sampler3D offsets1_sampler;
 uniform vec2  uBillowWeights;         // of the two sets of coordinates
 uniform vec3  uBillowShift0;
 uniform vec3  uBillowShift1;
-uniform float uBillowSize;            // size of the largest, in voxels of the coarse grid
+uniform float uBillowSize;            // size of the largest, in units of the smallest voxels of the coarse grid
 uniform float uBillowDepth;           // depth of the creases relative to that
 uniform float uBillowContrast;        // how much the parts which stick out have cooled, as a fraction of their temperature
 
@@ -34,13 +34,16 @@ vec3 billows(in vec3 uvw, out float deep, out float near, out vec3 outwards)
 
     // Look up the pattern closer to the surface. (If this used all of the height, each billow would have vertical sides. Without it, some would float in the air)
     vec3 x = uvw*vec3(uN);
+    vec3 size = voxelSize(x);
+    vec3 p = trueScale(x);
     float height = textureLod(height_sampler, uvw, 0.0).x;
-    float floor_ = x.y - height*surface.y; // (and how far is the surface above the floor of the domain?)
-    x -= 0.8*height*surface.xyz;
+    float floor_ = p.y - height*surface.y; // (and how far is the surface above the floor of the domain?)
+    p -= 0.8*height*surface.xyz;
+    x = inVoxels(p);
     vec4 offset0 = textureLod(offsets0_sampler, x/vec3(uN), 0.0);
     vec4 offset1 = textureLod(offsets1_sampler, x/vec3(uN), 0.0);
-    vec3 c0 = (x + offset0.xyz)/(8.0*uBillowSize) + uBillowShift0;
-    vec3 c1 = (x + offset1.xyz)/(8.0*uBillowSize) + uBillowShift1;
+    vec3 c0 = (p + offset0.xyz)/(8.0*uBillowSize) + uBillowShift0;
+    vec3 c1 = (p + offset1.xyz)/(8.0*uBillowSize) + uBillowShift1;
 
     // (where the sets overlap, old billows sink as new ones swell up. There is no point in details which are smaller than the voxels)
     vec2 lod = log2(16.0/(uBillowSize*float(uScale))) + vec2(offset0.w, offset1.w);
@@ -51,5 +54,5 @@ vec3 billows(in vec3 uvw, out float deep, out float near, out vec3 outwards)
     float shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize; // (on average, the surface stays where it was)
     shift = min(shift, 0.6*max(0.0, floor_)/max(0.25, surface.y));  // (creases should not go all the way through a layer of dust)
     deep *= surface.w*min(1.0, uBillowDepth);
-    return shift*surface.xyz/vec3(uN);
+    return shift*surface.xyz/(size*vec3(uN));
 }

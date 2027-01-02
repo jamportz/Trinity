@@ -21,13 +21,14 @@ float change(in vec3 uvw, in vec3 offset)
 void kernel(in ivec3 X, out vec4 fluence_out)
 {
     vec3 uvw = (vec3(X) + 0.5)/vec3(uFluenceN);
-    vec3 pos = uVolMin + uvw*uL;
+    vec3 pos = fromVolume(uvw);
 
     // This grid is too coarse to resolve how the light falls off below the surface of a dense cloud. Only the surface itself can be seen,
     // so find the light there instead
-    float h = uL.x/float(uFluenceN.x);
-    vec3 steepness = h*vec3(change(uvw, vec3(1.0, 0.0, 0.0)), change(uvw, vec3(0.0, 1.0, 0.0)), change(uvw, vec3(0.0, 0.0, 1.0)));
-    pos -= h*steepness*smoothstep(0.5, 2.0, length(steepness))/max(1.0e-6, length(steepness));
+    vec3 size = voxelSize(uvw*vec3(uN))*uDL*vec3(uN)/vec3(uFluenceN);
+    vec3 steepness = vec3(change(uvw, vec3(1.0, 0.0, 0.0)), change(uvw, vec3(0.0, 1.0, 0.0)), change(uvw, vec3(0.0, 0.0, 1.0)));
+    vec3 inwards = steepness/size/max(1.0e-9, length(steepness/size));
+    pos -= inwards/max(1.0e-9, length(inwards/size))*smoothstep(0.5, 2.0, length(size*steepness));
 
     // From far away, the light of a fireball comes from a small part of the view, which could often fall between a few wide cones. That would look like
     // beams sweeping around at random. So that part is found separately

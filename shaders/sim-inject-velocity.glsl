@@ -5,7 +5,7 @@ uniform sampler3D T_sampler;
 
 vec3 injected(in vec3 x)
 {
-    vec3 wsP = x*uDL;
+    vec3 wsP = worldPosition(x);
     vec3 v = sampleVelocity(V_sampler, x);
     if (collisionSDF(wsP, uTime, uL, uDL) < 0.0) return v;
     vec4 T = unpackFields(textureLod(T_sampler, x/vec3(uN), 0.0), wsP.y);

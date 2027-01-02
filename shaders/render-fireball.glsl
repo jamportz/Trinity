@@ -2,8 +2,6 @@
 
 uniform sampler3D emission_sampler;
 uniform int  uLevel;
-uniform vec3 uVolMin;
-uniform vec3 uL;
 uniform vec3 uDefault;       // where to assume that it is if there is none
 
 layout(location = 0) out vec4 center_out;
@@ -18,8 +16,10 @@ void main()
     for (int i=0; i<N.x; ++i)
     {
         vec3 emission = texelFetch(emission_sampler, ivec3(i, j, k), uLevel).rgb;
-        float w = dot(emission, vec3(0.2126, 0.7152, 0.0722));
-        vec3 x = uVolMin + (vec3(i, j, k) + 0.5)/vec3(N)*uL - uDefault;
+        vec3 uvw = (vec3(i, j, k) + 0.5)/vec3(N);
+        vec3 size = voxelSize(uvw*vec3(uN));
+        float w = size.x*size.y*size.z*dot(emission, vec3(0.2126, 0.7152, 0.0722));
+        vec3 x = fromVolume(uvw) - uDefault;
         sum += w*vec4(x, 1.0);
         spread += w*dot(x, x);
     }

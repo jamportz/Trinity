@@ -11,7 +11,7 @@ uniform float uBehind;             // and how long before that to draw it, as a 
 uniform sampler2D radiance_sampler;
 uniform sampler2D scene_sampler;   // the radiance of whatever is behind the gas, and its distance
 
-uniform float uVoxel;              // size of the finest voxels
+uniform float uVoxel;              // size of the finest voxels, where they are smallest
 uniform float uStepSize;           // in units of that
 uniform int   uShadowSteps;        // number of extra samples towards the sun at full resolution
 uniform float uAnisotropy;
@@ -20,16 +20,15 @@ uniform ivec3 uFluenceN;           // resolution of the table of indirect light
 // Where the gas which is now at some point will have got to in the current state, as an offset in texture coordinates
 vec3 drift(in vec3 uvw)
 {
-    if (uBehind <= 0.0) return vec3(0.0);
     vec3 offset = -uBehind*textureLod(motion_sampler, uvw, 0.0).xyz/vec3(uN);
     return -uBehind*textureLod(motion_sampler, uvw + offset, 0.0).xyz/vec3(uN);
 }
 
 // The table of sunlight is too coarse to contain the shadows which small features cast on each other. So the first part of the way from each point towards
 // the sun is done at full resolution instead. This is the length of that part,
-float nearby()
+float nearby(in vec3 uvw)
 {
-    return 0.75*uVoxel*(pow(1.8, float(uShadowSteps)) - 1.0)/0.8;
+    return 0.75*uVoxel*sizeAlong(uvw, uSunDir)*(pow(1.8, float(uShadowSteps)) - 1.0)/0.8;
 }
 
 // and the fraction of the light which gets through it
@@ -37,11 +36,11 @@ vec3 selfShadow(in vec3 pos, in float xi)
 {
     vec3 depth = vec3(0.0);
     float t = 0.0;
-    float dt = 0.75*uVoxel;
+    float dt = 0.75*uVoxel*sizeAlong(toVolume(pos), uSunDir);
     for (int n=0; n<uShadowSteps; ++n)
     {
         vec3 extinction, scattering, emission;
-        evaluateMedium((pos + (t + xi*dt)*uSunDir - uVolMin)/uL, extinction, scattering, emission);
+        evaluateMedium(toVolume(pos + (t + xi*dt)*uSunDir), extinction, scattering, emission);
         depth += dt*extinction;
         t += dt;
         dt *= 1.8;
@@ -55,7 +54,7 @@ float brightness(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0)
 // whatever is in the way close by, in the direction from which most of the light comes
 float shelter(in vec3 pos, in float xi)
 {
-    vec3 uvw = (pos - uVolMin)/uL;
+    vec3 uvw = toVolume(pos);
     float mean = brightness(uvw);
     vec2 e = vec2(1.0, 0.0);
     vec3 n = 1.0/vec3(uFluenceN);
@@ -63,14 +62,14 @@ float shelter(in vec3 pos, in float xi)
     float steepness = length(change);
     float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
     if (directed < 0.02) return 1.0;
-    vec3 dir = change/steepness;
+    vec3 dir = normalize(change/voxelSize(uvw*vec3(uN)));
     float depth = 0.0;
     float t = 0.0;
-    float dt = 1.2*uVoxel;
+    float dt = 1.2*uVoxel*sizeAlong(uvw, dir);
     for (int i=ZERO; i<4; ++i)
     {
         vec3 extinction, scattering, emission;
-        evaluateMedium((pos + (t + xi*dt)*dir - uVolMin)/uL, extinction, scattering, emission);
+        evaluateMedium(toVolume(pos + (t + xi*dt)*dir), extinction, scattering, emission);
         depth += dt*dot(extinction, vec3(1.0/3.0));
         t += dt;
         dt *= 2.0;
@@ -97,8 +96,8 @@ void main()
     {
         float phase = phaseFunction(dot(dir, uSunDir), uAnisotropy);
         float pixel = 1.4*uTanHalfFov/uResolution.y; // (there is no point in steps which are much smaller than this, relative to the distance)
-        float h = max(uStepSize*uVoxel, pixel*t0);
-        float hLight = uL.x/float(uLightN.x);
+        float h = max(uStepSize*uVoxel*sizeAlong(toVolume(pos + t0*dir), dir), pixel*t0);
+        float hLight = uDL*float(uN.x)/float(uLightN.x); // (where the voxels are smallest)
         bool building = (uJitter.x >= 0.0);
         vec2 random = building ? dithers() : vec2(rand(), rand());
         float offset = random.x;
@@ -110,16 +109,17 @@ void main()
         vec3 sunlit = vec3(0.0), skylit = vec3(0.0), chosen = vec3(0.0);
         float total = 0.0;
         float dice = random.y;
-        vec3 towardsSun = nearby()*uSunDir;
         for (int n=ZERO; n<1024; ++n)
         {
             if (t >= t1) break;
 
             // Take large steps through empty space
-            vec3 uvw = (pos + t*dir - uVolMin)/uL;
+            vec3 uvw = toVolume(pos + t*dir);
+            float size = sizeAlong(uvw, dir);
             if (textureLod(extinction_sampler, uvw, 3.0).a < 1.0e-5)
             {
-                t += 3.0*hLight;
+                t += 3.0*hLight*size;
+                h = max(uStepSize*uVoxel*size, pixel*t);
                 dt = h*(building ? offset : rand());
                 continue;
             }
@@ -131,10 +131,12 @@ void main()
             dt = min(dt, t1 - t);
             float xi = building ? offset : rand();
             vec3 p = pos + (t + xi*dt)*dir;
-            uvw = (p - uVolMin)/uL;
-            vec3 moved = drift(uvw);
-            uvw += moved;
-            p += moved*uL;
+            uvw = toVolume(p);
+            if (uBehind > 0.0)
+            {
+                uvw += drift(uvw);
+                p = fromVolume(uvw);
+            }
             vec3 extinction, scattering, emission;
             evaluateMedium(uvw, extinction, scattering, emission);
             float hidden = crevice;
@@ -146,7 +148,7 @@ void main()
                 L += weight*emission;
                 if (max(scattering.x, max(scattering.y, scattering.z)) > 0.0)
                 {
-                    vec3 sun = weight*scattering*phase*uSunLight*sunTransmittance(p + towardsSun);
+                    vec3 sun = weight*scattering*phase*uSunLight*sunTransmittance(p + nearby(uvw)*uSunDir);
                     vec3 sky = weight*scattering*uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb*exp(-1.5*hidden)/(4.0*PI_);
                     sunlit += sun;
                     skylit += sky;
@@ -162,7 +164,7 @@ void main()
                 if (max(Tr.x, max(Tr.y, Tr.z)) < 0.005) { Tr = vec3(0.0); break; }
             }
             t += dt;
-            h = max(uStepSize*uVoxel, pixel*t);
+            h = max(uStepSize*uVoxel*size, pixel*t);
 
             // Take smaller steps through dense regions to resolve their surfaces, and larger ones once most of the light is blocked
             dt = h*clamp(0.6/max(1.0e-6, density*h), 0.3, 1.0)*mix(3.0, 1.0, max(Tr.x, max(Tr.y, Tr.z)));

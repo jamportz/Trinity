@@ -167,7 +167,7 @@ void kernel(in ivec3 X, out vec4 T_out)
     vec3 scattering = entered ? texelFetch(scattering1_sampler, X, 0).rgb : correct(scattering_sampler, scattering1_sampler, X, x, back, forward).rgb;
 #endif
 
-    vec3 wsP = x*uDL;
+    vec3 wsP = worldPosition(x);
     float dL = uDL/float(uScale);
 #ifdef RECORD_HEATING
     heating_out = vec4(0.0);

@@ -5,7 +5,7 @@
 uniform vec3  uVolMin;       // world-space bounds of the volume
 uniform vec3  uVolMax;
 uniform vec3  uL;            // world-space extents of the volume
-uniform float uDL;           // voxel size of the velocity grid
+uniform float uDL;           // size of the (smallest) voxels of the velocity grid
 uniform ivec3 uN;            // resolution of the velocity grid
 uniform float uTime;
 

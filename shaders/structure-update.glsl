@@ -59,7 +59,7 @@ bool solid(in ivec3 X) { return X.y < lowest(X.xz) || fetchState(X).r > 0.0; }
 vec3 groundPosition(in ivec3 X) { return (vec3(X) + 0.5 - vec3(0.5, 0.0, 0.5)*vec3(uStructureN))*uStructureH; }
 
 // Position within the domain of the gas, in voxel units
-vec3 gasPosition(in ivec3 X) { return groundPosition(X)/uDL + vec3(0.5, 0.0, 0.5)*vec3(uN); }
+vec3 gasPosition(in ivec3 X) { return inVoxels(groundPosition(X)/uDL); }
 
 bool inGas(in vec3 x) { return all(greaterThan(x, vec3(0.0))) && all(lessThan(x, vec3(uN))); }
 
@@ -149,7 +149,7 @@ float pressureAt(in ivec3 X, in vec3 x, out float acting)
     vec4 a, b;
     ivec3 G = clamp(ivec3(x), ivec3(0), uN - 1);
     toPrimitive(fetchFloat(U0_sampler, G), fetchFloat(U1_sampler, G), a, b);
-    return uPeak*(abs(b.x - airPressure(x.y*uDL)) + 0.5*a.x*dot(v, v));
+    return uPeak*(abs(b.x - airPressure(heightAt(x.y))) + 0.5*a.x*dot(v, v));
 }
 
 // (Changes can be smaller than an 8 bit texture can represent, so round up or down at random)

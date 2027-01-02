@@ -22,6 +22,12 @@ uniform float uVorticityScale;
 uniform float uImplicit;            // fraction of the force applied at the end of the step
 uniform float uMomentumKept;        // fraction of the velocity left after drag
 
+#ifdef AMBIENT_INFLOW
+bool entered(in vec3 p) { return any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(uN))); } // (see sim-advect-velocity.glsl)
+#else
+bool entered(in vec3 p) { return false; }
+#endif
+
 #define FETCH(i, j, k, C) texelFetch(V_sampler, clamp(q + ivec3(i, j, k), ivec3(0), uN - 1), 0).C
 
 // Each component has its own macro-generated function, since each lives at different points
@@ -33,6 +39,7 @@ float NAME(in vec3 x)                                                           
     vec3 forward = textureLod(forward_sampler, x*invN, 0.0).xyz;                                        \
     float v0  = textureLod(V_sampler,  (x + OFFSET)*invN, 0.0).C;                                       \
     float v1  = textureLod(V1_sampler, (x + OFFSET)*invN, 0.0).C;                                       \
+    if (entered(x + back)) return v1;                                                                   \
     float v0r = textureLod(V1_sampler, (x + forward + OFFSET)*invN, 0.0).C;                             \
     float v = v1 + 0.5*(v0 - v0r);                                                                      \
     /* limit to the range of the values interpolated by the first stage, which guarantees stability */  \
@@ -53,13 +60,15 @@ vec3 acceleration(in vec3 x)
     vec3 uvw = x*invN;
     vec3 v = sampleVelocity(V1_sampler, x);
     float P = uDL*fetchFloat(P_sampler, clamp(ivec3(x), ivec3(0), uN - 1)).x;
-    vec4 T = unpackFields(textureLod(T_sampler, uvw, 0.0), x.y*uDL);
+    vec3 wsP = worldPosition(x);
+    vec3 size = voxelSize(x);
+    vec4 T = unpackFields(textureLod(T_sampler, uvw, 0.0), wsP.y);
 #ifdef HAS_MEDIUM
     vec3 medium = textureLod(absorption_sampler, uvw, 0.0).rgb + textureLod(scattering_sampler, uvw, 0.0).rgb;
 #else
     vec3 medium = vec3(0.0);
 #endif
-    vec3 f = externalForces(x*uDL, uTime, uL, uDL, v, P, T, medium);
+    vec3 f = externalForces(wsP, uTime, uL, uDL, v, P, T, medium);
 
     // Vorticity confinement pushes the flow around regions of concentrated vorticity, to counteract their decay:
     //   "Visual Simulation of Smoke", Fedkiw, Stam & Jensen (2001)
@@ -68,11 +77,11 @@ vec3 acceleration(in vec3 x)
         vec3 w = textureLod(W_sampler, uvw, 0.0).xyz;
         vec3 eta = vec3(textureLod(W_sampler, uvw + vec3(invN.x, 0.0, 0.0), 0.0).w - textureLod(W_sampler, uvw - vec3(invN.x, 0.0, 0.0), 0.0).w,
                         textureLod(W_sampler, uvw + vec3(0.0, invN.y, 0.0), 0.0).w - textureLod(W_sampler, uvw - vec3(0.0, invN.y, 0.0), 0.0).w,
-                        textureLod(W_sampler, uvw + vec3(0.0, 0.0, invN.z), 0.0).w - textureLod(W_sampler, uvw - vec3(0.0, 0.0, invN.z), 0.0).w);
+                        textureLod(W_sampler, uvw + vec3(0.0, 0.0, invN.z), 0.0).w - textureLod(W_sampler, uvw - vec3(0.0, 0.0, invN.z), 0.0).w)/size;
         vec3 confinement = cross(eta/(length(eta) + 1.0e-6), w);
 #ifdef SI_UNITS
         // dimensionally consistent form, so that the scale is a pure number independent of resolution and timestep
-        confinement *= uVorticityScale*uDL*min(length(w), 0.5/uDt);
+        confinement *= uVorticityScale*uDL*size*min(length(w), 0.5/uDt);
 #else
         // (scenes in arbitrary units can ask for more than is stable, so never speed up by more than 2% at a time)
         confinement *= uVorticityScale*uDL;

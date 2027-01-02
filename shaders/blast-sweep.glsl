@@ -15,9 +15,8 @@ uniform floatSampler3D U1_sampler;
 #ifdef HAS_COLLIDER
 uniform sampler3D aperture_sampler;
 #endif
-uniform float uH;            // voxel size before this substep
+uniform float uH;            // size of the (smallest) voxels before this substep
 uniform float uHnew;         // and after it
-uniform vec3  uAnchor;       // fixed point of the expansion, as a fraction of the domain
 uniform float uStrong;       // how strong is the shock wave, from zero to one?
 
 #if AXIS == 0
@@ -42,18 +41,25 @@ const vec4 MIRROR = vec4(1.0, -1.0, 1.0, 1.0);
 #if AXIS == 1
 vec3 air;  // (temperature, pressure, lapse rate) of the undisturbed air at the center of the current voxel
 
-// Density and pressure of the undisturbed air, k voxels above the center of the current one. This is accurate to third order, so that
+// Density and pressure of the undisturbed air, at the given height above the center of the current voxel. This is accurate to third order, so that
 // both neighbors of a face agree on the values there.
-vec2 background(in float k)
+vec2 background(in float z)
 {
-    float a = -uGravity*k*uH/(GAS_CONSTANT*air.x);
-    float b = -air.z*k*uH/air.x;
+    float a = -uGravity*z/(GAS_CONSTANT*air.x);
+    float b = -air.z*z/air.x;
     float pressure = air.y*(1.0 + a*(1.0 + 0.5*(a - b)*(1.0 + (a - 2.0*b)/3.0)));
     return vec2(pressure/(GAS_CONSTANT*air.x*(1.0 + b)), pressure);
 }
 #else
-vec2 background(in float k) { return vec2(0.0); }
+vec2 background(in float z) { return vec2(0.0); }
 #endif
+
+// Distance to a point k voxels further along the axis than the center of voxel X
+float ahead(in ivec3 X, in float k)
+{
+    vec3 x = vec3(X) + 0.5;
+    return uH*ALONG(trueScale(x + k*vec3(E)) - trueScale(x));
+}
 
 #ifdef AMBIENT_INFLOW
 // Passive scalars of the undisturbed gas beyond the sides of the domain
@@ -63,7 +69,8 @@ vec3 outsideScalars(in ivec3 X)
     vec4 T = vec4(0.0);
     vec3 medium = vec3(0.0);
     vec3 mediumAlbedo = vec3(0.0);
-    initial_conditions((vec3(X) + 0.5)*uH, vec3(uN)*uH, uH, v, T, medium, mediumAlbedo);
+    vec3 L = uL*uH/uDL;
+    initial_conditions(GRID_CENTER*L + uH*trueScale(vec3(X) + 0.5), L, uH, v, T, medium, mediumAlbedo);
     return T.gba;
 }
 #endif
@@ -85,7 +92,7 @@ bool fetchState(in ivec3 X, in int k, out vec4 a, out vec4 b)
     if (outside) b.yzw = outsideScalars(X + k*E);
 #endif
 #if AXIS == 1
-    vec2 B = background(float(i - ALONG(X)));
+    vec2 B = background(ahead(X, float(i - ALONG(X))));
     a.x -= B.x;
     b.x -= B.y;
 #endif
@@ -105,12 +112,12 @@ vec4 limitedSlope(in vec4 left, in vec4 right)
 }
 
 // Reconstruct the state at the faces of a voxel (which is k voxels from the current one) half way through the substep
-void reconstruct(in float k, in vec4 aL, in vec4 a, in vec4 aR, in vec4 bL, in vec4 b, in vec4 bR, in float c,
+void reconstruct(in ivec3 X, in float k, in vec4 aL, in vec4 a, in vec4 aR, in vec4 bL, in vec4 b, in vec4 bR, in float c,
                  out vec4 aMinus, out vec4 aPlus, out vec4 bMinus, out vec4 bPlus)
 {
-    vec2 B = background(k);
-    vec2 BMinus = background(k - 0.5);
-    vec2 BPlus = background(k + 0.5);
+    vec2 B = background(ahead(X, k));
+    vec2 BMinus = background(ahead(X, k - 0.5));
+    vec2 BPlus = background(ahead(X, k + 0.5));
     vec2 dB = BPlus - BMinus;
     vec4 da = limitedSlope(a - aL, aR - a);
     vec4 db = limitedSlope(b - bL, bR - b);
@@ -182,7 +189,7 @@ void flux(in vec4 aL, in vec4 bL, in vec4 aR, in vec4 bR, in float w, in float p
 void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 {
 #if AXIS == 1
-    float height = (float(X.y) + 0.5)*uH;
+    float height = uH*trueScale(vec3(X) + 0.5).y;
     air = vec3(airTemperature(height), airPressure(height), (airTemperature(height) > STRATOSPHERE) ? uLapseRate : 0.0);
 #endif
     vec4 a[5];
@@ -200,33 +207,35 @@ void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
     if (solid[1]) { a[1] = MIRROR*a[2]; b[1] = b[2]; a[0] = MIRROR*a[3]; b[0] = b[3]; }
     else if (solid[0]) { a[0] = MIRROR*a[1]; b[0] = b[1]; }
 
+    vec3 x = vec3(X) + 0.5;
+    float size = ALONG(voxelSize(x));
     float c = uDt/uH;
     vec4 am1, ap1, bm1, bp1, am2, ap2, bm2, bp2, am3, ap3, bm3, bp3;
-    reconstruct(-1.0, a[0], a[1], a[2], b[0], b[1], b[2], c, am1, ap1, bm1, bp1);
-    reconstruct( 0.0, a[1], a[2], a[3], b[1], b[2], b[3], c, am2, ap2, bm2, bp2);
-    reconstruct( 1.0, a[2], a[3], a[4], b[2], b[3], b[4], c, am3, ap3, bm3, bp3);
+    reconstruct(X, -1.0, a[0], a[1], a[2], b[0], b[1], b[2], c/ALONG(voxelSize(x - vec3(E))), am1, ap1, bm1, bp1);
+    reconstruct(X,  0.0, a[1], a[2], a[3], b[1], b[2], b[3], c/size, am2, ap2, bm2, bp2);
+    reconstruct(X,  1.0, a[2], a[3], a[4], b[2], b[3], b[4], c/ALONG(voxelSize(x + vec3(E))), am3, ap3, bm3, bp3);
 
     // Speed of the faces, as the domain expands
     float hubble = (uHnew - uH)/uDt;
-    float position = float(ALONG(X)) - ALONG(uAnchor)*float(ALONG(uN));
     vec4 FL0, FL1, FR0, FR1;
-    vec2 BL = background(-0.5);
-    vec2 BR = background(0.5);
-    flux(ap1, bp1, am2, bm2, hubble*position, BL.y, FL0, FL1);
-    flux(ap2, bp2, am3, bm3, hubble*(position + 1.0), BR.y, FR0, FR1);
+    vec2 BL = background(ahead(X, -0.5));
+    vec2 BR = background(ahead(X, 0.5));
+    flux(ap1, bp1, am2, bm2, hubble*ALONG(trueScale(vec3(X))), BL.y, FL0, FL1);
+    flux(ap2, bp2, am3, bm3, hubble*ALONG(trueScale(vec3(X + E))), BR.y, FR0, FR1);
 
     vec4 U0, U1;
     vec2 B = background(0.0);
+    float dt = uDt/size;
     a[2].x += B.x;
     b[2].x += B.y;
     toConserved(a[2], b[2], U0, U1);
     if (!solid[2])
     {
-        U0 = (uH*U0 - uDt*(FR0 - FL0))/uHnew;
-        U1 = (uH*U1 - uDt*(FR1 - FL1))/uHnew;
+        U0 = (uH*U0 - dt*(FR0 - FL0))/uHnew;
+        U1 = (uH*U1 - dt*(FR1 - FL1))/uHnew;
 
         // (the work done against gravity, apart from that due to buoyancy, see blast-sources.glsl)
-        U1.x += uDt*0.5*(am2.y + ap2.y)*(BR.y - BL.y)/uHnew;
+        U1.x += dt*0.5*(am2.y + ap2.y)*(BR.y - BL.y)/uHnew;
 
         // Guard against negative pressure
         float kinetic = 0.5*dot(U0.yzw, U0.yzw)/max(U0.x, 1.0e-4);

@@ -2,7 +2,7 @@
 
 void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 {
-    vec3 wsP = (vec3(X) + 0.5)*uDL;
+    vec3 wsP = worldPosition(vec3(X) + 0.5);
     vec3 v = vec3(0.0);
     vec4 T = vec4(0.0);
     vec3 medium = vec3(0.0);

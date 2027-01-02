@@ -21,9 +21,8 @@ uniform ivec3 uFluenceN;
 // is only the surface, which is not shaded by the gas below it. So there is an upper limit to this
 const float THICKEST = 1.0;
 
-float thickness(in vec3 x)
+float thickness(in vec3 x, in float voxel)
 {
-    float voxel = uDL/float(uScale);
     if (uHasLook)
     {
         vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
@@ -34,19 +33,23 @@ float thickness(in vec3 x)
     return min(THICKEST, voxel*dot(textureLod(extinction_sampler, x/vec3(uN), 0.0).rgb, vec3(1.0/3.0)));
 }
 
-// Optical depth over the first part of the way from a point in some direction. The steps get longer with distance, by the given factor
+// Optical depth over the first part of the way from a point in some direction. The steps are given in voxels, and get longer with distance by the given factor
 float depthTowards(in vec3 x, in vec3 dir, in int steps, in float first, in float growth, out float range)
 {
+    vec3 through = dir/voxelSize(x);
+    float voxel = 1.0/length(through);
+    through *= voxel/float(uScale);
+    voxel *= uDL/float(uScale);
     float depth = 0.0;
     float t = 0.0;
     float dt = first;
     for (int n=ZERO; n<steps; ++n)
     {
-        depth += dt*thickness(x + (t + 0.5*dt)*dir/float(uScale));
+        depth += dt*thickness(x + (t + 0.5*dt)*through, voxel);
         t += dt;
         dt *= growth;
     }
-    range = t*uDL/float(uScale);
+    range = t*voxel;
     return depth;
 }
 
@@ -64,7 +67,7 @@ float shelter(in vec3 uvw, in vec3 x)
     float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
     if (directed < 0.02) return 1.0;
     float range;
-    float depth = depthTowards(x, change/steepness, 4, 1.2, 2.0, range);
+    float depth = depthTowards(x, normalize(change/voxelSize(x)), 4, 1.2, 2.0, range);
     return mix(1.0, 0.15 + 1.6*exp(-0.35*depth), 0.8*directed);
 }
 
@@ -76,14 +79,14 @@ void kernel(in ivec3 X, out vec4 look_out)
     if (textureLod(extinction_sampler, uvw, 2.0).a <= 0.0) return; // (there is nothing anywhere near here)
 
     // Is this hidden from the camera by the rest of the cloud? Then there is no need for all the detail
-    vec3 pos = uVolMin + uvw*uL;
+    vec3 pos = fromVolume(uvw);
     vec3 view = normalize(uCamPos - pos);
-    float h = uL.x/float(uLightN.x);
+    float h = lightVoxel(uvw);
     float cover = 0.0;
     for (int n=ZERO; n<3; ++n)
     {
         float size = exp2(float(n));
-        cover += h*size*dot(textureLod(extinction_sampler, uvw + h*(1.5*size - 0.25)*view/uL, float(n)).rgb, vec3(1.0/3.0));
+        cover += h*size*dot(textureLod(extinction_sampler, toVolume(pos + h*(1.5*size - 0.25)*view), float(n)).rgb, vec3(1.0/3.0));
     }
     bool hidden = (cover > 7.0);
 

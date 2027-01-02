@@ -89,7 +89,7 @@ uniform sampler3D offsets1_sampler;
 uniform vec2  uBillowWeights;         // of the two sets of coordinates
 uniform vec3  uBillowShift0;
 uniform vec3  uBillowShift1;
-uniform float uBillowSize;            // size of the largest, in voxels of the coarse grid
+uniform float uBillowSize;            // size of the largest, in units of the smallest voxels of the coarse grid
 uniform float uBillowDepth;           // depth of the creases relative to that
 uniform float uBillowContrast;        // how much the parts which stick out have cooled, as a fraction of their temperature
 
@@ -107,13 +107,16 @@ vec3 billows(in vec3 uvw, out float deep, out float near, out vec3 outwards)
 
     // Look up the pattern closer to the surface. (If this used all of the height, each billow would have vertical sides. Without it, some would float in the air)
     vec3 x = uvw*vec3(uN);
+    vec3 size = voxelSize(x);
+    vec3 p = trueScale(x);
     float height = textureLod(height_sampler, uvw, 0.0).x;
-    float floor_ = x.y - height*surface.y; // (and how far is the surface above the floor of the domain?)
-    x -= 0.8*height*surface.xyz;
+    float floor_ = p.y - height*surface.y; // (and how far is the surface above the floor of the domain?)
+    p -= 0.8*height*surface.xyz;
+    x = inVoxels(p);
     vec4 offset0 = textureLod(offsets0_sampler, x/vec3(uN), 0.0);
     vec4 offset1 = textureLod(offsets1_sampler, x/vec3(uN), 0.0);
-    vec3 c0 = (x + offset0.xyz)/(8.0*uBillowSize) + uBillowShift0;
-    vec3 c1 = (x + offset1.xyz)/(8.0*uBillowSize) + uBillowShift1;
+    vec3 c0 = (p + offset0.xyz)/(8.0*uBillowSize) + uBillowShift0;
+    vec3 c1 = (p + offset1.xyz)/(8.0*uBillowSize) + uBillowShift1;
 
     // (where the sets overlap, old billows sink as new ones swell up. There is no point in details which are smaller than the voxels)
     vec2 lod = log2(16.0/(uBillowSize*float(uScale))) + vec2(offset0.w, offset1.w);
@@ -124,7 +127,7 @@ vec3 billows(in vec3 uvw, out float deep, out float near, out vec3 outwards)
     float shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize; // (on average, the surface stays where it was)
     shift = min(shift, 0.6*max(0.0, floor_)/max(0.25, surface.y));  // (creases should not go all the way through a layer of dust)
     deep *= surface.w*min(1.0, uBillowDepth);
-    return shift*surface.xyz/vec3(uN);
+    return shift*surface.xyz/(size*vec3(uN));
 }
 `,
 
@@ -199,7 +202,7 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 T_out)
     }
     v *= vec3(greaterThan(X + uOpenLo, ivec3(0))); // no flow through walls
 
-    float height = (float(X.y) + 0.5)*uDL;
+    float height = heightAt(float(X.y) + 0.5);
     float temperature = b.x/(GAS_CONSTANT*a.x);
     float squeezed = pow(b.x/airPressure(height), (GAMMA - 1.0)/GAMMA);
     if (uRemoveSound) { temperature /= squeezed; squeezed = 1.0; }
@@ -213,7 +216,7 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 T_out)
 
 void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 {
-    vec3 wsP = (vec3(X) + 0.5)*uDL;
+    vec3 wsP = worldPosition(vec3(X) + 0.5);
     vec3 v = vec3(0.0);
     vec4 T = vec4(0.0);
     vec3 medium = vec3(0.0);
@@ -236,7 +239,7 @@ void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 {
     vec4 a, b;
     toPrimitive(fetchFloat(U0_sampler, X), fetchFloat(U1_sampler, X), a, b);
-    vec3 wsP = (vec3(X) + 0.5)*uDL;
+    vec3 wsP = worldPosition(vec3(X) + 0.5);
     if (collisionSDF(wsP, uTime, uL, uDL) >= 0.0)
     {
         float ambient = airTemperature(wsP.y);
@@ -265,7 +268,8 @@ void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 
 'blast-speed': `
 // For each row of voxels along z: the highest speed at which anything can travel, which limits the timestep, and the highest pressure relative
-// to the undisturbed air. (This is written to a 2D image, to be read back by the CPU)
+// to the undisturbed air. (This is written to a 2D image, to be read back by the CPU). Where the voxels are larger it takes longer to cross them, so
+// the speed is divided by their size relative to the smallest
 
 uniform floatSampler3D U0_sampler;
 uniform floatSampler3D U1_sampler;
@@ -280,11 +284,11 @@ void main()
     {
         vec4 a, b;
         toPrimitive(fetchFloat(U0_sampler, ivec3(ij, k)), fetchFloat(U1_sampler, ivec3(ij, k)), a, b);
-        vec3 v = abs(a.yzw);
-        speed = max(speed, max(v.x, max(v.y, v.z)) + sqrt(GAMMA*b.x/a.x));
+        vec3 v = (abs(a.yzw) + sqrt(GAMMA*b.x/a.x))/voxelSize(vec3(ij, k) + 0.5);
+        speed = max(speed, max(v.x, max(v.y, v.z)));
         pressure = max(pressure, b.x);
     }
-    speed_out = vec4(speed, pressure - airPressure((float(ij.y) + 0.5)*uDL), 0.0, 1.0);
+    speed_out = vec4(speed, pressure - airPressure(heightAt(float(ij.y) + 0.5)), 0.0, 1.0);
 }
 `,
 
@@ -306,9 +310,8 @@ uniform floatSampler3D U1_sampler;
 #ifdef HAS_COLLIDER
 uniform sampler3D aperture_sampler;
 #endif
-uniform float uH;            // voxel size before this substep
+uniform float uH;            // size of the (smallest) voxels before this substep
 uniform float uHnew;         // and after it
-uniform vec3  uAnchor;       // fixed point of the expansion, as a fraction of the domain
 uniform float uStrong;       // how strong is the shock wave, from zero to one?
 
 #if AXIS == 0
@@ -333,18 +336,25 @@ const vec4 MIRROR = vec4(1.0, -1.0, 1.0, 1.0);
 #if AXIS == 1
 vec3 air;  // (temperature, pressure, lapse rate) of the undisturbed air at the center of the current voxel
 
-// Density and pressure of the undisturbed air, k voxels above the center of the current one. This is accurate to third order, so that
+// Density and pressure of the undisturbed air, at the given height above the center of the current voxel. This is accurate to third order, so that
 // both neighbors of a face agree on the values there.
-vec2 background(in float k)
+vec2 background(in float z)
 {
-    float a = -uGravity*k*uH/(GAS_CONSTANT*air.x);
-    float b = -air.z*k*uH/air.x;
+    float a = -uGravity*z/(GAS_CONSTANT*air.x);
+    float b = -air.z*z/air.x;
     float pressure = air.y*(1.0 + a*(1.0 + 0.5*(a - b)*(1.0 + (a - 2.0*b)/3.0)));
     return vec2(pressure/(GAS_CONSTANT*air.x*(1.0 + b)), pressure);
 }
 #else
-vec2 background(in float k) { return vec2(0.0); }
+vec2 background(in float z) { return vec2(0.0); }
 #endif
+
+// Distance to a point k voxels further along the axis than the center of voxel X
+float ahead(in ivec3 X, in float k)
+{
+    vec3 x = vec3(X) + 0.5;
+    return uH*ALONG(trueScale(x + k*vec3(E)) - trueScale(x));
+}
 
 #ifdef AMBIENT_INFLOW
 // Passive scalars of the undisturbed gas beyond the sides of the domain
@@ -354,7 +364,8 @@ vec3 outsideScalars(in ivec3 X)
     vec4 T = vec4(0.0);
     vec3 medium = vec3(0.0);
     vec3 mediumAlbedo = vec3(0.0);
-    initial_conditions((vec3(X) + 0.5)*uH, vec3(uN)*uH, uH, v, T, medium, mediumAlbedo);
+    vec3 L = uL*uH/uDL;
+    initial_conditions(GRID_CENTER*L + uH*trueScale(vec3(X) + 0.5), L, uH, v, T, medium, mediumAlbedo);
     return T.gba;
 }
 #endif
@@ -376,7 +387,7 @@ bool fetchState(in ivec3 X, in int k, out vec4 a, out vec4 b)
     if (outside) b.yzw = outsideScalars(X + k*E);
 #endif
 #if AXIS == 1
-    vec2 B = background(float(i - ALONG(X)));
+    vec2 B = background(ahead(X, float(i - ALONG(X))));
     a.x -= B.x;
     b.x -= B.y;
 #endif
@@ -396,12 +407,12 @@ vec4 limitedSlope(in vec4 left, in vec4 right)
 }
 
 // Reconstruct the state at the faces of a voxel (which is k voxels from the current one) half way through the substep
-void reconstruct(in float k, in vec4 aL, in vec4 a, in vec4 aR, in vec4 bL, in vec4 b, in vec4 bR, in float c,
+void reconstruct(in ivec3 X, in float k, in vec4 aL, in vec4 a, in vec4 aR, in vec4 bL, in vec4 b, in vec4 bR, in float c,
                  out vec4 aMinus, out vec4 aPlus, out vec4 bMinus, out vec4 bPlus)
 {
-    vec2 B = background(k);
-    vec2 BMinus = background(k - 0.5);
-    vec2 BPlus = background(k + 0.5);
+    vec2 B = background(ahead(X, k));
+    vec2 BMinus = background(ahead(X, k - 0.5));
+    vec2 BPlus = background(ahead(X, k + 0.5));
     vec2 dB = BPlus - BMinus;
     vec4 da = limitedSlope(a - aL, aR - a);
     vec4 db = limitedSlope(b - bL, bR - b);
@@ -473,7 +484,7 @@ void flux(in vec4 aL, in vec4 bL, in vec4 aR, in vec4 bR, in float w, in float p
 void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 {
 #if AXIS == 1
-    float height = (float(X.y) + 0.5)*uH;
+    float height = uH*trueScale(vec3(X) + 0.5).y;
     air = vec3(airTemperature(height), airPressure(height), (airTemperature(height) > STRATOSPHERE) ? uLapseRate : 0.0);
 #endif
     vec4 a[5];
@@ -491,33 +502,35 @@ void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
     if (solid[1]) { a[1] = MIRROR*a[2]; b[1] = b[2]; a[0] = MIRROR*a[3]; b[0] = b[3]; }
     else if (solid[0]) { a[0] = MIRROR*a[1]; b[0] = b[1]; }
 
+    vec3 x = vec3(X) + 0.5;
+    float size = ALONG(voxelSize(x));
     float c = uDt/uH;
     vec4 am1, ap1, bm1, bp1, am2, ap2, bm2, bp2, am3, ap3, bm3, bp3;
-    reconstruct(-1.0, a[0], a[1], a[2], b[0], b[1], b[2], c, am1, ap1, bm1, bp1);
-    reconstruct( 0.0, a[1], a[2], a[3], b[1], b[2], b[3], c, am2, ap2, bm2, bp2);
-    reconstruct( 1.0, a[2], a[3], a[4], b[2], b[3], b[4], c, am3, ap3, bm3, bp3);
+    reconstruct(X, -1.0, a[0], a[1], a[2], b[0], b[1], b[2], c/ALONG(voxelSize(x - vec3(E))), am1, ap1, bm1, bp1);
+    reconstruct(X,  0.0, a[1], a[2], a[3], b[1], b[2], b[3], c/size, am2, ap2, bm2, bp2);
+    reconstruct(X,  1.0, a[2], a[3], a[4], b[2], b[3], b[4], c/ALONG(voxelSize(x + vec3(E))), am3, ap3, bm3, bp3);
 
     // Speed of the faces, as the domain expands
     float hubble = (uHnew - uH)/uDt;
-    float position = float(ALONG(X)) - ALONG(uAnchor)*float(ALONG(uN));
     vec4 FL0, FL1, FR0, FR1;
-    vec2 BL = background(-0.5);
-    vec2 BR = background(0.5);
-    flux(ap1, bp1, am2, bm2, hubble*position, BL.y, FL0, FL1);
-    flux(ap2, bp2, am3, bm3, hubble*(position + 1.0), BR.y, FR0, FR1);
+    vec2 BL = background(ahead(X, -0.5));
+    vec2 BR = background(ahead(X, 0.5));
+    flux(ap1, bp1, am2, bm2, hubble*ALONG(trueScale(vec3(X))), BL.y, FL0, FL1);
+    flux(ap2, bp2, am3, bm3, hubble*ALONG(trueScale(vec3(X + E))), BR.y, FR0, FR1);
 
     vec4 U0, U1;
     vec2 B = background(0.0);
+    float dt = uDt/size;
     a[2].x += B.x;
     b[2].x += B.y;
     toConserved(a[2], b[2], U0, U1);
     if (!solid[2])
     {
-        U0 = (uH*U0 - uDt*(FR0 - FL0))/uHnew;
-        U1 = (uH*U1 - uDt*(FR1 - FL1))/uHnew;
+        U0 = (uH*U0 - dt*(FR0 - FL0))/uHnew;
+        U1 = (uH*U1 - dt*(FR1 - FL1))/uHnew;
 
         // (the work done against gravity, apart from that due to buoyancy, see blast-sources.glsl)
-        U1.x += uDt*0.5*(am2.y + ap2.y)*(BR.y - BL.y)/uHnew;
+        U1.x += dt*0.5*(am2.y + ap2.y)*(BR.y - BL.y)/uHnew;
 
         // Guard against negative pressure
         float kinetic = 0.5*dot(U0.yzw, U0.yzw)/max(U0.x, 1.0e-4);
@@ -589,6 +602,28 @@ vec4 fetchBricks(in sampler3D pool, in usampler3D table, in sampler3D coarse, in
 }
 `,
 
+'export-even': `
+// What is saved in scenes where the size of the voxels varies (see grid.glsl), but which has to consist of voxels of the same size: either the velocity, or the
+// optical depth per meter and the temperature (in the same form as it is stored in the textures)
+
+uniform float uEvenVoxel; // size of the voxels to save
+uniform sampler3D V_sampler;
+
+void kernel(in ivec3 X, out vec4 fields_out)
+{
+    vec3 x = inVoxels(((vec3(X) + 0.5)*uEvenVoxel - GRID_CENTER*uL)/uDL);
+    fields_out = vec4(0.0);
+    if (any(lessThan(x, vec3(0.0))) || any(greaterThan(x, vec3(uN)))) return;
+#ifdef EXPORT_VELOCITY
+    fields_out = vec4(sampleVelocity(V_sampler, x), 0.0);
+#else
+    vec3 extinction, scattering, emission;
+    evaluateMedium(x/vec3(uN), extinction, scattering, emission);
+    fields_out = vec4(dot(extinction, vec3(1.0/3.0)), fineFields(x/vec3(uN)).x, 0.0, 0.0);
+#endif
+}
+`,
+
 'export-medium': `
 // The optical properties of the gas in each voxel, in the form in which they are usually stored in files
 
@@ -610,6 +645,63 @@ void kernel(in ivec3 X, out vec4 V_out)
 {
     V_out = vec4(sampleVelocity(V_sampler, vec3(X) + 0.5), 0.0);
 }
+`,
+
+'grid': `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Where the voxels are.
+//
+// In most scenes, nearly everything worth seeing happens in the middle of the domain. So the voxels can be smaller there than they are further out. The size
+// of a voxel along each axis only depends on its position along that axis. So as far as most of the program is concerned, this is still a regular
+// grid, and anything which just moves values around in it can ignore the difference. Positions are given in two ways:
+//
+//   - in voxels, from 0 to uN (or as texture coordinates, from 0 to 1, which only differ by a factor of uN)
+//   - or true to scale, in units of the smallest voxels (uDL), relative to the center of the floor
+//
+// Going outwards from there, the voxels all have the same size up to a certain point (uCore, as a fraction of the way to the sides, in voxels). After that they
+// get steadily larger.
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+const vec3 GRID_CENTER = vec3(0.5, 0.0, 0.5); // the center of the floor, in texture coordinates,
+const vec3 GRID_REACH  = vec3(0.5, 1.0, 0.5); // and the distance from there to the sides
+
+#ifdef STRETCHED
+uniform vec3 uCore;
+uniform vec3 uGrowth;  // how quickly the size increases
+
+// From a position in voxels to one which is true to scale
+vec3 trueScale(in vec3 x)
+{
+    vec3 reach = GRID_REACH*vec3(uN);
+    vec3 s = (x - GRID_CENTER*vec3(uN))/reach;
+    vec3 t = max(abs(s) - uCore, 0.0);
+    return reach*(s + sign(s)*uGrowth*t*t);
+}
+
+// The opposite
+vec3 inVoxels(in vec3 p)
+{
+    vec3 reach = GRID_REACH*vec3(uN);
+    vec3 s = p/reach;
+    vec3 t = max(abs(s) - uCore, 0.0);
+    return GRID_CENTER*vec3(uN) + reach*sign(s)*(min(abs(s), uCore) + 2.0*t/(1.0 + sqrt(1.0 + 4.0*uGrowth*t)));
+}
+
+// Size of the voxels at some position (in voxels) along each axis, relative to the smallest
+vec3 voxelSize(in vec3 x)
+{
+    return 1.0 + 2.0*uGrowth*max(abs((x - GRID_CENTER*vec3(uN))/(GRID_REACH*vec3(uN))) - uCore, 0.0);
+}
+#else
+vec3 trueScale(in vec3 x) { return x - GRID_CENTER*vec3(uN); }
+vec3 inVoxels(in vec3 p)  { return p + GRID_CENTER*vec3(uN); }
+vec3 voxelSize(in vec3 x) { return vec3(1.0); }
+#endif
+
+// Position relative to the lower corner of the domain, in meters
+vec3 worldPosition(in vec3 x) { return GRID_CENTER*uL + uDL*trueScale(x); }
+
+float heightAt(in float y) { return uDL*trueScale(vec3(0.0, y, 0.0)).y; }
 `,
 
 'ground': `
@@ -856,7 +948,7 @@ void main()
 uniform vec3  uVolMin;       // world-space bounds of the volume
 uniform vec3  uVolMax;
 uniform vec3  uL;            // world-space extents of the volume
-uniform float uDL;           // voxel size of the velocity grid
+uniform float uDL;           // size of the (smallest) voxels of the velocity grid
 uniform ivec3 uN;            // resolution of the velocity grid
 uniform float uTime;
 
@@ -939,27 +1031,26 @@ void kernel(in ivec3 X, out vec4 emission_out)
     vec3 extinction, scattering, emission;
     evaluateCoarse(uvw, extinction, scattering, emission);
 
-    float h = uL.x/float(uLightN.x);
+    vec3 size = voxelSize(uvw*vec3(uN))*uDL*vec3(uN)/vec3(uLightN);
     vec3 above = vec3(extinctionTowards(uvw, vec3(1.0, 0.0, 0.0)), extinctionTowards(uvw, vec3(0.0, 1.0, 0.0)), extinctionTowards(uvw, vec3(0.0, 0.0, 1.0)));
     vec3 below = vec3(extinctionTowards(uvw, vec3(-1.0, 0.0, 0.0)), extinctionTowards(uvw, vec3(0.0, -1.0, 0.0)), extinctionTowards(uvw, vec3(0.0, 0.0, -1.0)));
-    vec3 least = min(above, below);
-    float visible = exp(-2.5*h*min(least.x, min(least.y, least.z)));
+    vec3 least = size*min(above, below);
+    float visible = exp(-2.5*min(least.x, min(least.y, least.z)));
 
-    vec3 steepness = 2.0*h*(above - below);
-    float surface = smoothstep(0.3, 1.0, length(steepness));
+    float surface = smoothstep(0.3, 1.0, 2.0*length(size*(above - below)));
     if (surface > 0.0 && dot(emission, vec3(1.0)) > 0.0)
     {
         const int STEPS = 24;
         const float range = 3.0; // in voxels, on each side
-        vec3 dir = normalize(steepness);
-        float dt = 2.0*range*h/float(STEPS);
+        vec3 dir = normalize((above - below)/size);
+        float dt = 2.0*range/length(dir/size)/float(STEPS);
+        vec3 pos = fromVolume(uvw);
         vec3 L = vec3(0.0);
         vec3 Tr = vec3(1.0);
         for (int n=ZERO; n<STEPS; ++n)
         {
-            vec3 p = uvw*uL + (float(n) + 0.5 - 0.5*float(STEPS))*dt*dir;
             vec3 k, s, e;
-            evaluateMedium(p/uL, k, s, e);
+            evaluateMedium(toVolume(pos + (float(n) + 0.5 - 0.5*float(STEPS))*dt*dir), k, s, e);
             vec3 dTr = exp(-k*dt);
             L += Tr*e*mix((1.0 - dTr)/max(k, vec3(1.0e-12)), vec3(dt), lessThan(k*dt, vec3(1.0e-4)));
             Tr *= dTr;
@@ -968,7 +1059,7 @@ void kernel(in ivec3 X, out vec4 emission_out)
         emission = mix(emission, extinction*L/max(1.0 - Tr, vec3(1.0e-3)), surface);
     }
 
-    float depth = h*dot(extinction, vec3(1.0/3.0)) + FAINT;
+    float depth = dot(size, vec3(1.0/3.0))*dot(extinction, vec3(1.0/3.0)) + FAINT;
     emission_out = visible*vec4(min(emission, vec3(6.0e4)), depth);
 }
 `,
@@ -1006,8 +1097,6 @@ void main()
 
 uniform sampler3D emission_sampler;
 uniform int  uLevel;
-uniform vec3 uVolMin;
-uniform vec3 uL;
 uniform vec3 uDefault;       // where to assume that it is if there is none
 
 layout(location = 0) out vec4 center_out;
@@ -1022,8 +1111,10 @@ void main()
     for (int i=0; i<N.x; ++i)
     {
         vec3 emission = texelFetch(emission_sampler, ivec3(i, j, k), uLevel).rgb;
-        float w = dot(emission, vec3(0.2126, 0.7152, 0.0722));
-        vec3 x = uVolMin + (vec3(i, j, k) + 0.5)/vec3(N)*uL - uDefault;
+        vec3 uvw = (vec3(i, j, k) + 0.5)/vec3(N);
+        vec3 size = voxelSize(uvw*vec3(uN));
+        float w = size.x*size.y*size.z*dot(emission, vec3(0.2126, 0.7152, 0.0722));
+        vec3 x = fromVolume(uvw) - uDefault;
         sum += w*vec4(x, 1.0);
         spread += w*dot(x, x);
     }
@@ -1056,13 +1147,14 @@ float change(in vec3 uvw, in vec3 offset)
 void kernel(in ivec3 X, out vec4 fluence_out)
 {
     vec3 uvw = (vec3(X) + 0.5)/vec3(uFluenceN);
-    vec3 pos = uVolMin + uvw*uL;
+    vec3 pos = fromVolume(uvw);
 
     // This grid is too coarse to resolve how the light falls off below the surface of a dense cloud. Only the surface itself can be seen,
     // so find the light there instead
-    float h = uL.x/float(uFluenceN.x);
-    vec3 steepness = h*vec3(change(uvw, vec3(1.0, 0.0, 0.0)), change(uvw, vec3(0.0, 1.0, 0.0)), change(uvw, vec3(0.0, 0.0, 1.0)));
-    pos -= h*steepness*smoothstep(0.5, 2.0, length(steepness))/max(1.0e-6, length(steepness));
+    vec3 size = voxelSize(uvw*vec3(uN))*uDL*vec3(uN)/vec3(uFluenceN);
+    vec3 steepness = vec3(change(uvw, vec3(1.0, 0.0, 0.0)), change(uvw, vec3(0.0, 1.0, 0.0)), change(uvw, vec3(0.0, 0.0, 1.0)));
+    vec3 inwards = steepness/size/max(1.0e-9, length(steepness/size));
+    pos -= inwards/max(1.0e-9, length(inwards/size))*smoothstep(0.5, 2.0, length(size*steepness));
 
     // From far away, the light of a fireball comes from a small part of the view, which could often fall between a few wide cones. That would look like
     // beams sweeping around at random. So that part is found separately
@@ -1086,6 +1178,35 @@ void kernel(in ivec3 X, out vec4 fluence_out)
     // Blend over time to hide the noise, but follow quickly if the light is fading away
     float fading = smoothstep(0.8, 0.5, dot(fluence, vec3(1.0))/max(dot(previous, vec3(1.0)), 1.0e-9));
     fluence_out = vec4(min(mix(previous, fluence, max(uBlend, 0.9*fading)), vec3(6.0e4)), 0.0);
+}
+`,
+
+'render-grid': `
+// Where are the voxels in the scene? (See grid.glsl)
+
+// Texture coordinates in the volume of a point in the scene, and the opposite
+vec3 toVolume(in vec3 pos)
+{
+#ifdef STRETCHED
+    return inVoxels((pos - uVolMin - GRID_CENTER*uL)/uDL)/vec3(uN);
+#else
+    return (pos - uVolMin)/uL;
+#endif
+}
+
+vec3 fromVolume(in vec3 uvw) { return uVolMin + worldPosition(uvw*vec3(uN)); }
+
+// Size of the voxels there relative to the smallest: on average,
+float sizeAt(in vec3 uvw) { return dot(voxelSize(uvw*vec3(uN)), vec3(1.0/3.0)); }
+
+// and how far it is through one in the given direction
+float sizeAlong(in vec3 uvw, in vec3 dir)
+{
+#ifdef STRETCHED
+    return 1.0/length(dir/voxelSize(uvw*vec3(uN)));
+#else
+    return 1.0;
+#endif
 }
 `,
 
@@ -1187,13 +1308,15 @@ vec2 mapToGround(in vec2 uv)
     return 0.5*(uVolMin.xz + uVolMax.xz) + uGroundRange*m/max(1.0e-3, 1.0 - max(abs(m.x), abs(m.y)));
 }
 
+// Size of a voxel of the tables of light, at a point with the given texture coordinates
+float lightVoxel(in vec3 uvw) { return uDL*float(uN.x)/float(uLightN.x)*sizeAt(uvw); }
+
 // Fraction of sunlight reaching any point, inside or outside the volume
 vec3 sunTransmittance(in vec3 pos)
 {
     float t0, t1;
     if (!intersectBox(pos, uSunDir, uVolMin, uVolMax, t0, t1)) return vec3(1.0);
-    vec3 uvw = (pos + max(t0, 0.0)*uSunDir - uVolMin)/uL;
-    return exp(-textureLod(shadow_sampler, uvw, 0.0).rgb);
+    return exp(-textureLod(shadow_sampler, toVolume(pos + max(t0, 0.0)*uSunDir), 0.0).rgb);
 }
 
 // Light leaving the ground (which is a diffuse reflector)
@@ -1222,14 +1345,15 @@ vec3 fireballLight(in vec3 pos, out vec3 axis, out float covers, out float apart
     if (intersectBox(pos, axis, uVolMin, uVolMax, t0, t1))
     {
         const int STEPS = 10;
-        float h = uL.x/float(uLightN.x);
-        t0 = max(t0, 0.0) + 0.5*h;
+        t0 = max(t0, 0.0);
+        t0 += 0.5*lightVoxel(toVolume(pos + t0*axis));
         t1 = min(t1, distance - radius);
         float dt = max(0.0, t1 - t0)/float(STEPS);
         for (int n=ZERO; n<STEPS; ++n)
         {
             float t = t0 + (float(n) + 0.5)*dt;
-            depth += dt*textureLod(extinction_sampler, (pos + t*axis - uVolMin)/uL, log2(max(1.0, max(dt, 0.7*radius*t/distance)/h))).rgb;
+            vec3 uvw = toVolume(pos + t*axis);
+            depth += dt*textureLod(extinction_sampler, uvw, log2(max(1.0, max(dt, 0.7*radius*t/distance)/lightVoxel(uvw)))).rgb;
         }
     }
     return apart*2.0*PI_*(1.0 - covers)*textureLod(intensity_sampler, directionToMap(-axis), 0.0).rgb*exp(-depth);
@@ -1249,20 +1373,22 @@ vec3 trappedLight(in vec3 albedo)
 // from whatever is behind it) is multiplied by the last argument
 vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start, in float brightness)
 {
-    float h = uL.x/float(uLightN.x);
     vec3 L = vec3(0.0);
     vec3 Tr = vec3(1.0);
     float t0, t1;
     if (intersectBox(pos, dir, uVolMin, uVolMax, t0, t1))
     {
-        float t = max(t0, 0.0) + start*h;
+        float t = max(t0, 0.0);
+        float h = lightVoxel(toVolume(pos + t*dir));
+        t += start*h;
         for (int n=ZERO; n<24; ++n)
         {
             float width = max(h, 2.0*aperture*t);
             float dt = min(0.75*width, t1 - t);
             if (dt <= 0.0 || max(Tr.x, max(Tr.y, Tr.z)) < 0.01) break;
-            vec3 uvw = (pos + (t + 0.5*dt)*dir - uVolMin)/uL;
-            float lod = log2(width/h);
+            vec3 uvw = toVolume(pos + (t + 0.5*dt)*dir);
+            h = lightVoxel(uvw);
+            float lod = log2(max(1.0, width/h));
             vec3 extinction = textureLod(extinction_sampler, uvw, lod).rgb;
             vec4 glow       = textureLod(emission_sampler,   uvw, lod);
             vec4 scattered  = textureLod(scatter_sampler,    uvw, lod);
@@ -1365,7 +1491,7 @@ void main()
     {
         float t = (float(i) + start)*dt;
         if (t >= 2.0*radius) break;
-        vec3 uvw = (pos - t*dir - uVolMin)/uL;
+        vec3 uvw = toVolume(pos - t*dir);
         if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) continue;
         vec3 extinction, scattering, emission;
         evaluateMedium(uvw, extinction, scattering, emission);
@@ -1434,9 +1560,8 @@ uniform ivec3 uFluenceN;
 // is only the surface, which is not shaded by the gas below it. So there is an upper limit to this
 const float THICKEST = 1.0;
 
-float thickness(in vec3 x)
+float thickness(in vec3 x, in float voxel)
 {
-    float voxel = uDL/float(uScale);
     if (uHasLook)
     {
         vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
@@ -1447,19 +1572,23 @@ float thickness(in vec3 x)
     return min(THICKEST, voxel*dot(textureLod(extinction_sampler, x/vec3(uN), 0.0).rgb, vec3(1.0/3.0)));
 }
 
-// Optical depth over the first part of the way from a point in some direction. The steps get longer with distance, by the given factor
+// Optical depth over the first part of the way from a point in some direction. The steps are given in voxels, and get longer with distance by the given factor
 float depthTowards(in vec3 x, in vec3 dir, in int steps, in float first, in float growth, out float range)
 {
+    vec3 through = dir/voxelSize(x);
+    float voxel = 1.0/length(through);
+    through *= voxel/float(uScale);
+    voxel *= uDL/float(uScale);
     float depth = 0.0;
     float t = 0.0;
     float dt = first;
     for (int n=ZERO; n<steps; ++n)
     {
-        depth += dt*thickness(x + (t + 0.5*dt)*dir/float(uScale));
+        depth += dt*thickness(x + (t + 0.5*dt)*through, voxel);
         t += dt;
         dt *= growth;
     }
-    range = t*uDL/float(uScale);
+    range = t*voxel;
     return depth;
 }
 
@@ -1477,7 +1606,7 @@ float shelter(in vec3 uvw, in vec3 x)
     float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
     if (directed < 0.02) return 1.0;
     float range;
-    float depth = depthTowards(x, change/steepness, 4, 1.2, 2.0, range);
+    float depth = depthTowards(x, normalize(change/voxelSize(x)), 4, 1.2, 2.0, range);
     return mix(1.0, 0.15 + 1.6*exp(-0.35*depth), 0.8*directed);
 }
 
@@ -1489,14 +1618,14 @@ void kernel(in ivec3 X, out vec4 look_out)
     if (textureLod(extinction_sampler, uvw, 2.0).a <= 0.0) return; // (there is nothing anywhere near here)
 
     // Is this hidden from the camera by the rest of the cloud? Then there is no need for all the detail
-    vec3 pos = uVolMin + uvw*uL;
+    vec3 pos = fromVolume(uvw);
     vec3 view = normalize(uCamPos - pos);
-    float h = uL.x/float(uLightN.x);
+    float h = lightVoxel(uvw);
     float cover = 0.0;
     for (int n=ZERO; n<3; ++n)
     {
         float size = exp2(float(n));
-        cover += h*size*dot(textureLod(extinction_sampler, uvw + h*(1.5*size - 0.25)*view/uL, float(n)).rgb, vec3(1.0/3.0));
+        cover += h*size*dot(textureLod(extinction_sampler, toVolume(pos + h*(1.5*size - 0.25)*view), float(n)).rgb, vec3(1.0/3.0));
     }
     bool hidden = (cover > 7.0);
 
@@ -1564,8 +1693,8 @@ void main()
     {
         float phase = phaseFunction(dot(dir, uSunDir), uAnisotropy);
         float pixel = uTanHalfFov/uResolution.y;
-        float h = max(uStepSize*uVoxel, pixel*t0);
-        float hLight = uL.x/float(uLightN.x);
+        float h = max(uStepSize*uVoxel*sizeAlong(toVolume(pos + t0*dir), dir), pixel*t0);
+        float hLight = uDL*float(uN.x)/float(uLightN.x); // (this and uVoxel are for the smallest voxels)
         float offset = dither();
         float t = t0;                                                   // the last point to be looked up,
         vec3 lastExtinction = vec3(0.0), lastSource = vec3(0.0);        // and what was there
@@ -1576,10 +1705,12 @@ void main()
             if (t >= t1) break;
 
             // Take large steps through empty space
-            vec3 uvw = (pos + t*dir - uVolMin)/uL;
+            vec3 uvw = toVolume(pos + t*dir);
+            float size = sizeAlong(uvw, dir);
             if (textureLod(extinction_sampler, uvw, 3.0).a < 1.0e-5)
             {
-                t += 3.0*hLight;
+                t += 3.0*hLight*size;
+                h = max(uStepSize*uVoxel*size, pixel*t);
                 dt = h*offset;
                 lastExtinction = lastSource = vec3(0.0);
                 continue;
@@ -1591,7 +1722,7 @@ void main()
             dt = min(dt, t1 - t);
 
             // Where is the gas which is now at the next point in the current state?
-            uvw = (pos + (t + dt)*dir - uVolMin)/uL;
+            uvw = toVolume(pos + (t + dt)*dir);
             vec3 x = uvw*vec3(uN);
             if (uBehind > 0.0) x -= uBehind*textureLod(motion_sampler, uvw, 0.0).xyz;
             vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
@@ -1633,7 +1764,7 @@ void main()
                 if (max(Tr.x, max(Tr.y, Tr.z)) < 0.005) { Tr = vec3(0.0); break; }
             }
             t += dt;
-            h = max(uStepSize*uVoxel, pixel*t);
+            h = max(uStepSize*uVoxel*size, pixel*t);
 
             // Take smaller steps through dense regions to resolve their surfaces, and larger ones once most of the light is blocked
             dt = h*clamp(0.8/max(1.0e-6, density*h), 0.5, 1.0)*mix(2.0, 1.0, max(Tr.x, max(Tr.y, Tr.z)));
@@ -1676,7 +1807,8 @@ uniform float uEmissionScale;
 // Evaluate the extinction, scattering and emission coefficients (per unit length), given the stored fields at a point with the given texture coordinates
 void evaluateFields(in vec3 uvw, in vec4 stored, out vec3 extinction, out vec3 scattering, out vec3 emission)
 {
-    vec4 T = unpackFields(stored, uvw.y*uL.y);
+    vec3 wsP = worldPosition(uvw*vec3(uN));
+    vec4 T = unpackFields(stored, wsP.y);
     vec3 medium = vec3(0.0);
     vec3 mediumAlbedo = vec3(0.0);
 #ifdef HAS_MEDIUM
@@ -1685,14 +1817,14 @@ void evaluateFields(in vec3 uvw, in vec4 stored, out vec3 extinction, out vec3 s
     mediumAlbedo = s/max(medium, vec3(1.0e-7));
 #endif
 #ifdef HAS_MEDIUM_FROM_FIELDS
-    mediumFromFields(uvw*uL, uTime, uL, uDL, T, medium, mediumAlbedo);
+    mediumFromFields(wsP, uTime, uL, uDL, T, medium, mediumAlbedo);
 #endif
     mediumRemap(medium, mediumAlbedo);
     extinction = uExtinctionScale*max(medium, vec3(0.0));
     scattering = extinction*clamp(mediumAlbedo, 0.0, 1.0);
     emission = max(temperatureToEmission(T), vec3(0.0));
 #ifdef HAS_EMISSION_AT
-    emission += max(emissionAt(uvw*uL, uTime, uL, uDL, T), vec3(0.0));
+    emission += max(emissionAt(wsP, uTime, uL, uDL, T), vec3(0.0));
 #endif
     emission *= uEmissionScale;
 }
@@ -1766,7 +1898,7 @@ void evaluateMedium(in vec3 uvw, out vec3 extinction, out vec3 scattering, out v
 uniform sampler3D source_sampler;
 uniform ivec3 uSize;  // of the level being written
 uniform int   uLevel;
-uniform float uVoxel; // size of a voxel at level zero
+uniform float uVoxel; // size of the smallest voxels at level zero
 
 void kernel(in ivec3 X, out vec4 extinction_out)
 {
@@ -1779,7 +1911,7 @@ void kernel(in ivec3 X, out vec4 extinction_out)
     }
 
     // The average over the three directions
-    float h = uVoxel*exp2(float(uLevel - 1));
+    float h = uVoxel*exp2(float(uLevel - 1))*dot(voxelSize((vec3(X) + 0.5)/vec3(uSize)*vec3(uN)), vec3(1.0/3.0));
     vec3 Tr = exp(-h*(k[0] + k[1]).rgb) + exp(-h*(k[2] + k[3]).rgb) + exp(-h*(k[4] + k[5]).rgb) + exp(-h*(k[6] + k[7]).rgb)
             + exp(-h*(k[0] + k[2]).rgb) + exp(-h*(k[1] + k[3]).rgb) + exp(-h*(k[4] + k[6]).rgb) + exp(-h*(k[5] + k[7]).rgb)
             + exp(-h*(k[0] + k[4]).rgb) + exp(-h*(k[1] + k[5]).rgb) + exp(-h*(k[2] + k[6]).rgb) + exp(-h*(k[3] + k[7]).rgb);
@@ -1801,7 +1933,7 @@ void kernel(in ivec3 X, out vec4 extinction_out, out vec4 scattering_out)
     evaluateCoarse(uvw, extinction, scattering, emission);
 
     // The last channel is only zero where there is nothing to see, which lets rays skip over empty space
-    float visible = uDL*(dot(extinction, vec3(1.0)) + dot(emission, vec3(1.0))/(1.0e-6 + dot(uSunLight + uSkyColor, vec3(1.0))));
+    float visible = uDL*sizeAt(uvw)*(dot(extinction, vec3(1.0)) + dot(emission, vec3(1.0))/(1.0e-6 + dot(uSunLight + uSkyColor, vec3(1.0))));
     extinction_out = vec4(extinction, min(visible, 1.0e3));
     scattering_out = vec4(scattering, dot(extinction, vec3(1.0/3.0)));
 }
@@ -2039,7 +2171,7 @@ vec3 colliderRadiance(in vec3 pos, in vec3 dir)
     float cosine = max(0.0, dot(uSunDir, N));
     vec3 R = reflect(-uSunDir, N);
     vec3 specular = uColliderSpec*pow(max(0.0, -dot(R, dir)), 1.0/max(1.0e-3, uColliderRoughness));
-    vec3 ambient = textureLod(fluence_sampler, (origin - uVolMin)/uL, 0.0).rgb/4.0;
+    vec3 ambient = textureLod(fluence_sampler, toVolume(origin), 0.0).rgb/4.0;
     return uColliderDiffuse*(Li*cosine/PI_ + ambient/PI_) + specular*Li*step(0.0, cosine)/PI_;
 }
 
@@ -2331,8 +2463,8 @@ uniform sampler3D extinction_sampler;
 void kernel(in ivec3 X, out vec4 depth_out)
 {
     vec3 uvw = (vec3(X) + 0.5)/vec3(uLightN);
-    vec3 pos = uVolMin + uvw*uL;
-    float h = uL.x/float(uLightN.x);
+    vec3 pos = fromVolume(uvw);
+    float smallest = uDL*float(uN.x)/float(uLightN.x);
     float t0, t1;
     intersectBox(pos, uSunDir, uVolMin, uVolMax, t0, t1);
     vec3 depth = vec3(0.0);
@@ -2340,11 +2472,12 @@ void kernel(in ivec3 X, out vec4 depth_out)
     float t = 0.0;
     for (int n=ZERO; n<64; ++n)
     {
+        float h = smallest*sizeAlong(toVolume(pos + t*uSunDir), uSunDir);
         float dt = max(h, 0.12*t);
         float lod = log2(dt/h);
         dt = min(dt, t1 - t);
         if (dt <= 0.0) break;
-        vec3 q = uvw + (t + 0.5*dt)*uSunDir/uL;
+        vec3 q = toVolume(pos + (t + 0.5*dt)*uSunDir);
         vec3 step_ = dt*textureLod(extinction_sampler, q, lod).rgb;
         depth += step_;
         if (n > 0) beyond += dot(step_, vec3(1.0/3.0));
@@ -2910,7 +3043,7 @@ Light lightAt(in vec3 pos, in vec3 normal)
     float t0, t1;
     intersectBox(light.origin, light.ray, uVolMin, uVolMax, t0, t1);
     t0 = clamp(t0 + 0.5*uDL, 0.0, light.distance);
-    vec3 uvw = clamp((light.origin + t0*light.ray - uVolMin)/uL, vec3(0.5/vec3(uLightN)), vec3(1.0));
+    vec3 uvw = clamp(toVolume(light.origin + t0*light.ray), vec3(0.5/vec3(uLightN)), vec3(1.0));
     float falloff = (light.distance - t0)/light.distance;
     vec3 fluence = textureLod(fluence_sampler, uvw, 0.0).rgb;
     light.glow = ((fireball.w > 0.0) ? falloff*falloff : 0.0)*max(vec3(0.0), fluence - 7.0*skyRadiance(vec3(0.0, 1.0, 0.0)) - 0.6*uSunLight*max(0.0, uSunDir.y));
@@ -3326,9 +3459,6 @@ uniform float uOldTanHalfFov;
 uniform float uMoved;                // time simulated since then, in timesteps
 uniform sampler3D motion_sampler;    // how the gas moves (see render-volume.glsl)
 uniform float uBehind;
-uniform vec3  uVolMin;
-uniform vec3  uL;
-uniform ivec3 uN;
 uniform vec3  uOldVolMin;
 uniform float uOldDL;
 
@@ -3404,9 +3534,9 @@ void main()
     vec3 x = uCamPos + abs(depth)*normalize(uCamDir + uTanHalfFov*(ndc.x*aspect*uCamX + ndc.y*uCamY));
     if (gas && uMoved > 0.0)
     {
-        vec3 uvw = (x - uVolMin)/uL;
+        vec3 uvw = toVolume(x);
         vec3 motion = textureLod(motion_sampler, uvw - uBehind*textureLod(motion_sampler, uvw, 0.0).xyz/vec3(uN), 0.0).xyz;
-        x = uOldVolMin + (uvw*vec3(uN) + uMoved*motion)*uOldDL;
+        x = uOldVolMin + (trueScale(uvw*vec3(uN) + uMoved*motion) + GRID_CENTER*uL/uDL)*uOldDL;
     }
     x -= uOldPos;
     float z = dot(x, uOldDir);
@@ -3520,7 +3650,7 @@ uniform float uBehind;             // and how long before that to draw it, as a 
 uniform sampler2D radiance_sampler;
 uniform sampler2D scene_sampler;   // the radiance of whatever is behind the gas, and its distance
 
-uniform float uVoxel;              // size of the finest voxels
+uniform float uVoxel;              // size of the finest voxels, where they are smallest
 uniform float uStepSize;           // in units of that
 uniform int   uShadowSteps;        // number of extra samples towards the sun at full resolution
 uniform float uAnisotropy;
@@ -3529,16 +3659,15 @@ uniform ivec3 uFluenceN;           // resolution of the table of indirect light
 // Where the gas which is now at some point will have got to in the current state, as an offset in texture coordinates
 vec3 drift(in vec3 uvw)
 {
-    if (uBehind <= 0.0) return vec3(0.0);
     vec3 offset = -uBehind*textureLod(motion_sampler, uvw, 0.0).xyz/vec3(uN);
     return -uBehind*textureLod(motion_sampler, uvw + offset, 0.0).xyz/vec3(uN);
 }
 
 // The table of sunlight is too coarse to contain the shadows which small features cast on each other. So the first part of the way from each point towards
 // the sun is done at full resolution instead. This is the length of that part,
-float nearby()
+float nearby(in vec3 uvw)
 {
-    return 0.75*uVoxel*(pow(1.8, float(uShadowSteps)) - 1.0)/0.8;
+    return 0.75*uVoxel*sizeAlong(uvw, uSunDir)*(pow(1.8, float(uShadowSteps)) - 1.0)/0.8;
 }
 
 // and the fraction of the light which gets through it
@@ -3546,11 +3675,11 @@ vec3 selfShadow(in vec3 pos, in float xi)
 {
     vec3 depth = vec3(0.0);
     float t = 0.0;
-    float dt = 0.75*uVoxel;
+    float dt = 0.75*uVoxel*sizeAlong(toVolume(pos), uSunDir);
     for (int n=0; n<uShadowSteps; ++n)
     {
         vec3 extinction, scattering, emission;
-        evaluateMedium((pos + (t + xi*dt)*uSunDir - uVolMin)/uL, extinction, scattering, emission);
+        evaluateMedium(toVolume(pos + (t + xi*dt)*uSunDir), extinction, scattering, emission);
         depth += dt*extinction;
         t += dt;
         dt *= 1.8;
@@ -3564,7 +3693,7 @@ float brightness(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0)
 // whatever is in the way close by, in the direction from which most of the light comes
 float shelter(in vec3 pos, in float xi)
 {
-    vec3 uvw = (pos - uVolMin)/uL;
+    vec3 uvw = toVolume(pos);
     float mean = brightness(uvw);
     vec2 e = vec2(1.0, 0.0);
     vec3 n = 1.0/vec3(uFluenceN);
@@ -3572,14 +3701,14 @@ float shelter(in vec3 pos, in float xi)
     float steepness = length(change);
     float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
     if (directed < 0.02) return 1.0;
-    vec3 dir = change/steepness;
+    vec3 dir = normalize(change/voxelSize(uvw*vec3(uN)));
     float depth = 0.0;
     float t = 0.0;
-    float dt = 1.2*uVoxel;
+    float dt = 1.2*uVoxel*sizeAlong(uvw, dir);
     for (int i=ZERO; i<4; ++i)
     {
         vec3 extinction, scattering, emission;
-        evaluateMedium((pos + (t + xi*dt)*dir - uVolMin)/uL, extinction, scattering, emission);
+        evaluateMedium(toVolume(pos + (t + xi*dt)*dir), extinction, scattering, emission);
         depth += dt*dot(extinction, vec3(1.0/3.0));
         t += dt;
         dt *= 2.0;
@@ -3606,8 +3735,8 @@ void main()
     {
         float phase = phaseFunction(dot(dir, uSunDir), uAnisotropy);
         float pixel = 1.4*uTanHalfFov/uResolution.y; // (there is no point in steps which are much smaller than this, relative to the distance)
-        float h = max(uStepSize*uVoxel, pixel*t0);
-        float hLight = uL.x/float(uLightN.x);
+        float h = max(uStepSize*uVoxel*sizeAlong(toVolume(pos + t0*dir), dir), pixel*t0);
+        float hLight = uDL*float(uN.x)/float(uLightN.x); // (where the voxels are smallest)
         bool building = (uJitter.x >= 0.0);
         vec2 random = building ? dithers() : vec2(rand(), rand());
         float offset = random.x;
@@ -3619,16 +3748,17 @@ void main()
         vec3 sunlit = vec3(0.0), skylit = vec3(0.0), chosen = vec3(0.0);
         float total = 0.0;
         float dice = random.y;
-        vec3 towardsSun = nearby()*uSunDir;
         for (int n=ZERO; n<1024; ++n)
         {
             if (t >= t1) break;
 
             // Take large steps through empty space
-            vec3 uvw = (pos + t*dir - uVolMin)/uL;
+            vec3 uvw = toVolume(pos + t*dir);
+            float size = sizeAlong(uvw, dir);
             if (textureLod(extinction_sampler, uvw, 3.0).a < 1.0e-5)
             {
-                t += 3.0*hLight;
+                t += 3.0*hLight*size;
+                h = max(uStepSize*uVoxel*size, pixel*t);
                 dt = h*(building ? offset : rand());
                 continue;
             }
@@ -3640,10 +3770,12 @@ void main()
             dt = min(dt, t1 - t);
             float xi = building ? offset : rand();
             vec3 p = pos + (t + xi*dt)*dir;
-            uvw = (p - uVolMin)/uL;
-            vec3 moved = drift(uvw);
-            uvw += moved;
-            p += moved*uL;
+            uvw = toVolume(p);
+            if (uBehind > 0.0)
+            {
+                uvw += drift(uvw);
+                p = fromVolume(uvw);
+            }
             vec3 extinction, scattering, emission;
             evaluateMedium(uvw, extinction, scattering, emission);
             float hidden = crevice;
@@ -3655,7 +3787,7 @@ void main()
                 L += weight*emission;
                 if (max(scattering.x, max(scattering.y, scattering.z)) > 0.0)
                 {
-                    vec3 sun = weight*scattering*phase*uSunLight*sunTransmittance(p + towardsSun);
+                    vec3 sun = weight*scattering*phase*uSunLight*sunTransmittance(p + nearby(uvw)*uSunDir);
                     vec3 sky = weight*scattering*uMultipleScattering*textureLod(fluence_sampler, uvw, 0.0).rgb*exp(-1.5*hidden)/(4.0*PI_);
                     sunlit += sun;
                     skylit += sky;
@@ -3671,7 +3803,7 @@ void main()
                 if (max(Tr.x, max(Tr.y, Tr.z)) < 0.005) { Tr = vec3(0.0); break; }
             }
             t += dt;
-            h = max(uStepSize*uVoxel, pixel*t);
+            h = max(uStepSize*uVoxel*size, pixel*t);
 
             // Take smaller steps through dense regions to resolve their surfaces, and larger ones once most of the light is blocked
             dt = h*clamp(0.6/max(1.0e-6, density*h), 0.3, 1.0)*mix(3.0, 1.0, max(Tr.x, max(Tr.y, Tr.z)));
@@ -3707,8 +3839,9 @@ void kernel(in ivec3 X, out vec4 activity_out)
 {
     vec3 extinction, scattering, emission;
     evaluateMedium((vec3(X) + 0.5)/vec3(uN), extinction, scattering, emission);
-    float depth = uDL*dot(extinction, vec3(1.0/3.0));
-    activity_out = vec4(min(3.0*depth + uDL*dot(emission, vec3(1.0))/uLightLevel, 6.0e4), min(depth, 6.0e4), 0.0, 0.0);
+    float size = uDL*dot(voxelSize(vec3(X) + 0.5), vec3(1.0/3.0));
+    float depth = size*dot(extinction, vec3(1.0/3.0));
+    activity_out = vec4(min(3.0*depth + size*dot(emission, vec3(1.0))/uLightLevel, 6.0e4), min(depth, 6.0e4), 0.0, 0.0);
 }
 `,
 
@@ -3753,8 +3886,9 @@ void kernel(in ivec3 X, out vec4 T_out)
         vec4 T = vec4(0.0);
         vec3 medium = vec3(0.0);
         vec3 mediumAlbedo = vec3(0.0);
-        initial_conditions(x*uDL, uL, uDL/float(uScale), v, T, medium, mediumAlbedo);
-        T_out = packFields(T, x.y*uDL);
+        vec3 wsP = worldPosition(x);
+        initial_conditions(wsP, uL, uDL/float(uScale), v, T, medium, mediumAlbedo);
+        T_out = packFields(T, wsP.y);
     #ifdef HAS_MEDIUM
         absorption_out = vec4(medium*(1.0 - mediumAlbedo), 0.0);
         scattering_out = vec4(medium*mediumAlbedo, 0.0);
@@ -3767,12 +3901,12 @@ void kernel(in ivec3 X, out vec4 T_out)
     if (uStarting)
     {
         // Evaluate the initial state of the explosion at this resolution too, rather than blowing up that of the coarse grid
-        vec3 wsP = p*uDLold, v = vec3(0.0);
+        vec3 L = uL*uDLold/uDL, wsP = GRID_CENTER*L + uDLold*trueScale(p), v = vec3(0.0);
         vec4 T = vec4(0.0);
         vec3 medium = vec3(0.0), mediumAlbedo = vec3(0.0);
         float pressure = airPressure(wsP.y), density = airDensity(wsP.y);
-        initial_conditions(wsP, vec3(uN)*uDLold, uDLold/float(uScale), v, T, medium, mediumAlbedo);
-        initial_blast(wsP, vec3(uN)*uDLold, uDLold/float(uScale), pressure, density, v, T);
+        initial_conditions(wsP, L, uDLold/float(uScale), v, T, medium, mediumAlbedo);
+        initial_blast(wsP, L, uDLold/float(uScale), pressure, density, v, T);
         T.r = pressure/(GAS_CONSTANT*density) - airTemperature(wsP.y);
         T_out = toHalf(packFields(T, wsP.y));
         return;
@@ -3796,6 +3930,23 @@ void kernel(in ivec3 X, out vec4 T_out)
 uniform sampler3D V_sampler;     // velocity at the start of the step
 uniform sampler3D back_sampler;  // backward displacements
 
+#ifdef AMBIENT_INFLOW
+// Gas which came in through an open side has the momentum of the undisturbed air, and not that of the gas which was already there. Otherwise a draft through
+// one of the sides could feed on itself, until it has blown everything out of the domain
+float fetchAmbient(in vec3 p, in int axis, in float v)
+{
+    vec3 beyond = max(-p, p - vec3(uN));
+    float entered = clamp(max(beyond.x, max(beyond.y, beyond.z)), 0.0, 1.0);
+    if (entered <= 0.0) return v;
+    vec3 wind = vec3(0.0);
+    vec4 T = vec4(0.0);
+    vec3 medium = vec3(0.0);
+    vec3 mediumAlbedo = vec3(0.0);
+    initial_conditions(worldPosition(p), uL, uDL, wind, T, medium, mediumAlbedo);
+    return mix(v, wind[axis], entered);
+}
+#endif
+
 void kernel(in ivec3 X, out vec4 V_out)
 {
     vec3 invN = 1.0/vec3(uN);
@@ -3805,9 +3956,13 @@ void kernel(in ivec3 X, out vec4 V_out)
     vec3 pu = xu + textureLod(back_sampler, xu*invN, 0.0).xyz;
     vec3 pv = xv + textureLod(back_sampler, xv*invN, 0.0).xyz;
     vec3 pw = xw + textureLod(back_sampler, xw*invN, 0.0).xyz;
-    V_out = toHalf(vec4(textureLod(V_sampler, (pu + vec3(0.5, 0.0, 0.0))*invN, 0.0).x,
-                 textureLod(V_sampler, (pv + vec3(0.0, 0.5, 0.0))*invN, 0.0).y,
-                 textureLod(V_sampler, (pw + vec3(0.0, 0.0, 0.5))*invN, 0.0).z, 0.0));
+    vec3 v = vec3(textureLod(V_sampler, (pu + vec3(0.5, 0.0, 0.0))*invN, 0.0).x,
+                  textureLod(V_sampler, (pv + vec3(0.0, 0.5, 0.0))*invN, 0.0).y,
+                  textureLod(V_sampler, (pw + vec3(0.0, 0.0, 0.5))*invN, 0.0).z);
+#ifdef AMBIENT_INFLOW
+    v = vec3(fetchAmbient(pu, 0, v.x), fetchAmbient(pv, 1, v.y), fetchAmbient(pw, 2, v.z));
+#endif
+    V_out = toHalf(vec4(v, 0.0));
 }
 `,
 
@@ -3901,7 +4056,7 @@ layout(location = 0) out vec4 budget_out;
 void main()
 {
     ivec2 ij = ivec2(gl_FragCoord.xy);
-    float height = (float(ij.y) + 0.5)*uDL;
+    float height = heightAt(float(ij.y) + 0.5);
     float ambient = airTemperature(height);
     float cooling = risingCools(height, 0.0)/ambient;
     float expansion = uGravity/(1.4*GAS_CONSTANT*ambient);
@@ -3913,8 +4068,9 @@ void main()
         vec3 v = texelFetch(V_sampler, X, 0).xyz;
         float change = texelFetch(heating_sampler, X, 0).x + v.y*(b*expansion - (1.0 - b)*cooling);
         vec3 outwards = max(-v, vec3(0.0))*vec3(equal(X, ivec3(0)))*vec3(uOpenLo) + max(v, vec3(0.0))*vec3(equal(X, uN - 1))*vec3(uOpenHi);
-        change -= b*(outwards.x + outwards.y + outwards.z)/uDL;
-        sum += vec3(b, change, max(0.0, b*(1.0 - b)));
+        vec3 size = voxelSize(vec3(X) + 0.5);
+        change -= b*dot(outwards/size, vec3(1.0))/uDL;
+        sum += size.x*size.y*size.z*vec3(b, change, max(0.0, b*(1.0 - b)));
     }
     budget_out = vec4(sum, 1.0);
 }
@@ -3927,7 +4083,8 @@ void main()
 //   aperture:     fraction of the face which is not covered by a collider, estimated from the SDF. Allowing this to vary
 //                 continuously gives smooth colliders rather than staircases, see "A Fast Variational Framework for
 //                 Accurate Solid-Fluid Coupling", Batty, Bertails & Bridson (2007).
-//   coefficient:  aperture/density. Hot gas is much lighter than cold, so the same pressure gradient accelerates it more.
+//   coefficient:  aperture/density. Hot gas is much lighter than cold, so the same pressure gradient accelerates it more. This also includes the area
+//                 of the face, divided by the distance between the voxels on either side, both relative to those of the smallest voxels.
 //
 // In SI units this also allows for rising gas to expand as the pressure of the atmosphere falls. What is conserved is then its volume
 // times airCompression(height), and the coefficient includes further factors which keep the equation symmetric (and energy conserved):
@@ -3952,7 +4109,7 @@ float solidSDF(in vec3 wsP)
 
 float aperture(in vec3 x)
 {
-    float a = clamp(0.5 + solidSDF(x*uDL)/uDL, 0.0, 1.0);
+    float a = clamp(0.5 + solidSDF(worldPosition(x))/(uDL*voxelSize(x).y), 0.0, 1.0);
     return (a < 0.05) ? 0.0 : floor(a*255.0 + 0.5)/255.0; // (exactly as it will be stored)
 }
 
@@ -3960,13 +4117,14 @@ float density(in vec3 x)
 {
 #ifdef HAS_DENSITY
     x = clamp(x, vec3(0.5), vec3(uN) - 0.5);
-    vec4 T = unpackFields(textureLod(T_sampler, x/vec3(uN), 0.0), x.y*uDL);
+    vec3 wsP = worldPosition(x);
+    vec4 T = unpackFields(textureLod(T_sampler, x/vec3(uN), 0.0), wsP.y);
     #ifdef HAS_MEDIUM
     vec3 medium = textureLod(absorption_sampler, x/vec3(uN), 0.0).rgb + textureLod(scattering_sampler, x/vec3(uN), 0.0).rgb;
     #else
     vec3 medium = vec3(0.0);
     #endif
-    return max(1.0e-2, fluidDensity(x*uDL, uTime, uL, uDL, T, medium));
+    return max(1.0e-2, fluidDensity(wsP, uTime, uL, uDL, T, medium));
 #else
     return 1.0;
 #endif
@@ -3994,18 +4152,20 @@ void kernel(in ivec3 X, out vec4 coefficient_out, out vec4 aperture_out)
     vec3 last = vec3(equal(X, uN - uOpenHi))*vec3(uOpenHi);
     if (dot(first + last, vec3(1.0)) > 0.0)
     {
-        vec3 outside = vec3(solidSDF((c - vec3(1.0, 0.0, 0.0))*uDL), solidSDF((c - vec3(0.0, 1.0, 0.0))*uDL), solidSDF((c - vec3(0.0, 0.0, 1.0))*uDL));
+        vec3 outside = vec3(solidSDF(worldPosition(c - vec3(1.0, 0.0, 0.0))), solidSDF(worldPosition(c - vec3(0.0, 1.0, 0.0))), solidSDF(worldPosition(c - vec3(0.0, 0.0, 1.0))));
         a *= 1.0 - first*vec3(lessThan(outside, vec3(0.0)));
-        if (solidSDF(c*uDL) < 0.0) a *= 1.0 - last;
+        if (solidSDF(worldPosition(c)) < 0.0) a *= 1.0 - last;
     }
 
     float rho = density(c);
     vec3 rhoFace = 0.5*vec3(rho + density(c - vec3(1.0, 0.0, 0.0)),
                             rho + density(c - vec3(0.0, 1.0, 0.0)),
                             rho + density(c - vec3(0.0, 0.0, 1.0)));
-    float s = stratification(c.y*uDL);
-    coefficient_out = vec4(a*vec3(s, stratification(float(X.y)*uDL), s)/rhoFace, 0.0);
-    aperture_out = vec4(a, solidSDF(c*uDL) < 0.0 ? 0.0 : 1.0);
+    float s = stratification(heightAt(c.y));
+    vec3 size = voxelSize(c);
+    vec3 shape = size.yzx*size.zxy/voxelSize(vec3(X));
+    coefficient_out = vec4(a*shape*vec3(s, stratification(heightAt(float(X.y))), s)/rhoFace, 0.0);
+    aperture_out = vec4(a, solidSDF(worldPosition(c)) < 0.0 ? 0.0 : 1.0);
 }
 `,
 
@@ -4022,11 +4182,12 @@ void kernel(in ivec3 X, out vec4 coefficient_out, out vec4 aperture_out)
 //
 // while pressure and all the advected scalars live at voxel centers.
 // Positions named x below are in "voxel units", i.e. x = wsP/h, so the domain is the box [0, uN].
+// (That is if all the voxels are the same size. If not, see grid.glsl)
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform ivec3 uN;       // resolution of the velocity and pressure grid
 uniform vec3  uL;       // world-space extents of the grid
-uniform float uDL;      // world-space voxel size (h)
+uniform float uDL;      // world-space size of the (smallest) voxels (h)
 uniform ivec3 uOpenLo;  // per axis: 1 if the lower side of the domain is open, 0 if it is a solid wall
 uniform ivec3 uOpenHi;  // per axis: 1 if the upper side of the domain is open, 0 if it is a solid wall
 uniform float uTime;
@@ -4059,13 +4220,13 @@ vec4 toHalf(in vec4 v)
 
 'sim-coordinates': `
 //////////////////////////////////////////////////////////////////////////////////////////////////////
-// Advect the coordinates used to look up the noise (stored as offsets from the position of each voxel), so that the pattern moves
+// Advect the coordinates used to look up the noise (stored as offsets from the position of each voxel, in units of the smallest), so that the pattern moves
 // along with the gas. Over time the flow stretches the coordinates out of shape, so there are two
 // sets which are reset alternately, and faded in and out to hide this, as in:
 //   "Advected Textures", Neyret (2003)
 //
-// Until then, the last channel records how much they have been squeezed together in any direction (the log to base 2), so that
-// details which that made too small for the grid can be left out.
+// The last channel records how many units of the pattern there are to each voxel, in any direction (the log to base 2). This is more than one if it
+// has been squeezed together, or if the voxels are larger there, so that details which are too small for the grid can be left out.
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D back_sampler;
@@ -4076,9 +4237,11 @@ uniform vec2 uKeep;   // zero for the set to be reset, otherwise one
 void offsets(in ivec3 X, out vec3 offset0, out vec3 offset1)
 {
     vec3 back = texelFetch(back_sampler, min(X, uN - 1), 0).xyz;
-    vec3 uvw = (vec3(X) + 0.5 + back)/vec3(uN);
-    offset0 = textureLod(offsets0_sampler, uvw, 0.0).xyz + back;
-    offset1 = textureLod(offsets1_sampler, uvw, 0.0).xyz + back;
+    vec3 x = vec3(X) + 0.5;
+    vec3 uvw = (x + back)/vec3(uN);
+    vec3 moved = trueScale(x + back) - trueScale(x);
+    offset0 = uKeep.x*(textureLod(offsets0_sampler, uvw, 0.0).xyz + moved);
+    offset1 = uKeep.y*(textureLod(offsets1_sampler, uvw, 0.0).xyz + moved);
 }
 
 void kernel(in ivec3 X, out vec4 offsets0_out, out vec4 offsets1_out)
@@ -4091,10 +4254,11 @@ void kernel(in ivec3 X, out vec4 offsets0_out, out vec4 offsets1_out)
         ivec3 e = ivec3(n == 0, n == 1, n == 2);
         vec3 a1, b1;
         offsets(X + e, a1, b1);
-        longest = max(longest, vec2(length(a1 - a + vec3(e)), length(b1 - b + vec3(e))));
+        vec3 apart = voxelSize(vec3(X) + 0.5)*vec3(e);
+        longest = max(longest, vec2(length(a1 - a + apart), length(b1 - b + apart)));
     }
-    offsets0_out = toHalf(vec4(uKeep.x*a, uKeep.x*log2(longest.x)));
-    offsets1_out = toHalf(vec4(uKeep.y*b, uKeep.y*log2(longest.y)));
+    offsets0_out = toHalf(vec4(a, log2(longest.x)));
+    offsets1_out = toHalf(vec4(b, log2(longest.y)));
 }
 `,
 
@@ -4268,7 +4432,7 @@ void kernel(in ivec3 X, out vec4 T_out)
     vec3 scattering = entered ? texelFetch(scattering1_sampler, X, 0).rgb : correct(scattering_sampler, scattering1_sampler, X, x, back, forward).rgb;
 #endif
 
-    vec3 wsP = x*uDL;
+    vec3 wsP = worldPosition(x);
     float dL = uDL/float(uScale);
 #ifdef RECORD_HEATING
     heating_out = vec4(0.0);
@@ -4355,6 +4519,12 @@ uniform float uVorticityScale;
 uniform float uImplicit;            // fraction of the force applied at the end of the step
 uniform float uMomentumKept;        // fraction of the velocity left after drag
 
+#ifdef AMBIENT_INFLOW
+bool entered(in vec3 p) { return any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(uN))); } // (see sim-advect-velocity.glsl)
+#else
+bool entered(in vec3 p) { return false; }
+#endif
+
 #define FETCH(i, j, k, C) texelFetch(V_sampler, clamp(q + ivec3(i, j, k), ivec3(0), uN - 1), 0).C
 
 // Each component has its own macro-generated function, since each lives at different points
@@ -4366,6 +4536,7 @@ float NAME(in vec3 x)                                                           
     vec3 forward = textureLod(forward_sampler, x*invN, 0.0).xyz;                                        \\
     float v0  = textureLod(V_sampler,  (x + OFFSET)*invN, 0.0).C;                                       \\
     float v1  = textureLod(V1_sampler, (x + OFFSET)*invN, 0.0).C;                                       \\
+    if (entered(x + back)) return v1;                                                                   \\
     float v0r = textureLod(V1_sampler, (x + forward + OFFSET)*invN, 0.0).C;                             \\
     float v = v1 + 0.5*(v0 - v0r);                                                                      \\
     /* limit to the range of the values interpolated by the first stage, which guarantees stability */  \\
@@ -4386,13 +4557,15 @@ vec3 acceleration(in vec3 x)
     vec3 uvw = x*invN;
     vec3 v = sampleVelocity(V1_sampler, x);
     float P = uDL*fetchFloat(P_sampler, clamp(ivec3(x), ivec3(0), uN - 1)).x;
-    vec4 T = unpackFields(textureLod(T_sampler, uvw, 0.0), x.y*uDL);
+    vec3 wsP = worldPosition(x);
+    vec3 size = voxelSize(x);
+    vec4 T = unpackFields(textureLod(T_sampler, uvw, 0.0), wsP.y);
 #ifdef HAS_MEDIUM
     vec3 medium = textureLod(absorption_sampler, uvw, 0.0).rgb + textureLod(scattering_sampler, uvw, 0.0).rgb;
 #else
     vec3 medium = vec3(0.0);
 #endif
-    vec3 f = externalForces(x*uDL, uTime, uL, uDL, v, P, T, medium);
+    vec3 f = externalForces(wsP, uTime, uL, uDL, v, P, T, medium);
 
     // Vorticity confinement pushes the flow around regions of concentrated vorticity, to counteract their decay:
     //   "Visual Simulation of Smoke", Fedkiw, Stam & Jensen (2001)
@@ -4401,11 +4574,11 @@ vec3 acceleration(in vec3 x)
         vec3 w = textureLod(W_sampler, uvw, 0.0).xyz;
         vec3 eta = vec3(textureLod(W_sampler, uvw + vec3(invN.x, 0.0, 0.0), 0.0).w - textureLod(W_sampler, uvw - vec3(invN.x, 0.0, 0.0), 0.0).w,
                         textureLod(W_sampler, uvw + vec3(0.0, invN.y, 0.0), 0.0).w - textureLod(W_sampler, uvw - vec3(0.0, invN.y, 0.0), 0.0).w,
-                        textureLod(W_sampler, uvw + vec3(0.0, 0.0, invN.z), 0.0).w - textureLod(W_sampler, uvw - vec3(0.0, 0.0, invN.z), 0.0).w);
+                        textureLod(W_sampler, uvw + vec3(0.0, 0.0, invN.z), 0.0).w - textureLod(W_sampler, uvw - vec3(0.0, 0.0, invN.z), 0.0).w)/size;
         vec3 confinement = cross(eta/(length(eta) + 1.0e-6), w);
 #ifdef SI_UNITS
         // dimensionally consistent form, so that the scale is a pure number independent of resolution and timestep
-        confinement *= uVorticityScale*uDL*min(length(w), 0.5/uDt);
+        confinement *= uVorticityScale*uDL*size*min(length(w), 0.5/uDt);
 #else
         // (scenes in arbitrary units can ask for more than is stable, so never speed up by more than 2% at a time)
         confinement *= uVorticityScale*uDL;
@@ -4457,24 +4630,25 @@ void kernel(in ivec3 X, out vec4 div_out)
     if (X.z < uN.z-1) flowHi.z = texelFetch(aperture_sampler, X + e.yyx, 0).z * texelFetch(V_sampler, X + e.yyx, 0).z;
 #ifdef SI_UNITS
     // (see sim-coefficients.glsl)
-    float compression = airCompression((float(X.y) + 0.5)*uDL);
-    flowLo *= vec3(compression, airCompression(float(X.y)*uDL), compression);
-    flowHi *= vec3(compression, airCompression((float(X.y) + 1.0)*uDL), compression);
+    float compression = airCompression(heightAt(float(X.y) + 0.5));
+    flowLo *= vec3(compression, airCompression(heightAt(float(X.y))), compression);
+    flowHi *= vec3(compression, airCompression(heightAt(float(X.y) + 1.0)), compression);
 #endif
-    float div = dot(flowHi - flowLo, vec3(1.0));
+    vec3 size = voxelSize(vec3(X) + 0.5);
+    float div = dot(flowHi - flowLo, size.yzx*size.zxy);
 
     if (aLo.w > 0.0)
     {
-        vec3 x = vec3(X) + 0.5;
-        vec4 T = unpackFields(textureLod(T_sampler, x/vec3(uN), 0.0), x.y*uDL);
+        vec3 wsP = worldPosition(vec3(X) + 0.5);
+        vec4 T = unpackFields(texelFetch(T_sampler, X, 0), wsP.y);
         float expansion = uExpansion*T.x;
 #ifdef HAS_EXPANSION
-        expansion += expansionRate(x*uDL, uTime, uL, uDL, T);
+        expansion += expansionRate(wsP, uTime, uL, uDL, T);
 #endif
 #ifdef SI_UNITS
         expansion = compression*(expansion + uHeating*texelFetch(heating_sampler, X, 0).x);
 #endif
-        div -= uDL*expansion;
+        div -= uDL*size.x*size.y*size.z*expansion;
     }
     div_out = vec4(div);
 }
@@ -4540,8 +4714,9 @@ void kernel(in ivec3 X, out vec4 T_out)
     vec4 T = vec4(0.0);
     vec3 medium = vec3(0.0);
     vec3 mediumAlbedo = vec3(0.0);
-    initial_conditions(x*uDL, uL, uDL, v, T, medium, mediumAlbedo);
-    T_out = packFields(T, x.y*uDL);
+    vec3 wsP = worldPosition(x);
+    initial_conditions(wsP, uL, uDL, v, T, medium, mediumAlbedo);
+    T_out = packFields(T, wsP.y);
 #ifdef HAS_MEDIUM
     vec3 scattering = medium*mediumAlbedo;
     absorption_out = vec4(medium - scattering, 0.0);
@@ -4559,7 +4734,7 @@ vec3 initialVelocity(in vec3 x)
     vec4 T = vec4(0.0);
     vec3 medium = vec3(0.0);
     vec3 mediumAlbedo = vec3(0.0);
-    initial_conditions(x*uDL, uL, uDL, v, T, medium, mediumAlbedo);
+    initial_conditions(worldPosition(x), uL, uDL, v, T, medium, mediumAlbedo);
     return v;
 }
 
@@ -4580,7 +4755,7 @@ uniform sampler3D T_sampler;
 
 vec3 injected(in vec3 x)
 {
-    vec3 wsP = x*uDL;
+    vec3 wsP = worldPosition(x);
     vec3 v = sampleVelocity(V_sampler, x);
     if (collisionSDF(wsP, uTime, uL, uDL) < 0.0) return v;
     vec4 T = unpackFields(textureLod(T_sampler, x/vec3(uN), 0.0), wsP.y);
@@ -4731,9 +4906,13 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 advected_out)
     // There is no flow through walls or colliders
     vec3 flows = vec3(greaterThan(a, vec3(0.0))) * vec3(notEqual(ivec3(Fx.x, Fy.y, Fz.z), ivec3(0)));
     vec3 gradp = dp*b/max(a, vec3(1.0e-3));
+#ifdef STRETCHED
+    vec3 sx = voxelSize(vec3(Fx) + 0.5), sy = voxelSize(vec3(Fy) + 0.5), sz = voxelSize(vec3(Fz) + 0.5);
+    gradp /= vec3(sx.y*sx.z, sy.x*sy.z, sz.x*sz.y); // (see sim-coefficients.glsl)
+#endif
 #ifdef SI_UNITS
-    float compression = airCompression((float(Fx.y) + 0.5)*uDL);
-    gradp /= vec3(compression, airCompression(float(Fy.y)*uDL), compression); // (see sim-coefficients.glsl)
+    float compression = airCompression(heightAt(float(Fx.y) + 0.5));
+    gradp /= vec3(compression, airCompression(heightAt(float(Fy.y))), compression); // (the same)
 #endif
     V_out = toHalf(vec4(flows*(v - gradp), 0.0));
 
@@ -4776,7 +4955,7 @@ void kernel(in ivec3 X, out vec4 T_out)
 'sim-surface': `
 // Which way is out? Finds the direction in which the smoke gets thinner, in and around the surface of anything dense. This is smoothed over
 // a few voxels, so that it is defined some way below the surface. The last channel is close to one wherever there is a surface. Also estimates the
-// height above it in voxels (which is negative below it). See billows.glsl
+// height above it (which is negative below it), in units of the smallest voxels. See billows.glsl
 
 uniform sampler3D activity_sampler;
 uniform ivec3 uSurfaceN;
@@ -4805,12 +4984,16 @@ void kernel(in ivec3 X, out vec4 surface_out, out vec4 height_out)
 
     // (but not if there is only a thin wisp)
     float thick = smoothstep(0.5, 0.95, opacity(uvw - 4.0*outwards/vec3(uN), 2.0));
-    surface_out = vec4(outwards, thick*smoothstep(0.1, 0.5, steepness));
+
+    // So far this assumed that the voxels are cubes
+    outwards /= voxelSize(uvw*vec3(uN));
+    float scale = 1.0/max(length(outwards), 1.0e-6);
+    surface_out = vec4(scale*outwards, thick*smoothstep(0.1, 0.5, steepness));
 
     // (each of the coarser grids blurs it over about twice the size of its voxels)
     float fine = 0.5 - opacity(uvw, 2.0);
     float coarse = 0.5 - opacity(uvw, 3.0);
-    height_out = vec4(mix(8.0*fine, 16.0*coarse, smoothstep(0.35, 0.5, abs(fine))));
+    height_out = vec4(scale*mix(8.0*fine, 16.0*coarse, smoothstep(0.35, 0.5, abs(fine))));
 }
 `,
 
@@ -4819,13 +5002,12 @@ void kernel(in ivec3 X, out vec4 surface_out, out vec4 height_out)
 // Follow the flow through each voxel center, both backwards and forwards in time over one timestep.
 // The resulting displacements (in voxel units) are then used to advect every field.
 //
-// The domain may expand during the step, about a fixed anchor point. This just changes the mapping between a voxel
+// The domain may expand during the step, about the center of its floor. This just changes the mapping between a voxel
 // of the new grid and its position in the old one, so it costs nothing extra: like a comoving grid in cosmology.
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler3D V_sampler;  // velocity at the start of the step
 uniform float uDLold;         // voxel size at the start of the step
-uniform vec3 uAnchor;         // fixed point of the domain expansion, as a fraction of its extents
 
 // Trajectories can leave through open sides (by at most a few voxels), but not through walls
 vec3 confine(in vec3 x)
@@ -4833,12 +5015,14 @@ vec3 confine(in vec3 x)
     return clamp(x, -8.0*vec3(uOpenLo), vec3(uN) + 8.0*vec3(uOpenHi));
 }
 
+vec3 speed(in vec3 x) { return sampleVelocity(V_sampler, x)/voxelSize(x); }
+
 // Third order Runge-Kutta (Ralston)
 vec3 trace(in vec3 x, in float c)
 {
-    vec3 k1 = sampleVelocity(V_sampler, x);
-    vec3 k2 = sampleVelocity(V_sampler, x + 0.50*c*k1);
-    vec3 k3 = sampleVelocity(V_sampler, x + 0.75*c*k2);
+    vec3 k1 = speed(x);
+    vec3 k2 = speed(x + 0.50*c*k1);
+    vec3 k3 = speed(x + 0.75*c*k2);
     return confine(x + c*(2.0*k1 + 3.0*k2 + 4.0*k3)/9.0);
 }
 
@@ -4846,10 +5030,9 @@ void kernel(in ivec3 X, out vec4 back_out, out vec4 forward_out)
 {
     vec3 x = vec3(X) + 0.5;
     float c = uDt/uDLold;
-    float stretch = uDL/uDLold;
-    vec3 a = uAnchor*vec3(uN);
-    back_out    = toHalf(vec4(trace(a + (x - a)*stretch, -c) - x, 0.0));
-    forward_out = toHalf(vec4(a + (trace(x, c) - a)/stretch - x, 0.0));
+    float expanded = uDL/uDLold;
+    back_out    = toHalf(vec4(trace(inVoxels(trueScale(x)*expanded), -c) - x, 0.0));
+    forward_out = toHalf(vec4(inVoxels(trueScale(trace(x, c))/expanded) - x, 0.0));
 }
 `,
 
@@ -4879,8 +5062,8 @@ vec3 turbulentDisplacement(in vec3 x)
     vec3 uvw = x/vec3(uN);
     float amplitude = uTurbulence*min(1.0, uDt*textureLod(vorticity_sampler, uvw, 0.0).w);
     if (amplitude < 0.01) return vec3(0.0);
-    vec3 c0 = x + textureLod(offsets0_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift0;
-    vec3 c1 = x + textureLod(offsets1_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift1;
+    vec3 c0 = trueScale(x) + textureLod(offsets0_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift0;
+    vec3 c1 = trueScale(x) + textureLod(offsets1_sampler, uvw, 0.0).xyz + 48.0*uNoiseShift1;
     vec3 sum = vec3(0.0);
     float frequency = 1.0/3.0;  // of the largest vortices, per voxel
     float octaves = log2(float(uScale)) + 1.0;
@@ -4911,6 +5094,10 @@ void kernel(in ivec3 X, out vec4 W_out)
     vec3 ddx = sampleVelocity(V_sampler, x + vec3(1.0, 0.0, 0.0)) - sampleVelocity(V_sampler, x - vec3(1.0, 0.0, 0.0));
     vec3 ddy = sampleVelocity(V_sampler, x + vec3(0.0, 1.0, 0.0)) - sampleVelocity(V_sampler, x - vec3(0.0, 1.0, 0.0));
     vec3 ddz = sampleVelocity(V_sampler, x + vec3(0.0, 0.0, 1.0)) - sampleVelocity(V_sampler, x - vec3(0.0, 0.0, 1.0));
+    vec3 size = voxelSize(x);
+    ddx /= size.x;
+    ddy /= size.y;
+    ddz /= size.z;
     vec3 curl = vec3(ddy.z - ddz.y, ddz.x - ddx.z, ddx.y - ddy.x) * 0.5/uDL;
     W_out = vec4(curl, length(curl));
 }
@@ -5205,7 +5392,7 @@ int lowest(in ivec3 X) { return int(floor(groundLevel(groundPosition(X).xz)/uStr
 // The velocity of the gas at a point relative to the center of the floor
 vec3 windAt(in vec3 s)
 {
-    vec3 x = s/uDL + vec3(0.5, 0.0, 0.5)*vec3(uN);
+    vec3 x = inVoxels(s/uDL);
     if (any(lessThan(x, vec3(0.0))) || any(greaterThan(x, vec3(uN)))) return vec3(0.0);
     return sampleVelocity(V_sampler, x);
 }
@@ -5518,7 +5705,7 @@ Block react(in ivec3 X)
     if (state.a > 0.02)
     {
         float near = max(max(max(east.state.b, west.state.b), max(south.state.b, north.state.b)), max(above.state.b, 3.0*below.state.b));
-        vec3 uvw = x/uL + vec3(0.5, 0.0, 0.5);
+        vec3 uvw = inVoxels(x/uDL)/vec3(uN);
         float hot = unpackFields(textureLod(T_sampler, clamp(uvw, vec3(0.0), vec3(1.0)), 0.0), x.y).r;
         if (hot > 250.0) near += 0.4*pow(hot/250.0, 2.0);
         if (state.b <= 0.0 && random.x < 1.0 - exp(-uDt*uFireSpeed*0.02*near)) state.b = 0.1;
@@ -5646,7 +5833,7 @@ bool solid(in ivec3 X) { return X.y < lowest(X.xz) || fetchState(X).r > 0.0; }
 vec3 groundPosition(in ivec3 X) { return (vec3(X) + 0.5 - vec3(0.5, 0.0, 0.5)*vec3(uStructureN))*uStructureH; }
 
 // Position within the domain of the gas, in voxel units
-vec3 gasPosition(in ivec3 X) { return groundPosition(X)/uDL + vec3(0.5, 0.0, 0.5)*vec3(uN); }
+vec3 gasPosition(in ivec3 X) { return inVoxels(groundPosition(X)/uDL); }
 
 bool inGas(in vec3 x) { return all(greaterThan(x, vec3(0.0))) && all(lessThan(x, vec3(uN))); }
 
@@ -5736,7 +5923,7 @@ float pressureAt(in ivec3 X, in vec3 x, out float acting)
     vec4 a, b;
     ivec3 G = clamp(ivec3(x), ivec3(0), uN - 1);
     toPrimitive(fetchFloat(U0_sampler, G), fetchFloat(U1_sampler, G), a, b);
-    return uPeak*(abs(b.x - airPressure(x.y*uDL)) + 0.5*a.x*dot(v, v));
+    return uPeak*(abs(b.x - airPressure(heightAt(x.y))) + 0.5*a.x*dot(v, v));
 }
 
 // (Changes can be smaller than an 8 bit texture can represent, so round up or down at random)

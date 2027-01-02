@@ -4,7 +4,7 @@
 uniform sampler3D source_sampler;
 uniform ivec3 uSize;  // of the level being written
 uniform int   uLevel;
-uniform float uVoxel; // size of a voxel at level zero
+uniform float uVoxel; // size of the smallest voxels at level zero
 
 void kernel(in ivec3 X, out vec4 extinction_out)
 {
@@ -17,7 +17,7 @@ void kernel(in ivec3 X, out vec4 extinction_out)
     }
 
     // The average over the three directions
-    float h = uVoxel*exp2(float(uLevel - 1));
+    float h = uVoxel*exp2(float(uLevel - 1))*dot(voxelSize((vec3(X) + 0.5)/vec3(uSize)*vec3(uN)), vec3(1.0/3.0));
     vec3 Tr = exp(-h*(k[0] + k[1]).rgb) + exp(-h*(k[2] + k[3]).rgb) + exp(-h*(k[4] + k[5]).rgb) + exp(-h*(k[6] + k[7]).rgb)
             + exp(-h*(k[0] + k[2]).rgb) + exp(-h*(k[1] + k[3]).rgb) + exp(-h*(k[4] + k[6]).rgb) + exp(-h*(k[5] + k[7]).rgb)
             + exp(-h*(k[0] + k[4]).rgb) + exp(-h*(k[1] + k[5]).rgb) + exp(-h*(k[2] + k[6]).rgb) + exp(-h*(k[3] + k[7]).rgb);

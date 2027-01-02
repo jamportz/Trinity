@@ -381,7 +381,7 @@ Light lightAt(in vec3 pos, in vec3 normal)
     float t0, t1;
     intersectBox(light.origin, light.ray, uVolMin, uVolMax, t0, t1);
     t0 = clamp(t0 + 0.5*uDL, 0.0, light.distance);
-    vec3 uvw = clamp((light.origin + t0*light.ray - uVolMin)/uL, vec3(0.5/vec3(uLightN)), vec3(1.0));
+    vec3 uvw = clamp(toVolume(light.origin + t0*light.ray), vec3(0.5/vec3(uLightN)), vec3(1.0));
     float falloff = (light.distance - t0)/light.distance;
     vec3 fluence = textureLod(fluence_sampler, uvw, 0.0).rgb;
     light.glow = ((fireball.w > 0.0) ? falloff*falloff : 0.0)*max(vec3(0.0), fluence - 7.0*skyRadiance(vec3(0.0, 1.0, 0.0)) - 0.6*uSunLight*max(0.0, uSunDir.y));

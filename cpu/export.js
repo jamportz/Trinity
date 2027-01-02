@@ -43,12 +43,22 @@ module.exports = function(GLU, options)
         /** Write the current state to a file, and return its size in bytes */
         save: function(solver, filename)
         {
-            let grids = VolumeIO.describeGrids(solver, options);
+            let even = VolumeIO.evenBlocks(solver);
+            let grids = VolumeIO.describeGrids(solver, options, even);
             let textures = VolumeIO.stateTextures(solver);
             let bricks = solver.getBricks();
             let density = grids.find(g => g.source == 'medium');
             for (const {source, channel, grid} of grids)
             {
+                if (source.startsWith('even'))
+                {
+                    for (const { texture, layers } of io.evaluateEven(solver, even, source == 'even-velocity', 4096))
+                    {
+                        encode(grid, texture, channel, layers.flat());
+                        native.clearTiles(texture.pointer, bricks.selected.data, bricks.selected.count);
+                    }
+                    continue;
+                }
                 if (source == 'medium' && bricks)
                 {
                     // Evaluate a part at a time, to save memory

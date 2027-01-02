@@ -32,9 +32,6 @@ uniform float uOldTanHalfFov;
 uniform float uMoved;                // time simulated since then, in timesteps
 uniform sampler3D motion_sampler;    // how the gas moves (see render-volume.glsl)
 uniform float uBehind;
-uniform vec3  uVolMin;
-uniform vec3  uL;
-uniform ivec3 uN;
 uniform vec3  uOldVolMin;
 uniform float uOldDL;
 
@@ -110,9 +107,9 @@ void main()
     vec3 x = uCamPos + abs(depth)*normalize(uCamDir + uTanHalfFov*(ndc.x*aspect*uCamX + ndc.y*uCamY));
     if (gas && uMoved > 0.0)
     {
-        vec3 uvw = (x - uVolMin)/uL;
+        vec3 uvw = toVolume(x);
         vec3 motion = textureLod(motion_sampler, uvw - uBehind*textureLod(motion_sampler, uvw, 0.0).xyz/vec3(uN), 0.0).xyz;
-        x = uOldVolMin + (uvw*vec3(uN) + uMoved*motion)*uOldDL;
+        x = uOldVolMin + (trueScale(uvw*vec3(uN) + uMoved*motion) + GRID_CENTER*uL/uDL)*uOldDL;
     }
     x -= uOldPos;
     float z = dot(x, uOldDir);

@@ -29,13 +29,15 @@ vec2 mapToGround(in vec2 uv)
     return 0.5*(uVolMin.xz + uVolMax.xz) + uGroundRange*m/max(1.0e-3, 1.0 - max(abs(m.x), abs(m.y)));
 }
 
+// Size of a voxel of the tables of light, at a point with the given texture coordinates
+float lightVoxel(in vec3 uvw) { return uDL*float(uN.x)/float(uLightN.x)*sizeAt(uvw); }
+
 // Fraction of sunlight reaching any point, inside or outside the volume
 vec3 sunTransmittance(in vec3 pos)
 {
     float t0, t1;
     if (!intersectBox(pos, uSunDir, uVolMin, uVolMax, t0, t1)) return vec3(1.0);
-    vec3 uvw = (pos + max(t0, 0.0)*uSunDir - uVolMin)/uL;
-    return exp(-textureLod(shadow_sampler, uvw, 0.0).rgb);
+    return exp(-textureLod(shadow_sampler, toVolume(pos + max(t0, 0.0)*uSunDir), 0.0).rgb);
 }
 
 // Light leaving the ground (which is a diffuse reflector)
@@ -64,14 +66,15 @@ vec3 fireballLight(in vec3 pos, out vec3 axis, out float covers, out float apart
     if (intersectBox(pos, axis, uVolMin, uVolMax, t0, t1))
     {
         const int STEPS = 10;
-        float h = uL.x/float(uLightN.x);
-        t0 = max(t0, 0.0) + 0.5*h;
+        t0 = max(t0, 0.0);
+        t0 += 0.5*lightVoxel(toVolume(pos + t0*axis));
         t1 = min(t1, distance - radius);
         float dt = max(0.0, t1 - t0)/float(STEPS);
         for (int n=ZERO; n<STEPS; ++n)
         {
             float t = t0 + (float(n) + 0.5)*dt;
-            depth += dt*textureLod(extinction_sampler, (pos + t*axis - uVolMin)/uL, log2(max(1.0, max(dt, 0.7*radius*t/distance)/h))).rgb;
+            vec3 uvw = toVolume(pos + t*axis);
+            depth += dt*textureLod(extinction_sampler, uvw, log2(max(1.0, max(dt, 0.7*radius*t/distance)/lightVoxel(uvw)))).rgb;
         }
     }
     return apart*2.0*PI_*(1.0 - covers)*textureLod(intensity_sampler, directionToMap(-axis), 0.0).rgb*exp(-depth);
@@ -91,20 +94,22 @@ vec3 trappedLight(in vec3 albedo)
 // from whatever is behind it) is multiplied by the last argument
 vec3 coneRadiance(in vec3 pos, in vec3 dir, in float aperture, in float start, in float brightness)
 {
-    float h = uL.x/float(uLightN.x);
     vec3 L = vec3(0.0);
     vec3 Tr = vec3(1.0);
     float t0, t1;
     if (intersectBox(pos, dir, uVolMin, uVolMax, t0, t1))
     {
-        float t = max(t0, 0.0) + start*h;
+        float t = max(t0, 0.0);
+        float h = lightVoxel(toVolume(pos + t*dir));
+        t += start*h;
         for (int n=ZERO; n<24; ++n)
         {
             float width = max(h, 2.0*aperture*t);
             float dt = min(0.75*width, t1 - t);
             if (dt <= 0.0 || max(Tr.x, max(Tr.y, Tr.z)) < 0.01) break;
-            vec3 uvw = (pos + (t + 0.5*dt)*dir - uVolMin)/uL;
-            float lod = log2(width/h);
+            vec3 uvw = toVolume(pos + (t + 0.5*dt)*dir);
+            h = lightVoxel(uvw);
+            float lod = log2(max(1.0, width/h));
             vec3 extinction = textureLod(extinction_sampler, uvw, lod).rgb;
             vec4 glow       = textureLod(emission_sampler,   uvw, lod);
             vec4 scattered  = textureLod(scatter_sampler,    uvw, lod);

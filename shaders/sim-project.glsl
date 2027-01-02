@@ -36,9 +36,13 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 advected_out)
     // There is no flow through walls or colliders
     vec3 flows = vec3(greaterThan(a, vec3(0.0))) * vec3(notEqual(ivec3(Fx.x, Fy.y, Fz.z), ivec3(0)));
     vec3 gradp = dp*b/max(a, vec3(1.0e-3));
+#ifdef STRETCHED
+    vec3 sx = voxelSize(vec3(Fx) + 0.5), sy = voxelSize(vec3(Fy) + 0.5), sz = voxelSize(vec3(Fz) + 0.5);
+    gradp /= vec3(sx.y*sx.z, sy.x*sy.z, sz.x*sz.y); // (see sim-coefficients.glsl)
+#endif
 #ifdef SI_UNITS
-    float compression = airCompression((float(Fx.y) + 0.5)*uDL);
-    gradp /= vec3(compression, airCompression(float(Fy.y)*uDL), compression); // (see sim-coefficients.glsl)
+    float compression = airCompression(heightAt(float(Fx.y) + 0.5));
+    gradp /= vec3(compression, airCompression(heightAt(float(Fy.y))), compression); // (the same)
 #endif
     V_out = toHalf(vec4(flows*(v - gradp), 0.0));
 

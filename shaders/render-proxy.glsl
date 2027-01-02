@@ -10,7 +10,7 @@ void kernel(in ivec3 X, out vec4 extinction_out, out vec4 scattering_out)
     evaluateCoarse(uvw, extinction, scattering, emission);
 
     // The last channel is only zero where there is nothing to see, which lets rays skip over empty space
-    float visible = uDL*(dot(extinction, vec3(1.0)) + dot(emission, vec3(1.0))/(1.0e-6 + dot(uSunLight + uSkyColor, vec3(1.0))));
+    float visible = uDL*sizeAt(uvw)*(dot(extinction, vec3(1.0)) + dot(emission, vec3(1.0))/(1.0e-6 + dot(uSunLight + uSkyColor, vec3(1.0))));
     extinction_out = vec4(extinction, min(visible, 1.0e3));
     scattering_out = vec4(scattering, dot(extinction, vec3(1.0/3.0)));
 }

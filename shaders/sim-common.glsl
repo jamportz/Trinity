@@ -10,11 +10,12 @@
 //
 // while pressure and all the advected scalars live at voxel centers.
 // Positions named x below are in "voxel units", i.e. x = wsP/h, so the domain is the box [0, uN].
+// (That is if all the voxels are the same size. If not, see grid.glsl)
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform ivec3 uN;       // resolution of the velocity and pressure grid
 uniform vec3  uL;       // world-space extents of the grid
-uniform float uDL;      // world-space voxel size (h)
+uniform float uDL;      // world-space size of the (smallest) voxels (h)
 uniform ivec3 uOpenLo;  // per axis: 1 if the lower side of the domain is open, 0 if it is a solid wall
 uniform ivec3 uOpenHi;  // per axis: 1 if the upper side of the domain is open, 0 if it is a solid wall
 uniform float uTime;

@@ -1,6 +1,6 @@
 // Which way is out? Finds the direction in which the smoke gets thinner, in and around the surface of anything dense. This is smoothed over
 // a few voxels, so that it is defined some way below the surface. The last channel is close to one wherever there is a surface. Also estimates the
-// height above it in voxels (which is negative below it). See billows.glsl
+// height above it (which is negative below it), in units of the smallest voxels. See billows.glsl
 
 uniform sampler3D activity_sampler;
 uniform ivec3 uSurfaceN;
@@ -29,10 +29,14 @@ void kernel(in ivec3 X, out vec4 surface_out, out vec4 height_out)
 
     // (but not if there is only a thin wisp)
     float thick = smoothstep(0.5, 0.95, opacity(uvw - 4.0*outwards/vec3(uN), 2.0));
-    surface_out = vec4(outwards, thick*smoothstep(0.1, 0.5, steepness));
+
+    // So far this assumed that the voxels are cubes
+    outwards /= voxelSize(uvw*vec3(uN));
+    float scale = 1.0/max(length(outwards), 1.0e-6);
+    surface_out = vec4(scale*outwards, thick*smoothstep(0.1, 0.5, steepness));
 
     // (each of the coarser grids blurs it over about twice the size of its voxels)
     float fine = 0.5 - opacity(uvw, 2.0);
     float coarse = 0.5 - opacity(uvw, 3.0);
-    height_out = vec4(mix(8.0*fine, 16.0*coarse, smoothstep(0.35, 0.5, abs(fine))));
+    height_out = vec4(scale*mix(8.0*fine, 16.0*coarse, smoothstep(0.35, 0.5, abs(fine))));
 }

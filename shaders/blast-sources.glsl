@@ -7,7 +7,7 @@ void kernel(in ivec3 X, out vec4 U0_out, out vec4 U1_out)
 {
     vec4 a, b;
     toPrimitive(fetchFloat(U0_sampler, X), fetchFloat(U1_sampler, X), a, b);
-    vec3 wsP = (vec3(X) + 0.5)*uDL;
+    vec3 wsP = worldPosition(vec3(X) + 0.5);
     if (collisionSDF(wsP, uTime, uL, uDL) >= 0.0)
     {
         float ambient = airTemperature(wsP.y);

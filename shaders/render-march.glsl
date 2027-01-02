@@ -34,8 +34,8 @@ void main()
     {
         float phase = phaseFunction(dot(dir, uSunDir), uAnisotropy);
         float pixel = uTanHalfFov/uResolution.y;
-        float h = max(uStepSize*uVoxel, pixel*t0);
-        float hLight = uL.x/float(uLightN.x);
+        float h = max(uStepSize*uVoxel*sizeAlong(toVolume(pos + t0*dir), dir), pixel*t0);
+        float hLight = uDL*float(uN.x)/float(uLightN.x); // (this and uVoxel are for the smallest voxels)
         float offset = dither();
         float t = t0;                                                   // the last point to be looked up,
         vec3 lastExtinction = vec3(0.0), lastSource = vec3(0.0);        // and what was there
@@ -46,10 +46,12 @@ void main()
             if (t >= t1) break;
 
             // Take large steps through empty space
-            vec3 uvw = (pos + t*dir - uVolMin)/uL;
+            vec3 uvw = toVolume(pos + t*dir);
+            float size = sizeAlong(uvw, dir);
             if (textureLod(extinction_sampler, uvw, 3.0).a < 1.0e-5)
             {
-                t += 3.0*hLight;
+                t += 3.0*hLight*size;
+                h = max(uStepSize*uVoxel*size, pixel*t);
                 dt = h*offset;
                 lastExtinction = lastSource = vec3(0.0);
                 continue;
@@ -61,7 +63,7 @@ void main()
             dt = min(dt, t1 - t);
 
             // Where is the gas which is now at the next point in the current state?
-            uvw = (pos + (t + dt)*dir - uVolMin)/uL;
+            uvw = toVolume(pos + (t + dt)*dir);
             vec3 x = uvw*vec3(uN);
             if (uBehind > 0.0) x -= uBehind*textureLod(motion_sampler, uvw, 0.0).xyz;
             vec3 P = clamp(x, vec3(0.0), vec3(uN))*float(uScale);
@@ -103,7 +105,7 @@ void main()
                 if (max(Tr.x, max(Tr.y, Tr.z)) < 0.005) { Tr = vec3(0.0); break; }
             }
             t += dt;
-            h = max(uStepSize*uVoxel, pixel*t);
+            h = max(uStepSize*uVoxel*size, pixel*t);
 
             // Take smaller steps through dense regions to resolve their surfaces, and larger ones once most of the light is blocked
             dt = h*clamp(0.8/max(1.0e-6, density*h), 0.5, 1.0)*mix(2.0, 1.0, max(Tr.x, max(Tr.y, Tr.z)));

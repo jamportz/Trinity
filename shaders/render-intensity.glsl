@@ -45,7 +45,7 @@ void main()
     {
         float t = (float(i) + start)*dt;
         if (t >= 2.0*radius) break;
-        vec3 uvw = (pos - t*dir - uVolMin)/uL;
+        vec3 uvw = toVolume(pos - t*dir);
         if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) continue;
         vec3 extinction, scattering, emission;
         evaluateMedium(uvw, extinction, scattering, emission);

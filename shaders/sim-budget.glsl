@@ -16,7 +16,7 @@ layout(location = 0) out vec4 budget_out;
 void main()
 {
     ivec2 ij = ivec2(gl_FragCoord.xy);
-    float height = (float(ij.y) + 0.5)*uDL;
+    float height = heightAt(float(ij.y) + 0.5);
     float ambient = airTemperature(height);
     float cooling = risingCools(height, 0.0)/ambient;
     float expansion = uGravity/(1.4*GAS_CONSTANT*ambient);
@@ -28,8 +28,9 @@ void main()
         vec3 v = texelFetch(V_sampler, X, 0).xyz;
         float change = texelFetch(heating_sampler, X, 0).x + v.y*(b*expansion - (1.0 - b)*cooling);
         vec3 outwards = max(-v, vec3(0.0))*vec3(equal(X, ivec3(0)))*vec3(uOpenLo) + max(v, vec3(0.0))*vec3(equal(X, uN - 1))*vec3(uOpenHi);
-        change -= b*(outwards.x + outwards.y + outwards.z)/uDL;
-        sum += vec3(b, change, max(0.0, b*(1.0 - b)));
+        vec3 size = voxelSize(vec3(X) + 0.5);
+        change -= b*dot(outwards/size, vec3(1.0))/uDL;
+        sum += size.x*size.y*size.z*vec3(b, change, max(0.0, b*(1.0 - b)));
     }
     budget_out = vec4(sum, 1.0);
 }

@@ -341,6 +341,7 @@ float phaseFunction(float mu,         // cosine of angle between incident and sc
 // the speed of a bubble, which depends on gravity. So these are the settings for one of the explosions listed above, given those which suit
 // 21 kilotons near the ground:
 //   size:          of the domain, in meters
+//   stretch, core: make the voxels larger towards the sides (optional, see Solver.defaults)
 //   smallest:      size of the domain at the start, as a fraction of that (it grows quickly, over the time "growing")
 //   blast:         how long to solve for the shock wave, in seconds
 //   spreading:     time in which the domain doubles in size, as it follows the cloud
@@ -350,15 +351,16 @@ float phaseFunction(float mu,         // cosine of angle between incident and sc
 //   clarity:       (returned) how much clearer the air should be, for the largest to be visible from so far away
 //   closeness:     if more than zero, the largest explosions are seen from closer than this, to keep their surroundings recognizable
 // and the same settings are used for explosions high up, except that the domain is larger if necessary.
-function fit(name, { N, size, smallest, growing, blast, spreading, timestep, duration, camera, closeness })
+function fit(name, { N, size, stretch, core, smallest, growing, blast, spreading, timestep, duration, camera, closeness })
 {
+    stretch = stretch || [1.0, 1.0, 1.0];
     let { yield_kt, burst_height, crater } = BOMBS[name];
     let scale = Math.cbrt(yield_kt/21.0);
     let extent = Math.pow(scale, (scale > 1.0) ? 1.0 - (closeness || 0.0) : 1.0);
     let slower = Math.pow(yield_kt/21.0, 0.2);          // (the size of the fireball increases with the yield to the power of 0.4)
     let height = burst_height/scale;
     let start = Math.min(130.0, Math.max(120.0, 0.17*height)); // (as in the "common" program)
-    let tall = size*N[1]/N[0];
+    let tall = size*N[1]*stretch[1]/(N[0]*stretch[0]);
     let larger = Math.max(1.0, (height + 420.0)*scale/(tall*extent));
     let first = Math.min(1.0, Math.max(smallest/larger, (height + 2.3*start)*scale/(tall*larger*extent)));
     let round = x => Number(x.toPrecision(4));
@@ -367,7 +369,7 @@ function fit(name, { N, size, smallest, growing, blast, spreading, timestep, dur
     let place = ([x, y, z]) => [center + x*extent*larger, y*extent*larger, center + z*extent*larger].map(round);
     return {
         solver: {
-            Nx: N[0], Ny: N[1], Nz: N[2], voxel_size: round(size*extent/N[0]), explosion: name,
+            Nx: N[0], Ny: N[1], Nz: N[2], voxel_size: round(size*extent/(N[0]*stretch[0])), stretch: stretch, ...(core ? { core: core } : {}), explosion: name,
             // (each step is shown for 1/12 s, see Trinity.advance_film, so this starts off in slow motion)
             timestep: round(timestep*slower), timestep_start: round(0.0014*scale), timestep_growth: 0.07,
             growth_time: round(spreading*larger*extent/slower), growth_power: 1.0, early_scale: round(first), early_time: round(growing*larger*larger*extent),
@@ -483,7 +485,7 @@ const cityInject = insert(inject, '    vec3 X = fromGroundZero(wsP, L);\n', `
 `).replace('dust_lift*0.02*', 'dust_lift*0.006*');
 
 add('City', 'Trinity',
-    { N: [192, 112, 192], size: 3168.0, smallest: 0.25, growing: 1.2, blast: 3.6, spreading: 40.0, timestep: 0.125, duration: 80.0, camera: { pos: [-1254.0, 420.0, 1696.0], tar: [0.0, 390.0, 0.0] }, closeness: 0.4 },
+    { N: [176, 144, 176], size: 3168.0, stretch: [2.25, 1.6, 2.25], core: [0.6, 0.7, 0.6], smallest: 0.45, growing: 1.2, blast: 3.6, spreading: 40.0, timestep: 0.125, duration: 80.0, camera: { pos: [-1254.0, 420.0, 1696.0], tar: [0.0, 390.0, 0.0] }, closeness: 0.4 },
     {
         group: 'Nuclear',
         description: 'What one of these bombs would do to a city. The shock wave, falling buildings, dust and fires are all simulated.',

@@ -90,7 +90,8 @@ Blast.prototype.measureSpeed = function*(solver)
         if (!front && p > 0.4*highest) front = width/2 - i;
         if (front && width/2 - i > front - 5) peak = Math.max(peak, p);
     }
-    this.front = { radius: front*solver.domain.dL, pressure: peak, left: front > 0.94*width/2 };
+    let domain = solver.domain;
+    this.front = { radius: domain.position(width/2 + front, 0) - domain.position(width/2, 0), pressure: peak, left: front > 0.94*width/2 };
     return speed;
 }
 
@@ -116,6 +117,6 @@ Blast.prototype.step = function*(solver, time, dt)
         let h1 = solver.domainAt(time + (n + 1)*sub).dL;
         // One sweep along each axis, in alternating order so that the splitting error cancels
         for (const axis of ((solver.frame + n) % 2) ? ['z', 'y', 'x'] : ['x', 'y', 'z'])
-            yield* this.update(solver, 'blast-sweep-' + axis, { uDt: sub, uH: h0, uHnew: h1, uAnchor: solver.domain.anchor, uStrong: strong, aperture_sampler: solver.aperture });
+            yield* this.update(solver, 'blast-sweep-' + axis, { uDt: sub, uH: h0, uHnew: h1, uStrong: strong, aperture_sampler: solver.aperture });
     }
 }

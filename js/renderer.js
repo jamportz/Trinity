@@ -109,6 +109,7 @@ Renderer.programOptions = function()
 {
     let code = trinity.getGlsl('render');
     let options = '\n';
+    if (trinity.getSolver().isStretched())                    options += '#define STRETCHED\n';
     if (trinity.getSolver().settings.use_medium)              options += '#define HAS_MEDIUM\n';
     if (trinity.getSolver().settings.si_units)                options += '#define SI_UNITS\n';
     if (trinity.getSolver().settings.structure)               options += '#define HAS_STRUCTURE\n' + Structure.programOptions();
@@ -127,14 +128,16 @@ Renderer.prototype.compileShaders = function()
     Solver.discard(this.new_kernels);
     Solver.discard(this.new_programs);
 
-    let common   = Renderer.programOptions() + Shaders['render-common'] + Shaders['atmosphere'] + Shaders['ground'];
+    let grid     = Shaders['grid'] + Shaders['render-grid'];
+    let common   = Renderer.programOptions() + Shaders['render-common'] + grid + Shaders['atmosphere'] + Shaders['ground'];
+    let simple   = Renderer.programOptions() + 'uniform vec3 uVolMin, uL;\nuniform ivec3 uN;\nuniform float uDL;\n' + grid;
     let user     = trinity.getProgramGlsl(['common', 'collide', 'render']);
     let indirect = common + Shaders['render-indirect'];
     let bricks   = trinity.getSolver().usesBricks() ? '#define HAS_BRICKS\n' + Shaders['bricks'] : '';
     let billows  = trinity.getSolver().billowsShader();
 
     let kernels = {
-        'opacity':  ['', { slab: 8 }],
+        'opacity':  [simple, { slab: 8 }],
         'proxy':    [common + user + Shaders['render-medium'], { slab: 4, fields: 2, preamble: 'init();' }],
         'emission': [common + user + bricks + Shaders['render-medium'], { slab: GLU.tiled ? 8 : 4, preamble: 'init();' }],
         'shadow':   [common, { slab: 8 }],
@@ -161,10 +164,10 @@ Renderer.prototype.compileShaders = function()
         'scene':      view + structure + scene,
         'volume':     view + bricks + billows + Shaders['render-medium'] + Shaders['render-volume'],
         ...(bricks ? { 'march': view + bricks + Shaders['render-medium'] + Shaders['render-march'] } : {}),
-        'fireball':   Shaders['render-fireball'],
+        'fireball':   simple + Shaders['render-fireball'],
         'intensity':  common + user + bricks + Shaders['render-medium'] + Shaders['render-intensity'],
         'average':    Shaders['render-intensity-average'],
-        'upsample':   Shaders['render-upsample'],
+        'upsample':   simple + Shaders['render-upsample'],
         'ground':     indirect + Shaders['render-ground'],
         'sky':        Shaders['render-sky'],
         'soil':       Shaders['render-soil'],
@@ -377,7 +380,7 @@ Renderer.prototype.sceneUniforms = function(solver, domain, time)
     }
     if (S.sunCurve) sunLight = sunLight.map(c => c*Renderer.interpolate(S.sunCurve, time));
 
-    return Object.assign({}, solver.getUserUniforms(), this.mediumUniforms(), solver.atmosphereUniforms(), solver.groundUniforms(time), {
+    return Object.assign({}, solver.getUserUniforms(), this.mediumUniforms(), solver.gridUniforms(), solver.atmosphereUniforms(), solver.groundUniforms(time), {
         uVolMin: domain.boundsMin,
         uVolMax: domain.boundsMax,
         uL: domain.L,
@@ -497,15 +500,15 @@ Renderer.prototype.updateLighting = function*(domain, uniforms, running)
     {
         let [extinction, scattering, emission] = this.proxy;
         yield* this.kernels['proxy'].jobs([extinction, scattering], uniforms);
-        this.kernels['opacity'].mips(extinction, { uVoxel: uniforms.uL[0]/this.lightN[0] });
+        this.kernels['opacity'].mips(extinction, Object.assign({}, uniforms, { uVoxel: domain.dL*domain.N[0]/this.lightN[0] }));
         scattering.generateMips();
         yield* this.kernels['emission'].jobs([emission], uniforms);
         emission.generateMips();
         yield* this.kernels['shadow'].jobs([this.shadow], uniforms);
         if (uniforms.summary_sampler) uniforms.summary_sampler.generateMips();
         this.fireball.bind();
-        this.programs['fireball'].bind().set({
-            emission_sampler: this.proxy[2], uLevel: Math.max(0, Math.ceil(Math.log2(Math.max(...this.lightN)/16))), uVolMin: domain.boundsMin, uL: domain.L,
+        this.programs['fireball'].bind().set(uniforms).set({
+            emission_sampler: this.proxy[2], uLevel: Math.max(0, Math.ceil(Math.log2(Math.max(...this.lightN)/16))),
             uDefault: domain.boundsMin.map((x, a) => x + [0.5, 0.15, 0.5][a]*domain.L[a]) });
         GLU.drawFullscreen();
         this.fields_dirty = false;
@@ -547,7 +550,7 @@ Renderer.prototype.updateLighting = function*(domain, uniforms, running)
     }
 }
 
-/** Size of the smallest voxels of the gas */
+/** Size of the smallest voxels of the smoke */
 Renderer.finestVoxel = function(solver)
 {
     return solver.getShownDomain().dL/(solver.getBricks() ? solver.getBricks().scale : 1.0);

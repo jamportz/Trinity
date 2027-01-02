@@ -4,7 +4,8 @@
 //   aperture:     fraction of the face which is not covered by a collider, estimated from the SDF. Allowing this to vary
 //                 continuously gives smooth colliders rather than staircases, see "A Fast Variational Framework for
 //                 Accurate Solid-Fluid Coupling", Batty, Bertails & Bridson (2007).
-//   coefficient:  aperture/density. Hot gas is much lighter than cold, so the same pressure gradient accelerates it more.
+//   coefficient:  aperture/density. Hot gas is much lighter than cold, so the same pressure gradient accelerates it more. This also includes the area
+//                 of the face, divided by the distance between the voxels on either side, both relative to those of the smallest voxels.
 //
 // In SI units this also allows for rising gas to expand as the pressure of the atmosphere falls. What is conserved is then its volume
 // times airCompression(height), and the coefficient includes further factors which keep the equation symmetric (and energy conserved):
@@ -29,7 +30,7 @@ float solidSDF(in vec3 wsP)
 
 float aperture(in vec3 x)
 {
-    float a = clamp(0.5 + solidSDF(x*uDL)/uDL, 0.0, 1.0);
+    float a = clamp(0.5 + solidSDF(worldPosition(x))/(uDL*voxelSize(x).y), 0.0, 1.0);
     return (a < 0.05) ? 0.0 : floor(a*255.0 + 0.5)/255.0; // (exactly as it will be stored)
 }
 
@@ -37,13 +38,14 @@ float density(in vec3 x)
 {
 #ifdef HAS_DENSITY
     x = clamp(x, vec3(0.5), vec3(uN) - 0.5);
-    vec4 T = unpackFields(textureLod(T_sampler, x/vec3(uN), 0.0), x.y*uDL);
+    vec3 wsP = worldPosition(x);
+    vec4 T = unpackFields(textureLod(T_sampler, x/vec3(uN), 0.0), wsP.y);
     #ifdef HAS_MEDIUM
     vec3 medium = textureLod(absorption_sampler, x/vec3(uN), 0.0).rgb + textureLod(scattering_sampler, x/vec3(uN), 0.0).rgb;
     #else
     vec3 medium = vec3(0.0);
     #endif
-    return max(1.0e-2, fluidDensity(x*uDL, uTime, uL, uDL, T, medium));
+    return max(1.0e-2, fluidDensity(wsP, uTime, uL, uDL, T, medium));
 #else
     return 1.0;
 #endif
@@ -71,16 +73,18 @@ void kernel(in ivec3 X, out vec4 coefficient_out, out vec4 aperture_out)
     vec3 last = vec3(equal(X, uN - uOpenHi))*vec3(uOpenHi);
     if (dot(first + last, vec3(1.0)) > 0.0)
     {
-        vec3 outside = vec3(solidSDF((c - vec3(1.0, 0.0, 0.0))*uDL), solidSDF((c - vec3(0.0, 1.0, 0.0))*uDL), solidSDF((c - vec3(0.0, 0.0, 1.0))*uDL));
+        vec3 outside = vec3(solidSDF(worldPosition(c - vec3(1.0, 0.0, 0.0))), solidSDF(worldPosition(c - vec3(0.0, 1.0, 0.0))), solidSDF(worldPosition(c - vec3(0.0, 0.0, 1.0))));
         a *= 1.0 - first*vec3(lessThan(outside, vec3(0.0)));
-        if (solidSDF(c*uDL) < 0.0) a *= 1.0 - last;
+        if (solidSDF(worldPosition(c)) < 0.0) a *= 1.0 - last;
     }
 
     float rho = density(c);
     vec3 rhoFace = 0.5*vec3(rho + density(c - vec3(1.0, 0.0, 0.0)),
                             rho + density(c - vec3(0.0, 1.0, 0.0)),
                             rho + density(c - vec3(0.0, 0.0, 1.0)));
-    float s = stratification(c.y*uDL);
-    coefficient_out = vec4(a*vec3(s, stratification(float(X.y)*uDL), s)/rhoFace, 0.0);
-    aperture_out = vec4(a, solidSDF(c*uDL) < 0.0 ? 0.0 : 1.0);
+    float s = stratification(heightAt(c.y));
+    vec3 size = voxelSize(c);
+    vec3 shape = size.yzx*size.zxy/voxelSize(vec3(X));
+    coefficient_out = vec4(a*shape*vec3(s, stratification(heightAt(float(X.y))), s)/rhoFace, 0.0);
+    aperture_out = vec4(a, solidSDF(worldPosition(c)) < 0.0 ? 0.0 : 1.0);
 }

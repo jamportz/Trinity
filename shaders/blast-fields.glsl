@@ -38,7 +38,7 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 T_out)
     }
     v *= vec3(greaterThan(X + uOpenLo, ivec3(0))); // no flow through walls
 
-    float height = (float(X.y) + 0.5)*uDL;
+    float height = heightAt(float(X.y) + 0.5);
     float temperature = b.x/(GAS_CONSTANT*a.x);
     float squeezed = pow(b.x/airPressure(height), (GAMMA - 1.0)/GAMMA);
     if (uRemoveSound) { temperature /= squeezed; squeezed = 1.0; }

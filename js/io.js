@@ -86,11 +86,10 @@ VolumeIO.prototype.getKernel = function(name, source, options)
     return this.kernels[name] = kernel;
 }
 
-/** Temperature of the undisturbed air, as a function of height in voxels (see VDB.Grid) */
-VolumeIO.airProfile = (solver) => (scale) => {
+/** Temperature of the undisturbed air, as a function of height in voxels of a given size (see VDB.Grid) */
+VolumeIO.airProfile = (solver) => (h) => {
     let S = solver.settings;
     let domain = solver.getDomain();
-    let h = domain.dL/scale;
     return { start: S.air_temperature - S.lapse_rate*(domain.boundsMin[1] + 0.5*h), slope: -S.lapse_rate*h, least: Math.min(S.air_temperature, 216.65) };
 };
 
@@ -105,8 +104,11 @@ VolumeIO.airProfile = (solver) => (scale) => {
 *
 * and with the "resume" option, all the other fields which the scene makes use of, and the temperature etc. of the
 * clear air outside the smoke.
+*
+* If the voxels are not all the same size, the first three are resampled (see evenBlocks, whose result is then needed here). The fields which are only used to
+* carry on from here are saved as they are, as if they did have the same size. Their names start with "grid_".
 */
-VolumeIO.describeGrids = function(solver, options)
+VolumeIO.describeGrids = function(solver, options, even=null)
 {
     let S = solver.settings;
     let domain = solver.getDomain();
@@ -120,16 +122,20 @@ VolumeIO.describeGrids = function(solver, options)
     let grids = [];
     let add = (source, channel, description) => {
         let isCoarse = ['velocity', 'faces', 'coarse', 'pattern0', 'pattern1'].includes(source);
-        if (description.air) description = Object.assign({}, description, { air: description.air((isCoarse || !bricks) ? 1 : bricks.scale) });
-        grids.push({ source: source, channel: channel, grid: new VDB.Grid(Object.assign({ type: 'float', transform: isCoarse ? coarse : fine }, description)) });
+        let placement = (source == 'even') ? transform(even.voxel) : (source == 'even-velocity') ? transform(even.voxel*bricks.scale) : isCoarse ? coarse : fine;
+        if (even && !source.startsWith('even') && !description.transform) description.name = 'grid_' + description.name;
+        if (description.air) description = Object.assign({}, description, { air: description.air(placement[0][0]) });
+        grids.push({ source: source, channel: channel, grid: new VDB.Grid(Object.assign({ type: 'float', transform: placement }, description)) });
     };
+    let warmth = { gridClass: 'fog volume', threshold: S.si_units ? 0.5/S.air_temperature : 1.0e-5, air: S.si_units ? VolumeIO.airProfile(solver) : null };
     if (options.density || options.resume)
-        add('medium', 0, { name: 'density', gridClass: 'fog volume', threshold: 1.0e-5/domain.dL });
+        add(even ? 'even' : 'medium', 0, { name: 'density', gridClass: 'fog volume', threshold: 1.0e-5/domain.dL });
+    if (even && options.temperature && S.channels[0])
+        add('even', 1, Object.assign({ name: S.channels[0] }, warmth));
     S.channels.forEach((name, c) => {
         if (!name) return;
-        if (!options.resume && !(c == 0 && options.temperature)) return;
-        let kelvin = (c == 0 && S.si_units);
-        let description = { gridClass: 'fog volume', threshold: kelvin ? 0.5/S.air_temperature : 1.0e-5, air: kelvin ? VolumeIO.airProfile(solver) : null };
+        if (!options.resume && !(c == 0 && options.temperature && !even)) return;
+        let description = (c == 0) ? warmth : { gridClass: 'fog volume', threshold: 1.0e-5 };
         add('T', c, Object.assign({ name: name }, description));
         if (options.resume && bricks) add('coarse', c, Object.assign({ name: 'coarse_' + name }, description));
     });
@@ -159,8 +165,8 @@ VolumeIO.describeGrids = function(solver, options)
             add('motion', 3, Object.assign({ name: 'structure_strength' }, placement));
         }
     }
-    if (options.velocity || options.resume)
-        add('velocity', 0, { name: 'v', type: 'vec3s', threshold: 1.0e-4*domain.dL/Math.max(1.0e-9, S.timestep), vectorType: 'contravariant relative' });
+    if (options.velocity || (options.resume && !even))
+        add(even ? 'even-velocity' : 'velocity', 0, { name: 'v', type: 'vec3s', threshold: 1.0e-4*domain.dL/Math.max(1.0e-9, S.timestep), vectorType: 'contravariant relative' });
     // (the solver stores each component of the velocity in the middle of a face of the voxel, rather than at its center)
     if (options.resume)
         add('faces', 0, { name: 'v_staggered', type: 'vec3s', gridClass: 'staggered', vectorType: 'contravariant relative' });
@@ -196,6 +202,60 @@ VolumeIO.prototype.evaluateVelocity = function*(solver)
     yield* this.getKernel('export-velocity', Renderer.programOptions() + trinity.getSolver().commonShader() + Shaders['export-velocity'], { slab: 8 }).jobs(
         [solver.V[1]], Object.assign({ V_sampler: solver.V[0] }, solver.uniforms_grid));
     return solver.V[1];
+}
+
+/** Most other applications need voxels which are all the same size. If they are not (see shaders/grid.glsl), this chooses a size for them to be resampled at, and
+*   returns this, and the positions of blocks of 16^3 such voxels which cover all of the smoke */
+VolumeIO.evenBlocks = function(solver)
+{
+    const B = BrickGrid.BRICK;
+    let bricks = solver.getBricks();
+    if (!solver.isStretched() || !bricks) return null;
+    let domain = solver.getDomain();
+    let volume = 0.0;
+    let boxes = bricks.listTiles(bricks.current).flat().map(({brick}) => {
+        let [low, high] = [0, 1].map(side => brick.map((x, a) => domain.position((x + side)*B/bricks.scale, a) - domain.boundsMin[a]));
+        volume += high.reduce((product, x, a) => product*(x - low[a]), 1.0);
+        return [low, high];
+    });
+
+    // As small as the smallest there are now, unless that would take many more of them
+    let voxel = Math.max(domain.dL/bricks.scale, Math.cbrt(volume/(3.0*B*B*B*Math.max(1, boxes.length))));
+    let size = B*voxel;
+    let blocks = new Set();
+    for (const [low, high] of boxes)
+    {
+        let [a, b] = [low.map(x => Math.floor(x/size + 1.0e-4)), high.map(x => Math.ceil(x/size - 1.0e-4))];
+        for (let k=a[2]; k<b[2]; ++k)
+            for (let j=a[1]; j<b[1]; ++j)
+                for (let i=a[0]; i<b[0]; ++i) blocks.add([i, j, k].join());
+    }
+    return { voxel: voxel, blocks: Array.from(blocks, key => key.split(',').map(Number)) };
+}
+
+/** Evaluate the density and temperature in some of these blocks, or the velocity (at a lower resolution). This is a generator, which yields batches of them: for each,
+*   the texture which they were written to, and a list of blocks of 8^3 texels in the same form as that from listBlocks */
+VolumeIO.prototype.evaluateEven = function*(solver, even, velocity=false, most=Infinity)
+{
+    const B = BrickGrid.BRICK, TILE = BrickGrid.TILE;
+    let bricks = solver.getBricks();
+    solver.setGridUniforms(solver.getDomain(), solver.time, 0.0);
+    let uniforms = Object.assign({}, solver.getUserUniforms(), solver.uniforms_grid, trinity.getRenderer().mediumUniforms(), solver.scalarUniforms(0), bricks.getUniforms(),
+                                 solver.billowUniforms(), { V_sampler: solver.V[0], uEvenVoxel: even.voxel*(velocity ? bricks.scale : 1) });
+    let source = (velocity ? '#define EXPORT_VELOCITY\n' : '') + Renderer.programOptions() + solver.commonShader() + trinity.getProgramGlsl(['common', 'collide', 'render'])
+               + '#define HAS_BRICKS\n' + Shaders['bricks'] + solver.billowsShader() + Shaders['render-medium'] + Shaders['export-even'];
+    let kernel = this.getKernel(velocity ? 'export-even-velocity' : 'export-even', source, { bricks: true, preamble: 'init();' });
+    let blocks = velocity ? Array.from(new Set(even.blocks.map(block => block.map(x => Math.floor(x/bricks.scale)).join())), key => key.split(',').map(Number)) : even.blocks;
+    let [nx, ny, nz] = bricks.tiles;
+    let batch = Math.min(most, nx*ny*nz);
+    for (let first=0; first<blocks.length; first+=batch)
+    {
+        let rows = Array.from({length: nz}, () => []);
+        blocks.slice(first, first + batch).forEach((block, n) => { let z = Math.floor(n/(nx*ny)); rows[z].push({ tile: [n % nx, Math.floor(n/nx) % ny, z], brick: block }); });
+        bricks.selected.set(rows);
+        GLU.complete(kernel.jobs(bricks.selected, bricks.pools[1], uniforms));
+        yield { texture: bricks.pools[1], layers: VolumeIO.listBlocks(solver, 'T', bricks.pools[1].size, rows) };
+    }
 }
 
 /** The textures which already contain the fields of the current state, by the names used by describeGrids */
@@ -270,27 +330,20 @@ VolumeIO.prototype.createVDB = async function(options)
 {
     let solver = trinity.getSolver();
     if (!solver.compiled_successfully || solver.frame == 0) throw new Error('There is nothing to save yet');
-    let grids = VolumeIO.describeGrids(solver, options);
+    let even = VolumeIO.evenBlocks(solver);
+    let grids = VolumeIO.describeGrids(solver, options, even);
     let textures = VolumeIO.stateTextures(solver);
     let io = this;
-    await VolumeIO.complete((function*() {
-        textures.medium = yield* io.evaluateDensity(solver);
-        textures.velocity = yield* io.evaluateVelocity(solver);
-    })());
 
     // Read each texture back, 8 layers at a time
     let start = performance.now();
-    for (const source of new Set(grids.map(g => g.source)))
+    let read = async function(source, texture, layers)
     {
-        let texture = textures[source];
         let [w, h, d] = texture.size;
         let texels = new Float32Array(32*w*h);
         let outputs = grids.filter(g => g.source == source).map(g => ({ grid: g.grid, channel: g.channel, values: new Float32Array(512*g.grid.components) }));
-        let density = grids.find(g => g.source == 'medium');
-        let wanted = (source == 'velocity' && density && !options.resume) ? VolumeIO.nearSmoke(solver, density.grid) : () => true;
-        for (const layer of VolumeIO.listBlocks(solver, source, texture.size))
+        for (const blocks of layers)
         {
-            let blocks = layer.filter(block => wanted(block.origin));
             if (!blocks.length) continue;
             let first = blocks[0].texel[2];
             let count = Math.min(8, d - first);
@@ -319,6 +372,23 @@ VolumeIO.prototype.createVDB = async function(options)
                 }
             }
         }
+    };
+    let sources = new Set(grids.map(g => g.source));
+    if (sources.has('medium') || sources.has('velocity'))
+        await VolumeIO.complete((function*() {
+            textures.medium = yield* io.evaluateDensity(solver);
+            textures.velocity = yield* io.evaluateVelocity(solver);
+        })());
+    for (const source of sources)
+    {
+        if (source.startsWith('even'))
+        {
+            for (const { texture, layers } of this.evaluateEven(solver, even, source == 'even-velocity')) await read(source, texture, layers);
+            continue;
+        }
+        let density = grids.find(g => g.source == 'medium');
+        let wanted = (source == 'velocity' && density && !options.resume) ? VolumeIO.nearSmoke(solver, density.grid) : () => true;
+        await read(source, textures[source], VolumeIO.listBlocks(solver, source, textures[source].size).map(layer => layer.filter(block => wanted(block.origin))));
     }
     return new Blob(VDB.write(grids.map(g => g.grid), VolumeIO.describeFile(solver, options)), { type: 'application/octet-stream' });
 }
@@ -363,8 +433,13 @@ VolumeIO.prototype.resume = async function(data)
     if (!trinity.load_state(state)) throw new Error('The scene stored in this file is not valid');
     let S = trinity.getSolver().settings;
     let samplers = {};
+    let stretched = trinity.getSolver().isStretched();
     for (const grid of data.grids)
     {
+        // (see describeGrids)
+        if (stretched && ['density', 'v', S.channels[0]].includes(grid.name)) continue;
+        if (stretched) grid.name = grid.name.replace(/^grid_/, '');
+
         // Files contain the temperature in kelvin, but the simulation works with the lightness of the gas (see shaders/atmosphere.glsl)
         if (S.si_units && (grid.name == S.channels[0] || grid.name == 'coarse_' + S.channels[0]))
             for (const leaf of grid.leaves)

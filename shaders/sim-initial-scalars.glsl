@@ -11,8 +11,9 @@ void kernel(in ivec3 X, out vec4 T_out)
     vec4 T = vec4(0.0);
     vec3 medium = vec3(0.0);
     vec3 mediumAlbedo = vec3(0.0);
-    initial_conditions(x*uDL, uL, uDL, v, T, medium, mediumAlbedo);
-    T_out = packFields(T, x.y*uDL);
+    vec3 wsP = worldPosition(x);
+    initial_conditions(wsP, uL, uDL, v, T, medium, mediumAlbedo);
+    T_out = packFields(T, wsP.y);
 #ifdef HAS_MEDIUM
     vec3 scattering = medium*mediumAlbedo;
     absorption_out = vec4(medium - scattering, 0.0);

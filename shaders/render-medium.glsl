@@ -17,7 +17,8 @@ uniform float uEmissionScale;
 // Evaluate the extinction, scattering and emission coefficients (per unit length), given the stored fields at a point with the given texture coordinates
 void evaluateFields(in vec3 uvw, in vec4 stored, out vec3 extinction, out vec3 scattering, out vec3 emission)
 {
-    vec4 T = unpackFields(stored, uvw.y*uL.y);
+    vec3 wsP = worldPosition(uvw*vec3(uN));
+    vec4 T = unpackFields(stored, wsP.y);
     vec3 medium = vec3(0.0);
     vec3 mediumAlbedo = vec3(0.0);
 #ifdef HAS_MEDIUM
@@ -26,14 +27,14 @@ void evaluateFields(in vec3 uvw, in vec4 stored, out vec3 extinction, out vec3 s
     mediumAlbedo = s/max(medium, vec3(1.0e-7));
 #endif
 #ifdef HAS_MEDIUM_FROM_FIELDS
-    mediumFromFields(uvw*uL, uTime, uL, uDL, T, medium, mediumAlbedo);
+    mediumFromFields(wsP, uTime, uL, uDL, T, medium, mediumAlbedo);
 #endif
     mediumRemap(medium, mediumAlbedo);
     extinction = uExtinctionScale*max(medium, vec3(0.0));
     scattering = extinction*clamp(mediumAlbedo, 0.0, 1.0);
     emission = max(temperatureToEmission(T), vec3(0.0));
 #ifdef HAS_EMISSION_AT
-    emission += max(emissionAt(uvw*uL, uTime, uL, uDL, T), vec3(0.0));
+    emission += max(emissionAt(wsP, uTime, uL, uDL, T), vec3(0.0));
 #endif
     emission *= uEmissionScale;
 }

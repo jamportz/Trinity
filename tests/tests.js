@@ -148,7 +148,7 @@ const tests = {
         run(solver, 'initial-velocity', [solver.V[0]], {});
         run(solver, 'initial-scalars', solver.scalars(0), {});
         let [back, forward] = solver.displacement;
-        run(solver, 'trace', [back, forward], { V_sampler: solver.V[0], uDLold: solver.domain.dL, uAnchor: solver.domain.anchor });
+        run(solver, 'trace', [back, forward], { V_sampler: solver.V[0], uDLold: solver.domain.dL });
         let start = readVolume(solver.T[0]);
         let error = scheme => {
             run(solver, 'initial-scalars', solver.scalars(0), {});
@@ -312,6 +312,138 @@ const tests = {
         let last = radii[radii.length - 1];
         log('point explosion of 1 kt: ' + radii.map(r => `${(1000*r.t).toFixed(0)} ms: ${r.axis.toFixed(1)} m along axes, ${r.diagonal.toFixed(1)} along diagonals (theory ${r.exact.toFixed(1)})`).join('; '),
             Math.abs(last.axis/last.exact - 1) < 0.06 && Math.abs(last.diagonal/last.exact - 1) < 0.06);
+        solver.dispose();
+    },
+
+    // Much of the above again, with voxels which get larger towards the sides (see shaders/grid.glsl)
+    stretched: function(N)
+    {
+        // The position of the center of each voxel along an axis, and its size
+        let centers = (solver, axis) => Array.from({length: solver.N[axis]}, (_, i) => solver.domain.position(i + 0.5, axis));
+        let sizes = (solver, axis) => Array.from({length: solver.N[axis]}, (_, i) => solver.domain.position(i + 1, axis) - solver.domain.position(i, axis));
+
+        // Pressure
+        const random = `
+            float hash(vec3 p) { p = fract(p*0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y)*p.z); }
+            void init() {}`;
+        const noise = INITIAL(`vec3 q = floor(wsP/dL); v = 2.0*vec3(hash(q), hash(q + 71.7), hash(q + 137.3)) - 1.0 + vec3(sin(wsP.y*3.0/L.y), cos(wsP.x*2.0/L.x), 1.0);
+                               T.x = 1.0 - smoothstep(0.9, 1.1, length(wsP - vec3(0.5, 0.2, 0.5)*L)/(${0.2*N}*dL));`);
+        const light = DEFAULT_PROGRAMS.influence + `float fluidDensity(in vec3 wsP, in float time, in vec3 L, in float dL, in vec4 T, in vec3 medium) { return mix(1.0, 0.1, T.x); }`;
+        let solver = makeSolver([N, N, N], { solid_floor: true, stretch: [2.5, 1.6, 2.5], core: [0.5, 0.7, 0.5] }, { common: random, initial: noise, influence: light });
+        solver.setGridUniforms(solver.domain, 0.0, 0.0);
+        run(solver, 'initial-velocity', [solver.V[1]], {});
+        run(solver, 'initial-scalars', solver.scalars(0), {});
+        let mg = solver.multigrid;
+        let remaining = V => {
+            run(solver, 'divergence', [mg.getRightHandSide()], { V_sampler: V, aperture_sampler: solver.aperture, T_sampler: solver.T[0], uExpansion: 0.0 });
+            return rms(readVolume(mg.getRightHandSide()));
+        };
+        run(solver, 'coefficients', [mg.getCoefficients(), solver.aperture], { T_sampler: solver.T[0] });
+        let divergences = [remaining(solver.V[1])];
+        for (const cycles of [1, 2, 3, 4]) { project(solver, solver.V[1], solver.V[0], 0, cycles, 0.0, 0.0); divergences.push(remaining(solver.V[0])); }
+        log(`stretched, hot bubble: divergence ` + divergences.map(x => x.toExponential(1)).join(' -> '), divergences[2] < 0.1*divergences[0]);
+        solver.dispose();
+
+        // Carry a ball out from where the voxels are smallest to where they are larger, and back again. It should come back unchanged
+        const wind = INITIAL(`v = vec3(1.0, 0.0, 0.0); vec3 q = wsP - 0.5*L; T.x = exp(-dot(q, q)/(${0.04*N*N}*dL*dL));`);
+        solver = makeSolver([2*N, 32, 32], { stretch: [3.0, 1.0, 1.0], core: [0.3, 0.5, 0.5] }, { initial: wind });
+        let measure = () => {
+            let T = readVolume(solver.T[0]), x = centers(solver, 0), w = sizes(solver, 0), sum = 0, mean = 0, spread = 0, peak = 0;
+            for (let i=0; i<T.length; i+=4) { let n = (i/4) % solver.N[0], m = w[n]*T[i]; sum += m; mean += m*x[n]; spread += m*x[n]*x[n]; peak = Math.max(peak, T[i]); }
+            mean /= sum;
+            return { sum: sum, mean: mean, width: Math.sqrt(spread/sum - mean*mean), peak: peak };
+        };
+        solver.setGridUniforms(solver.domain, 0.0, 1.0);
+        run(solver, 'initial-scalars', solver.scalars(0), {});
+        let [back, forward] = solver.displacement;
+        let before = measure(), outside = null, steps = 0.9*N;
+        for (let n=0; n<2*steps; ++n)
+        {
+            if (n == 0 || n == Math.round(steps))
+            {
+                stub_programs.initial = wind;
+                run(solver, 'initial-velocity', [solver.V[0]], {});
+                if (n) { outside = measure(); let v = readVolume(solver.V[0]).map(x => -x); solver.V[0].upload(v); }
+                run(solver, 'trace', [back, forward], { V_sampler: solver.V[0], uDLold: solver.domain.dL });
+            }
+            run(solver, 'advect-scalars', [solver.T[1]], { back_sampler: back, T_sampler: solver.T[0] });
+            run(solver, 'correct-scalars', [solver.T[2]], { V_sampler: solver.V[0], back_sampler: back, forward_sampler: forward, T_sampler: solver.T[0], T1_sampler: solver.T[1] });
+            solver.T.push(...solver.T.splice(0, 2));
+        }
+        let after = measure();
+        log(`stretched, carried by the wind: moved by ${(outside.mean - before.mean).toFixed(1)} (expected ${Math.round(steps)}), volume ${(100*outside.sum/before.sum).toFixed(1)}%, width ${(outside.width/before.width).toFixed(2)} there; ` +
+            `and ${(after.mean - before.mean).toFixed(2)}, ${(100*after.sum/before.sum).toFixed(1)}%, ${(after.width/before.width).toFixed(2)}, peak ${after.peak.toFixed(2)} when back`,
+            Math.abs(outside.mean - before.mean - Math.round(steps)) < 1.0 && Math.abs(after.mean - before.mean) < 0.5 && Math.abs(after.sum/before.sum - 1) < 0.03 && Math.abs(after.width/before.width - 1) < 0.1);
+        solver.dispose();
+
+        // The atmosphere
+        const sky = { voxel_size: 1.0e4/N, stretch: [1.0, 2.0, 1.0], core: [0.5, 0.4, 0.5], si_units: true, solid_x: true, solid_z: true, solid_floor: true };
+        const still = DEFAULT_PROGRAMS.initial + `void initial_blast(in vec3 wsP, in vec3 L, in float dL, inout float pressure, inout float density, inout vec3 v, inout vec4 T) {}`;
+        solver = makeSolver([16, N, 16], Object.assign({ blast_duration: 1.0e9, timestep: 1.0 }, sky), { initial: still });
+        for (let n=0; n<60; ++n) solver.step();
+        let [U0] = solver.blast.getState().map(readVolume);
+        let fastest = 0;
+        for (let i=0; i<U0.length; i+=4) fastest = Math.max(fastest, Math.hypot(U0[i+1], U0[i+2], U0[i+3])/U0[i]);
+        log(`stretched, still air: reaches ${fastest.toExponential(1)} m/s after a minute`, fastest < 0.5);
+        solver.dispose();
+        const rising = INITIAL(`v = vec3(0.0, 1.0/airCompression(wsP.y), 0.0);`);
+        solver = makeSolver([16, N, 16], Object.assign({}, sky, { solid_floor: false }), { initial: rising });
+        solver.setGridUniforms(solver.domain, 0.0, 0.0);
+        run(solver, 'initial-velocity', [solver.V[1]], {});
+        run(solver, 'initial-scalars', solver.scalars(0), {});
+        let [v0, v1] = [solver.V[1], solver.V[0]];
+        project(solver, v0, v1, 0, 6, 0.0, 0.0);
+        let change = 0;
+        v0 = readVolume(v0);
+        v1 = readVolume(v1);
+        for (let j=2; j<N-2; ++j) { let i = 4*(16*(N*8 + j) + 8) + 1; change = Math.max(change, Math.abs(v1[i]/v0[i] - 1)); }
+        log(`stretched, rising air: within ${(100*change).toFixed(2)}% of what is expected`, change < 0.01);
+        solver.dispose();
+
+        // Shock tube
+        const unit = Math.sqrt(1.0e5);
+        const tube = DEFAULT_PROGRAMS.initial + `
+            void initial_blast(in vec3 wsP, in vec3 L, in float dL, inout float pressure, inout float density, inout vec3 v, inout vec4 T)
+            { bool left = wsP.x < 0.5*L.x; pressure = left ? 1.0e5 : 1.0e4; density = left ? 1.0 : 0.125; }`;
+        solver = makeSolver([2*N, 4, 4], { voxel_size: 250.0/N, stretch: [2.0, 1.0, 1.0], core: [0.3, 0.5, 0.5], blast_duration: 1.0e9, timestep: 0.05, si_units: true, gravity: 0.0, lapse_rate: 0.0 }, { initial: tube });
+        while (solver.time < 0.599) solver.step();
+        let [W0, W1] = solver.blast.getState().map(readVolume);
+        let x = centers(solver, 0), w = sizes(solver, 0), mass = 0;
+        let pressure = i => { let n = 4*(5*2*N + i); return 0.4*(W1[n] - 0.5*(W0[n+1]**2 + W0[n+2]**2 + W0[n+3]**2)/W0[n]); };
+        for (let i=0; i<2*N; ++i) mass += W0[4*(5*2*N + i)]*w[i];
+        let shock = x.findLastIndex((_, i) => pressure(i) > 2.0e4);
+        let exact = 500.0 + 1.75216*unit*solver.time;
+        let plateau = pressure(x.findIndex(a => a > 500.0 + 1.3*unit*solver.time));
+        log(`stretched, shock tube: front at ${x[shock].toFixed(0)} m (exact ${exact.toFixed(0)}), pressure behind it ${(plateau/1000).toFixed(2)} kPa (exact 30.31), mass ${(100*mass/562.5).toFixed(2)}%`,
+            Math.abs(x[shock] - exact) < 1.5*w[shock] && Math.abs(plateau - 30313) < 600 && Math.abs(mass/562.5 - 1) < 0.001);
+        solver.dispose();
+
+        // A buoyant thermal
+        const warm = INITIAL(`vec3 q = wsP - vec3(0.5, 0.22, 0.5)*L; T.x = smoothstep(1.1, 0.9, length(q)/0.14);`);
+        const buoyancy = `vec3 externalForces(in vec3 wsP, in float time, in vec3 L, in float dL, in vec3 v, in float P, in vec4 T, in vec3 medium) { return vec3(0.0, T.x, 0.0); }`;
+        solver = makeSolver([N, N, N], { voxel_size: 1.0/N, stretch: [2.5, 1.6, 2.5], core: [0.5, 0.5, 0.5], timestep: 0.05 }, { initial: warm, influence: buoyancy });
+        let [cx, cy, cz] = [0, 1, 2].map(a => centers(solver, a)), [sx, sy, sz] = [0, 1, 2].map(a => sizes(solver, a));
+        let weigh = () => {
+            let T = readVolume(solver.T[0]);
+            run(solver, 'vorticity', [solver.vorticity], { V_sampler: solver.V[0] });
+            let W = readVolume(solver.vorticity);
+            let heat = 0, impulse = 0, height = 0;
+            for (let k=0, i=0; k<N; ++k) for (let j=0; j<N; ++j) for (let l=0; l<N; ++l, i+=4)
+            {
+                let volume = sx[l]*sy[j]*sz[k];
+                heat += T[i]*volume;
+                height += T[i]*cy[j]*volume;
+                impulse += 0.5*((cz[k] - 1.25)*W[i] - (cx[l] - 1.25)*W[i+2])*volume;
+            }
+            return { t: solver.time, heat: heat, impulse: impulse, height: height/heat };
+        };
+        solver.step();
+        let first = weigh();
+        while (solver.time < 1.499) solver.step();
+        let last = weigh();
+        let rate = (last.impulse - first.impulse)/((last.t - first.t)*first.heat);
+        log(`stretched, buoyant thermal rose from ${first.height.toFixed(2)} to ${last.height.toFixed(2)}: impulse gained / buoyancy = ${rate.toFixed(3)}, heat ${(100*(last.heat/first.heat - 1)).toFixed(1)}%`,
+            Math.abs(rate - 1) < 0.1 && Math.abs(last.heat/first.heat - 1) < 0.1);
         solver.dispose();
     }
 };

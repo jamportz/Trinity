@@ -229,7 +229,7 @@ vec3 colliderRadiance(in vec3 pos, in vec3 dir)
     float cosine = max(0.0, dot(uSunDir, N));
     vec3 R = reflect(-uSunDir, N);
     vec3 specular = uColliderSpec*pow(max(0.0, -dot(R, dir)), 1.0/max(1.0e-3, uColliderRoughness));
-    vec3 ambient = textureLod(fluence_sampler, (origin - uVolMin)/uL, 0.0).rgb/4.0;
+    vec3 ambient = textureLod(fluence_sampler, toVolume(origin), 0.0).rgb/4.0;
     return uColliderDiffuse*(Li*cosine/PI_ + ambient/PI_) + specular*Li*step(0.0, cosine)/PI_;
 }
 

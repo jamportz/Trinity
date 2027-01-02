@@ -27,24 +27,25 @@ void kernel(in ivec3 X, out vec4 div_out)
     if (X.z < uN.z-1) flowHi.z = texelFetch(aperture_sampler, X + e.yyx, 0).z * texelFetch(V_sampler, X + e.yyx, 0).z;
 #ifdef SI_UNITS
     // (see sim-coefficients.glsl)
-    float compression = airCompression((float(X.y) + 0.5)*uDL);
-    flowLo *= vec3(compression, airCompression(float(X.y)*uDL), compression);
-    flowHi *= vec3(compression, airCompression((float(X.y) + 1.0)*uDL), compression);
+    float compression = airCompression(heightAt(float(X.y) + 0.5));
+    flowLo *= vec3(compression, airCompression(heightAt(float(X.y))), compression);
+    flowHi *= vec3(compression, airCompression(heightAt(float(X.y) + 1.0)), compression);
 #endif
-    float div = dot(flowHi - flowLo, vec3(1.0));
+    vec3 size = voxelSize(vec3(X) + 0.5);
+    float div = dot(flowHi - flowLo, size.yzx*size.zxy);
 
     if (aLo.w > 0.0)
     {
-        vec3 x = vec3(X) + 0.5;
-        vec4 T = unpackFields(textureLod(T_sampler, x/vec3(uN), 0.0), x.y*uDL);
+        vec3 wsP = worldPosition(vec3(X) + 0.5);
+        vec4 T = unpackFields(texelFetch(T_sampler, X, 0), wsP.y);
         float expansion = uExpansion*T.x;
 #ifdef HAS_EXPANSION
-        expansion += expansionRate(x*uDL, uTime, uL, uDL, T);
+        expansion += expansionRate(wsP, uTime, uL, uDL, T);
 #endif
 #ifdef SI_UNITS
         expansion = compression*(expansion + uHeating*texelFetch(heating_sampler, X, 0).x);
 #endif
-        div -= uDL*expansion;
+        div -= uDL*size.x*size.y*size.z*expansion;
     }
     div_out = vec4(div);
 }

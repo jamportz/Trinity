@@ -105,7 +105,7 @@ int lowest(in ivec3 X) { return int(floor(groundLevel(groundPosition(X).xz)/uStr
 // The velocity of the gas at a point relative to the center of the floor
 vec3 windAt(in vec3 s)
 {
-    vec3 x = s/uDL + vec3(0.5, 0.0, 0.5)*vec3(uN);
+    vec3 x = inVoxels(s/uDL);
     if (any(lessThan(x, vec3(0.0))) || any(greaterThan(x, vec3(uN)))) return vec3(0.0);
     return sampleVelocity(V_sampler, x);
 }
@@ -418,7 +418,7 @@ Block react(in ivec3 X)
     if (state.a > 0.02)
     {
         float near = max(max(max(east.state.b, west.state.b), max(south.state.b, north.state.b)), max(above.state.b, 3.0*below.state.b));
-        vec3 uvw = x/uL + vec3(0.5, 0.0, 0.5);
+        vec3 uvw = inVoxels(x/uDL)/vec3(uN);
         float hot = unpackFields(textureLod(T_sampler, clamp(uvw, vec3(0.0), vec3(1.0)), 0.0), x.y).r;
         if (hot > 250.0) near += 0.4*pow(hot/250.0, 2.0);
         if (state.b <= 0.0 && random.x < 1.0 - exp(-uDt*uFireSpeed*0.02*near)) state.b = 0.1;

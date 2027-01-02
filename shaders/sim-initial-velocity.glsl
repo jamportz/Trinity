@@ -6,7 +6,7 @@ vec3 initialVelocity(in vec3 x)
     vec4 T = vec4(0.0);
     vec3 medium = vec3(0.0);
     vec3 mediumAlbedo = vec3(0.0);
-    initial_conditions(x*uDL, uL, uDL, v, T, medium, mediumAlbedo);
+    initial_conditions(worldPosition(x), uL, uDL, v, T, medium, mediumAlbedo);
     return v;
 }
 

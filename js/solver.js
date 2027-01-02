@@ -41,6 +41,8 @@ Solver.defaults = {
     // Grid
     Nx: 0, Ny: 0, Nz: 0,        // resolution of the flow
     voxel_size: 1.0,            // in world units
+    stretch: [1.0, 1.0, 1.0],   // the voxels can get larger towards the sides (see shaders/grid.glsl). How much larger does this make the domain along each axis?
+    core: [0.5, 0.6, 0.5],      // and how far out does this start, as a fraction of the voxels?
     detail: 1,                  // resolution of the smoke relative to the flow: 1, or 2, 4 or 8 to use a sparse grid
 
     // Timestep: either constant, or increasing with time from timestep_start at the given rate, up to timestep
@@ -125,7 +127,7 @@ Solver.defines = function(glsl, type, name)
 /** Code shared by all the kernels */
 Solver.prototype.commonShader = function()
 {
-    return Shaders['sim-common'] + Shaders['atmosphere'] + Shaders['ground'];
+    return Shaders['sim-common'] + Shaders['grid'] + Shaders['atmosphere'] + Shaders['ground'];
 }
 
 /** Start to compile everything which depends on the scene, and has changed. Call finishShaders afterwards (see GLU.Program) */
@@ -137,6 +139,7 @@ Solver.prototype.compileShaders = function()
 
     let S = this.settings;
     let options = '';
+    if (this.isStretched()) options += '#define STRETCHED\n';
     if (S.use_medium)     options += '#define HAS_MEDIUM\n';
     if (S.si_units)       options += '#define SI_UNITS\n';
     if (S.ambient_inflow) options += '#define AMBIENT_INFLOW\n';
@@ -164,7 +167,7 @@ Solver.prototype.compileShaders = function()
         'initial-velocity': [initial,   'sim-initial-velocity', { slab: 4, preamble: init }],
         'initial-scalars':  [initial,   'sim-initial-scalars',  { slab: 4, preamble: init, fields: scalars }],
         'trace':            [common,    'sim-trace',            { slab: 4, fields: 2 }],
-        'advect-velocity':  [common,    'sim-advect-velocity',  { slab: 8 }],
+        'advect-velocity':  [entering,  'sim-advect-velocity',  { slab: 8, preamble: S.ambient_inflow ? init : '' }],
         'advect-scalars':   [entering,  'sim-advect-scalars',   { slab: 8, preamble: S.ambient_inflow ? init : '', fields: scalars }],
         'correct-scalars':  [inject,    'sim-correct-scalars',  { slab: 4, preamble: init, fields: scalars + heating }],
         'vorticity':        [common,    'sim-vorticity',        { slab: 8 }],
@@ -267,6 +270,16 @@ Solver.replace = function(table, updated)
 // Domain
 ///////////////////////////////////////////////////////////////
 
+/** Do the voxels get larger towards the sides of the domain? */
+Solver.prototype.isStretched = function() { return this.settings.stretch.some(x => x > 1.0); }
+
+/** How quickly this happens, as needed by shaders/grid.glsl */
+Solver.prototype.gridUniforms = function()
+{
+    let { stretch, core } = this.settings;
+    return { uCore: core, uGrowth: stretch.map((x, a) => (x - 1.0)/Math.pow(1.0 - core[a], 2)) };
+}
+
 /** Is the smoke stored at higher resolution than the flow? (This is only supported without the separate medium fields) */
 Solver.prototype.usesBricks = function()
 {
@@ -335,13 +348,21 @@ Solver.prototype.domainAt = function(time)
     let anchor = [0.5, 0.0, 0.5];
     let scale = this.domainScale(time);
     let dL = this.dL0*scale;
-    let L = N.map(n => n*dL);
-    let boundsMin = N.map((n, a) => anchor[a]*n*this.dL0*(1.0 - scale));
+    let L = N.map((n, a) => n*dL*this.settings.stretch[a]);
+    let boundsMin = L.map((x, a) => anchor[a]*x*(1.0 - scale)/scale);
     let boundsMax = boundsMin.map((x, a) => x + L[a]);
+    let { uCore: core, uGrowth: growth } = this.gridUniforms();
     return {
         N: N,
-        dL: dL,
+        dL: dL,                                 // size of the (smallest) voxels
         L: L,
+        /** Coordinate along one of the axes, given a position in voxels (the same as worldPosition in shaders/grid.glsl, but in the coordinates of the scene) */
+        position: (x, a) => {
+            let reach = (1.0 - anchor[a])*N[a];
+            let s = (x - anchor[a]*N[a])/reach;
+            let t = Math.max(0.0, Math.abs(s) - core[a]);
+            return boundsMin[a] + anchor[a]*L[a] + dL*reach*(s + Math.sign(s)*growth[a]*t*t);
+        },
         scale: scale,
         cameraScale: this.cameraScale(time),
         anchor: anchor,
@@ -669,7 +690,7 @@ Solver.prototype.setGridUniforms = function(domain, time, dt)
         uDt: dt,
         openness_sampler: this.openness
     };
-    Object.assign(this.uniforms_grid, this.atmosphereUniforms(), this.groundUniforms(time));
+    Object.assign(this.uniforms_grid, this.gridUniforms(), this.atmosphereUniforms(), this.groundUniforms(time));
 }
 
 /** Uniforms which describe the ground, and anything standing on it */
@@ -925,7 +946,7 @@ Solver.prototype.stepBlast = function*(time, dt, domain)
     {
         let [back, forward] = this.displacement;
         yield* this.requestBricks();
-        yield* this.run('trace', [back, forward], { V_sampler: this.V[0], uDLold: this.domain.dL, uAnchor: domain.anchor });
+        yield* this.run('trace', [back, forward], { V_sampler: this.V[0], uDLold: this.domain.dL });
         this.traced = true;
         yield* this.run('advect-scalars', this.scalars(1), Object.assign({ back_sampler: back }, this.scalarUniforms(0)));
         yield* this.run('vorticity', [this.vorticity], { V_sampler: this.V[1] });
@@ -1118,7 +1139,7 @@ Solver.prototype.stepFlow = function*(time, dt, domain)
     let S = this.settings;
     yield* this.updateBudget();
     let [back, forward] = this.displacement;
-    yield* this.run('trace', [back, forward], { V_sampler: this.V[0], uDLold: this.domain.dL, uAnchor: domain.anchor });
+    yield* this.run('trace', [back, forward], { V_sampler: this.V[0], uDLold: this.domain.dL });
     this.traced = true;
     this.release(this.V[0]);
 
