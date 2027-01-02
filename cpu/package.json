@@ -1,0 +1,9 @@
+{
+  "name": "trinity-cpu",
+  "description": "Runs Trinity simulations on the CPU, and writes them as OpenVDB files",
+  "version": "2.0.0",
+  "private": true,
+  "license": "MIT",
+  "bin": { "trinity": "./trinity.js" },
+  "dependencies": { "koffi": "^3.6.0" }
+}
