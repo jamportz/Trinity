@@ -40,6 +40,7 @@ vec3 mapToDirection(in vec2 uv)
 }
 
 // The sky is tabulated by azimuth relative to the sun, and elevation (with more resolution near the horizon)
+uniform vec3 uSkyGlow; // light of a city at night, scattered by the air above it
 vec3 skyRadiance(in vec3 dir)
 {
     if (!uAtmosphere) return uSkyColor;
@@ -47,7 +48,7 @@ vec3 skyRadiance(in vec3 dir)
     vec2 b = uSunDir.xz;
     float c = clamp(dot(a, b)/max(1.0e-6, length(a)*length(b)), -1.0, 1.0);
     vec2 uv = vec2(acos(c)/PI_, sqrt(asin(clamp(dir.y, 0.0, 1.0))/(0.5*PI_)));
-    return uSkyColor*textureLod(sky_sampler, uv, 0.0).rgb;
+    return uSkyColor*textureLod(sky_sampler, uv, 0.0).rgb + uSkyGlow*(0.25 + 0.75*exp(-6.0*max(0.0, dir.y)));
 }
 
 // Distances along a ray at which it enters and leaves a box

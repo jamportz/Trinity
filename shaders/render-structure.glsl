@@ -7,6 +7,7 @@ uniform sampler3D map_sampler;
 uniform sampler3D colors_sampler;     // colors of the walls in each column
 uniform sampler3D around_sampler;     // what covers the surrounding area: (water, plants, anything else)
 uniform float uAroundWidth;           // width of that in meters, or zero if it is not known
+uniform float uLights;                // brightness of windows and streets at night
 uniform vec2  uFlattened;             // distances from the center within which the shock wave has flattened and damaged whatever is outside the map
 
 // Normal of the side of a box through which a ray passes, given its direction, and the distances at which it crosses each of the three planes
@@ -422,6 +423,26 @@ float pattern(in float x, in float width, in float cover)
     return mix(sharp, cover, smoothstep(0.3, 1.0, width));
 }
 
+// Light from the rooms of a building at night, if the given fraction of them is lit. Once they are too small to see, this has to find the average over several of them. That
+// varies less the more there are, but never becomes completely uniform
+vec3 litRooms(in vec2 room, in vec2 pixel, in float lit, in float shade)
+{
+    vec2 detail = max(vec2(0.0), log2(1.6*pixel));
+    vec3 sum = vec3(0.0);
+    for (int n=ZERO; n<2; ++n)
+    {
+        vec2 number = exp2(floor(detail) + float(n));
+        vec3 r = hash3(ivec2(floor(room/number)) + 131*ivec2(1, 3)*(n + int(floor(detail.y))) + int(4096.0*shade));
+        float count = number.x*number.y;
+        float each = (count < 1.5) ? step(1.0 - lit, r.x)*(0.3 + 1.4*r.y*r.y) : 0.77*clamp(lit + (r.x - 0.5)*sqrt(5.0*lit*(1.0 - lit)/count), 0.0, 1.0);
+        vec3 color = mix(vec3(1.0, 0.56, 0.24), vec3(0.95, 0.90, 0.78), smoothstep(0.55, 0.8, r.z + 0.5*shade - 0.25));
+        float w = (n == 0) ? 1.0 - fract(max(detail.x, detail.y)) : fract(max(detail.x, detail.y));
+        sum += w*each*color;
+    }
+    return sum;
+}
+vec3 roomLight; // from the last wall to be looked up
+
 // The arrangement of windows on a wall, in one of several styles. Returns the fraction of the pixel covered by glass, and a random number for each window.
 //    at:     horizontal and vertical position, in meters
 //    shade:  a random number for each building
@@ -435,6 +456,13 @@ float windows(in vec2 at, in float pixel, in int material, in float shade, out f
     else if (material == CONCRETE && style < 0.35) { period = vec2(6.0, 3.6); cover = vec2(0.96, 0.46); } // continuous bands
     else if (material == CONCRETE && style < 0.55) { period = vec2(1.9, 3.6); cover = vec2(0.52, 0.90); } // vertical ribs
     vec2 x = at/period;
+    roomLight = vec3(0.0);
+    if (uLights > 0.0)
+    {
+        // (the staff of a few offices are all still at work, while other buildings are almost empty)
+        float busy = fract(17.3*shade + 0.31*float(material));
+        roomLight = uLights*litRooms(x, vec2(pixel)/period, (busy > 0.93) ? 0.7 : 0.03 + 0.26*busy*busy, fract(5.17*shade));
+    }
     pane = mix(hash2(floor(x) + 61.0*shade), 0.5, smoothstep(0.25, 0.8, pixel/period.x));
     return pattern(x.x, pixel/period.x, cover.x)*pattern(x.y, pixel/period.y, cover.y);
 }
@@ -597,6 +625,7 @@ Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 norm
         float flicker = 0.5 + 0.8*noise2(vec2(s.x + s.z, s.y*0.7 - 6.0*uTime)*0.35 + float(cell.x + cell.z));
         flames = FLAMES*state.b*flicker*(window > 0.0 || normal.y != 0.0 ? 1.0 : 0.35);
     }
+    if (window > 0.0 && !broken) flames += window*roomLight;
     return Surface(normal, albedo, flames, 0.0, window, pane, (material == GLASS) ? 0.14 : 0.06, broken);
 }
 #endif
@@ -621,9 +650,11 @@ Surface outskirtsSurface(in vec3 pos, in float dist, in ivec2 cell, in vec3 norm
         window = windows(vec2(dot(s.xz, vec2(-normal.z, normal.x)), s.y), pixel, MASONRY, r.z, pane);
     if (ruined) albedo = mix(vec3(0.23, 0.21, 0.19), wall, 0.2)*(0.6 + 0.7*r.y);
     if (normal.y < 0.5) albedo *= smoothstep(-6.0, 9.0, s.y - groundLevel(s.xz)); // (darker towards the bottom)
-    vec3 flames = (ruined && r.y < 0.12) ? FLAMES*(0.4 + 0.8*noise2(vec2(s.x + s.z, s.y - 6.0*uTime)*0.25 + 9.0*r.x)) : vec3(0.0);
+    vec3 flames = (ruined && r.y < 0.12) ? FLAMES*(0.4 + 0.8*noise2(vec2(s.x + s.z, s.y - 6.0*uTime)*0.25 + 9.0*r.x)) : ruined ? vec3(0.0) : window*roomLight;
     return Surface(normal, albedo, flames, 0.0, ruined ? 0.0 : window, pane, 0.06, ruined);
 }
+
+vec3 streetLight = vec3(0.0); // coming from the last piece of ground to be looked up
 
 // Color of the ground between the buildings, and how much of it is water. (The position is relative to the center, and pixel is the size of one there)
 vec3 cityGround(in vec2 xz, in vec3 elsewhere, in float pixel, out float water)
@@ -643,6 +674,12 @@ vec3 cityGround(in vec2 xz, in vec3 elsewhere, in float pixel, out float water)
         vec3 built = mix(mix(vec3(0.10, 0.10, 0.10), PARK, 0.3), mix(vec3(0.07, 0.065, 0.06), vec3(0.40, 0.37, 0.34), clamp(speckle - 0.15, 0.0, 1.0)), smoothstep(3.0, 14.0, pixel));
         if (length(xz) < uFlattened.x) built = vec3(0.20, 0.185, 0.165)*(0.6 + 0.8*speckle);
         water = smoothstep(0.35, 0.65, cover.x);
+        if (uLights > 0.0 && length(xz) > uFlattened.y)
+        {
+            // (streets and windows which are too small to see)
+            float spots = mix(smoothstep(0.80, 0.97, hash2(floor(xz/23.0) + 3.1))*6.0, 0.55, smoothstep(8.0, 23.0, pixel));
+            streetLight = uLights*(1.0 - water)*(1.0 - smoothstep(0.3, 0.7, cover.y))*(0.35 + 1.3*noise2(xz/700.0 + 9.0))*spots*vec3(0.42, 0.25, 0.11);
+        }
         far = mix(mix(built, PARK*(0.7 + 0.6*noise2(xz/130.0))*(0.7 + 0.6*noise2(xz/23.0)), smoothstep(0.3, 0.7, cover.y)), WATER, water);
     }
 
@@ -670,6 +707,13 @@ vec3 cityGround(in vec2 xz, in vec3 elsewhere, in float pixel, out float water)
         wet += weight*color.a;
     }
     water = wet;
+    if (uLights > 0.0)
+    {
+        // Lamps along the streets
+        vec2 lamp = fract(xz/31.0) - 0.5;
+        float pools = mix(exp(-14.0*dot(lamp, lamp)), 0.22, smoothstep(5.0, 25.0, pixel));
+        streetLight = (length(xz) > uFlattened.y) ? uLights*road*(0.10 + 1.1*pools)*vec3(0.50, 0.30, 0.13) : vec3(0.0);
+    }
 
     // Cars
     float visible = road*smoothstep(4.0, 1.0, pixel);

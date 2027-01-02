@@ -230,7 +230,11 @@ vec3 colliderRadiance(in vec3 pos, in vec3 dir)
     vec3 R = reflect(-uSunDir, N);
     vec3 specular = uColliderSpec*pow(max(0.0, -dot(R, dir)), 1.0/max(1.0e-3, uColliderRoughness));
     vec3 ambient = textureLod(fluence_sampler, toVolume(origin), 0.0).rgb/4.0;
-    return uColliderDiffuse*(Li*cosine/PI_ + ambient/PI_) + specular*Li*step(0.0, cosine)/PI_;
+    vec3 diffuse = uColliderDiffuse;
+#ifdef HAS_COLLIDER_COLOR
+    diffuse = colliderColor(fromCenter(pos), N);
+#endif
+    return diffuse*(Li*cosine/PI_ + ambient/PI_) + specular*Li*step(0.0, cosine)/PI_;
 }
 
 #ifdef HAS_STRUCTURE
@@ -311,14 +315,19 @@ Surface groundSurface(in vec3 pos, in vec3 dir, in float dist)
         water *= 1.0 - covered;
     }
     vec3 N = normalize(groundNormal(s.xz, pixel) + vec3(-slope.x, 0.0, -slope.y));
-    return Surface(N, albedo, vec3(0.0), water, 0.0, 0.5, 0.0, false);
+    vec3 glow = vec3(0.0);
+#if defined(HAS_STRUCTURE) && !defined(HAS_MODEL)
+    glow = streetLight;
+#endif
+    return Surface(N, albedo, glow, water, 0.0, 0.5, 0.0, false);
 }
 
 // The surface of a lake or the sea, which reflects the sky and the cloud
 vec3 waterRadiance(in vec3 pos, in vec3 dir, in vec3 E)
 {
     // Waves are too small to see, but spread out the reflections, mostly vertically
-    vec2 slope = 0.05*vec2(rand() + rand() - 1.0, rand() + rand() - 1.0) + 0.02*vec2(noise2(pos.xz/90.0) - 0.5, noise2(pos.zx/90.0 + 31.7) - 0.5);
+    vec2 slope = 0.11*vec2(rand() + rand() - 1.0, rand() + rand() - 1.0) + 0.02*vec2(noise2(pos.xz/90.0) - 0.5, noise2(pos.zx/90.0 + 31.7) - 0.5);
+    if (dot(slope, dir.xz) < dir.y) slope = -slope; // (this side of the wave is hidden)
     vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
     vec3 R = reflect(dir, N);
     R.y = max(abs(R.y), 0.01);

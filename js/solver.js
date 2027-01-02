@@ -508,7 +508,7 @@ Solver.prototype.tryAllocate = function(N, quality)
     let openHi = [!(S.solid_x || thin[0]), !(S.solid_ceiling || thin[1]), !(S.solid_z || thin[2])].map(Number);
 
     let detail = this.usesBricks() ? [8, 4, 2].find(n => S.detail*this.detail_boost >= n) : 1;
-    let key = JSON.stringify([N, detail, openLo, openHi, S.use_medium, S.si_units, this.usesBlast(), this.memory_budget, this.usesFlow() ? this.flow_share : 0.0, S.structure, S.fragments]);
+    let key = JSON.stringify([N, detail, openLo, openHi, S.use_medium, S.si_units, this.usesBlast(), this.memory_budget, this.usesFlow() ? this.flow_share : 0.0, S.structure, S.fragments && Object.assign({}, S.fragments, { points: null })]);
     if (key == this.allocation) return true;
     this.dispose();
 
@@ -1146,7 +1146,7 @@ Solver.prototype.stepBricks = function*(back, forward, time, dt, velocity)
         variants.push({ first: this.kernels['advect-refined'], second: this.kernels['correct-refined'], uniforms: this.flow.getUniforms(), accepts: entry => this.flow.covers(entry) });
     }
     yield* bricks.advect(variants, Object.assign({}, this.uniforms_user, this.uniforms_grid, uniforms));
-    if (burning) yield* this.fragments.burn(this, domain);
+    if (burning) yield* this.fragments.burn(this);
 
     yield* this.run('restrict-bricks', [this.T[1]], Object.assign({ T_sampler: this.T[2] }, bricks.unfinished()));
     yield* bricks.finish(this.kernels['aprons'], Object.assign({ T_sampler: this.T[1], uExtend: false }, this.uniforms_grid));

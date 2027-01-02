@@ -27,7 +27,7 @@ void kernel(in ivec3 X, out vec4 state_out)
     float y = (float(X.y) + 0.5)*uStructureH;
     float top = map.w + map.x;
     bool filled = (map.x > 0.0 && y < top && y > map.w - 1.5*uStructureH);
-    if (material == 6) filled = (y > top - 2.0*uStructureH && y < max(top, map.w + uStructureH)); // the deck of a bridge
+    if (material == 6) filled = (y > top - max(uStructureH, 5.0) && y < max(top, map.w + uStructureH)); // the deck of a bridge
     if (!filled)
     {
         state_out = vec4(0.0);

@@ -538,9 +538,10 @@ City.load = async function(name)
     City.files.set(name, City.read(buffer));
 }
 
-/** Make a map from one of these */
-City.fromPacked = function(city, width, voxel, bare=false)
+/** Make a map from one of these. The center is relative to that of the data, in meters */
+City.fromPacked = function(city, width, voxel, bare=false, center=null)
 {
+    if (center) city = City.recenter(city, center);
     let map = City.blank(width, voxel, 0.0);
     let [nx, nz] = map.size;
     map.terrain = city.terrain;
@@ -554,7 +555,16 @@ City.fromPacked = function(city, width, voxel, bare=false)
         for (let i=0; i<nx; ++i, n+=4)
         {
             let x = pixel(i, nx, city.size[0]), y = pixel(k, nz, city.size[1]);
-            if (x < 0 || y < 0 || x >= city.size[0] || y >= city.size[1]) continue;
+            if (center) [x, y] = [x + Math.round(center[0]/city.pixel), y + Math.round(center[1]/city.pixel)];
+            if (x < 0 || y < 0 || x >= city.size[0] || y >= city.size[1])
+            {
+                // (all that is known about places further out is whether they are under water)
+                let { size, width: across, data } = city.around;
+                let [u, w] = [(i + 0.5 - 0.5*nx)*voxel, (k + 0.5 - 0.5*nz)*voxel].map(a => Math.min(size - 1, Math.max(0, Math.floor((a/across + 0.5)*size))));
+                let texel = 4*(w*size + u);
+                map.data[n + 3] = (data[texel] > 127) ? City.WATER : (data[texel + 1] > 127) ? City.PARK : 0;
+                continue;
+            }
             let p = y*city.size[0] + x;
             let color = city.color[p];
             let ground = map.ground[n/4] = City.groundLevel(city.terrain, (i + 0.5 - 0.5*nx)*voxel, (k + 0.5 - 0.5*nz)*voxel);
@@ -568,6 +578,25 @@ City.fromPacked = function(city, width, voxel, bare=false)
     map.height = 8*Math.ceil((highest/voxel + 2.0)/8);
     map.around = city.around;
     return map;
+}
+
+/** The same city, with its surroundings and the shape of the ground moved so that another place is in the middle */
+City.recenter = function(city, [cx, cz])
+{
+    let { terrain, around } = city;
+    let heights = new Float32Array(terrain.data.length);
+    for (let k=0, n=0; k<terrain.size; ++k)
+        for (let i=0; i<terrain.size; ++i, ++n)
+            heights[n] = City.groundLevel(terrain, ((i + 0.5)/terrain.size - 0.5)*terrain.width + cx, ((k + 0.5)/terrain.size - 0.5)*terrain.width + cz);
+    let m = around.size, [dx, dz] = [cx, cz].map(c => Math.round(c/around.width*m));
+    let cover = new Uint8Array(around.data.length);
+    for (let k=0, n=0; k<m; ++k)
+        for (let i=0; i<m; ++i, n+=4)
+        {
+            let from = 4*(Math.min(m - 1, Math.max(0, k + dz))*m + Math.min(m - 1, Math.max(0, i + dx)));
+            for (let c=0; c<4; ++c) cover[n + c] = around.data[from + c];
+        }
+    return Object.assign({}, city, { terrain: Object.assign({}, terrain, { data: heights }), around: Object.assign({}, around, { data: cover }) });
 }
 
 /** Is this an actual city? */
@@ -609,7 +638,8 @@ City.fetch = async function(description)
 *   { place: { name, lat, lon }, width, voxel }  anywhere else
 *   { model: name, size: [x, y, z], voxel }      not a city at all, but whatever shape is defined by structureSDF in the "collide" program
 *
-* where the width of the area and the size of each voxel are in meters. (With { bare: true }, buildings and trees are left out) The voxels are made larger or smaller according to the quality setting,
+* where the width of the area and the size of each voxel are in meters. (With { bare: true }, buildings and trees are left out. With { center: [x, z] }, a city which comes with the
+* program is centered on another part of its map, in meters to the east and south of the usual one) The voxels are made larger or smaller according to the quality setting,
 * and larger still if the city would not fit within the given number of bytes of memory.
 */
 City.fromDescription = function(description, quality, bytes=Infinity)
@@ -618,7 +648,7 @@ City.fromDescription = function(description, quality, bytes=Infinity)
     while (true)
     {
         let map;
-        if (description.city) map = City.fromPacked(City.files.get(description.city), description.width, voxel, description.bare);
+        if (description.city) map = City.fromPacked(City.files.get(description.city), description.width, voxel, description.bare, description.center);
         else if (description.place)
         {
             let place = Object.assign({ width: description.width }, description.place);

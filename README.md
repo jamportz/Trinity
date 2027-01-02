@@ -11,13 +11,14 @@ There is also a [version for the command line](#on-the-cpu), which runs the same
 
 - **Nuclear explosions**, including the shock wave, in real units. The default scene is the Trinity test of July 1945, which the project is named after. Others to choose from are the bombs dropped on Hiroshima and Nagasaki, and tests up to the 50 megatons of the Tsar Bomba.
 - **Real cities**, built out of voxels from map data, on their real terrain: New York, London, Hong Kong, Paris, Tokyo, Shanghai, Chicago, San Francisco, Dubai, Sydney and Singapore, or any other by name. The blast knocks them down, covers them in dust and sets them on fire.
-- **Ordinary explosions**, as a starting point for making your own.
+- **Ordinary explosions**, with burning debris and sparks, as a starting point for making your own.
+- **Fireworks** over the East River in New York, at dusk.
 - **Weather and volcanoes**: a thunderstorm, a sandstorm rolling over Dubai, a tornado, and an eruption of Vesuvius.
 - **Things falling to bits**: a house next to a nuclear test, cooling towers, a petrol station, and a castle with a dragon. These are still being worked on.
 - **OpenVDB** import and export. Save a moment or a whole sequence to render in Arnold, Houdini, Blender and so on. Or open volumes made elsewhere, and set them in motion.
 - **Videos and sprite sheets**, recorded frame by frame, so they play smoothly however long each frame took.
 
-It needs a browser with WebGL2, and a reasonably fast graphics card for the higher resolutions. Choose the resolution under Settings. If the graphics driver gives up, the page starts again at a lower one. On an NVIDIA RTX 2080 Ti, Medium (a flow of 160 voxels a side, with smoke at 640) takes 20 to 50 timesteps per second, and draws 30 pictures in the same time. It uses 2.4 GB, and High uses 5.5 GB.
+It needs a browser with WebGL2, and a reasonably fast graphics card for the higher resolutions. Choose the resolution under Settings. If the graphics driver gives up, or runs out of memory, the page starts again at a lower one. On an NVIDIA RTX 2080 Ti, Medium (a flow of 160 voxels a side, with smoke at 640) takes 20 to 50 timesteps per second, and draws 30 pictures in the same time. It uses 2.4 GB, and High uses 5.5 GB.
 
 ## How it works
 
@@ -42,9 +43,15 @@ Each explosion on the menu has its historical yield and height. Everything else 
 
 The fireball cools by radiating like a black body. Air hotter than about 7000 K is opaque, but below that it turns almost transparent, until vaporized debris condenses into smoke. So to begin with, all that can be seen is white hot. Then a crust of smoke forms, and turbulence tears it open. The colors come from Planck's law, and the brightness is relative to that of the sun.
 
+### Debris, sparks and fireworks
+
+[Burning fragments](js/fragments.js) are few enough to follow one by one, as they fall, slow down and bounce. During each timestep, every voxel of the smoke which they pass through is filled with burning gas. From then on that is part of the simulation like any other, so their trails drift, curl up and cast shadows.
+
+[Sparks](js/sparks.js) are far smaller than a voxel, so they are drawn on top of the picture at its full resolution. Where each of them is follows from the path of the fragment which shed it and the time, so there is nothing to simulate, and a few thousand of them take almost no time to draw. The stars of fireworks are both: a point of light, and a trail of smoke which the next ones light up.
+
 ### Cities
 
-A city is a [grid of voxels](js/structure.js) of its own, 4 m across or smaller, of which only the parts near a surface are stored. Those on the menu cover 6 km, with water, parks, bridges and trees. They come from [Overture Maps](https://overturemaps.org), most of which is OpenStreetMap, and are packed into files of about 1 MB by [`scripts/pack_city.py`](scripts/pack_city.py), along with the height of the ground out to 16 km. The buildings out there are made up, to match what covers the land. Any other city is fetched from the OpenStreetMap servers when you ask for it.
+A city is a [grid of voxels](js/structure.js) of its own, 4 m across or smaller, of which only the parts near a surface are stored. Those on the menu cover 6 km, with water, parks, bridges and trees. They come from [Overture Maps](https://overturemaps.org), most of which is OpenStreetMap, and are packed into files of about 1 MB by [`scripts/pack_city.py`](scripts/pack_city.py), along with the height of the ground out to 16 km. The buildings out there are made up, to match what covers the land. Any other city is fetched from the OpenStreetMap servers when you ask for it. At night there is light in some of the windows, and along the streets.
 
 The blast and the buildings [act on each other](shaders/structure-update.glsl):
 
@@ -52,7 +59,7 @@ The blast and the buildings [act on each other](shaders/structure-update.glsl):
 - Walls and windows break first. That leaves a bare frame in buildings of concrete or steel, which take about 110 kPa or more to bring down. Brick buildings fall at about 45 kPa, and wooden ones at 28 kPa (roughly, from *The Effects of Nuclear Weapons* by Glasstone and Dolan).
 - Whatever is left without support falls, and crushes the floors below it. Tall buildings with badly damaged frames also give way after a while.
 - Most of what falls turns to dust, which goes into the gas along with its weight. The wind carries it, and the rising fireball draws it up.
-- The heat of the flash starts fires, whose heat and smoke also go into the gas.
+- The heat of the flash starts fires, whose heat and black smoke also go into the gas.
 - Explosions on the ground dig a crater, as large as the real ones did, and throw the soil into the cloud.
 
 Objects made for a scene, such as the house or the castle, are voxels too, but [come apart in pieces](shaders/structure-pieces.glsl). Each block carries the weight of those above it, and breaks if that is too much, if the wind is too strong, or if something hits it. Pieces have momentum, and break up further as they hit each other and the ground.
@@ -77,7 +84,7 @@ Looking something up far away in memory takes a graphics card much longer than c
 
 ### Checks
 
-[`tests/index.html`](tests/index.html) compares the solver with exact solutions and conservation laws, on your graphics card. `node cpu/test.js` does the same on the CPU. They cover the pressure solver, advection, a decaying vortex, a buoyant thermal, a layered atmosphere, a shock tube and a point explosion.
+[`tests/index.html`](tests/index.html) compares the solver with exact solutions and conservation laws, on your graphics card. `node cpu/test.js` does the same on the CPU. They cover the pressure solver, including around mountains and tower blocks, advection, a decaying vortex, a buoyant thermal, a layered atmosphere, a shock tube and a point explosion.
 
 Some of the results can also be compared with measurements. These are for a flow of 80 to 96 voxels a side (the shock wave gets sharper, and its peak higher, with more):
 

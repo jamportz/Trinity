@@ -74,6 +74,7 @@ Renderer.defaultSettings = function()
         turbidity: 4.0,                 // amount of haze in the atmosphere, relative to the clearest air (a hazy day is 30)
         air: 1.0,                       // how much the air itself hides what is far away, behind a blue veil (less than one is like a filter on the camera)
         clouds: 0.0,                    // amount of cloud, high above
+        lights: 1.0,                    // brightness of the lights of cities, once the sun has set
 
         // Surroundings
         ground: false,
@@ -118,6 +119,7 @@ Renderer.programOptions = function()
     if (Solver.defines(code, 'vec3', 'emissionAt'))           options += '#define HAS_EMISSION_AT\n';
     if (Solver.defines(code, 'void', 'groundRemap'))          options += '#define HAS_GROUND_REMAP\n';
     if (Solver.defines(code, 'vec3', 'structureColor'))       options += '#define HAS_STRUCTURE_COLOR\n';
+    if (Solver.defines(code, 'vec3', 'colliderColor'))        options += '#define HAS_COLLIDER_COLOR\n';
     if (trinity.getRenderer().settings.stars > 0.0)           options += '#define HAS_STARS\n';
     return options;
 }
@@ -140,7 +142,7 @@ Renderer.prototype.compileShaders = function()
     let kernels = {
         'opacity':  [simple, { slab: 8 }],
         'proxy':    [common + user + Shaders['render-medium'], { slab: 4, fields: 2, preamble: 'init();' }],
-        'emission': [common + user + bricks + Shaders['render-medium'], { slab: GLU.tiled ? 8 : 4, preamble: 'init();' }],
+        'emission': ['#define LIGHT_SOURCES\n' + common + user + bricks + Shaders['render-medium'], { slab: GLU.tiled ? 8 : 4, preamble: 'init();' }],
         'shadow':   [common, { slab: 8 }],
         'fluence':  [indirect, { slab: GLU.tiled ? 8 : 4 }]
     };
@@ -176,13 +178,14 @@ Renderer.prototype.compileShaders = function()
         'bloom-up':   Shaders['render-bloom-up'],
         'exposure':   Shaders['render-exposure'],
         'tonemap':    Shaders['render-tonemap'],
-        'lines':      Shaders['render-lines']
+        'lines':      Shaders['render-lines'],
+        ...(this.hasSparks() ? { 'sparks': Shaders['render-sparks'], 'copy': Shaders['render-copy'] } : {})
     };
     for (const name in programs)
     {
         let source = programs[name];
         if (this.programs[name] && this.programs[name].source == source) continue;
-        this.new_programs[name] = Object.assign(new GLU.Program(name, source, (name == 'lines') ? Shaders['render-lines-vertex'] : undefined), { source: source });
+        this.new_programs[name] = Object.assign(new GLU.Program(name, source, ['lines', 'sparks'].includes(name) ? Shaders[`render-${name}-vertex`] : undefined), { source: source });
     }
 }
 
@@ -244,7 +247,8 @@ Renderer.prototype.allocateImages = function()
     this.image_size = size;
     this.output_size = output;
 
-    for (const target of [].concat(this.images || [], this.scene || [], this.history || [], this.bloomDown || [], this.bloomUp || [])) target.dispose();
+    for (const target of [].concat(this.images || [], this.scene || [], this.history || [], this.bloomDown || [], this.bloomUp || [], this.sparkling || [])) target.dispose();
+    this.sparkling = null; // (only needed if there are any sparks, see addSparks)
 
     let format = (GLU.fullFloat && GLU.floatLinearExt && !GLU.handheld) ? 'rgba32f' : 'rgba16f';
     this.images = [0, 1].map(() => {
@@ -328,6 +332,12 @@ Renderer.prototype.getSunDirection = function()
     return [Math.sin(theta)*Math.cos(phi), Math.cos(theta), Math.sin(theta)*Math.sin(phi)];
 }
 
+/** Brightness of the windows and streets of cities (relative to sunlight), which are turned on when the sun sets */
+Renderer.prototype.cityLights = function()
+{
+    return 0.006*this.settings.lights*Math.min(1.0, Math.max(0.0, -this.getSunDirection()[1]/0.07));
+}
+
 /** Fraction of sunlight which reaches the ground through the atmosphere modelled in render-sky.glsl */
 Renderer.prototype.sunTransmittance = function(sunDir)
 {
@@ -393,6 +403,7 @@ Renderer.prototype.sceneUniforms = function(solver, domain, time)
         uSkyColor: skyColor,
         uAtmosphere: atmosphere,
         sky_sampler: this.sky.textures[0],
+        uSkyGlow: [1.0, 0.72, 0.48].map(c => (atmosphere && solver.structure && !solver.structure.model) ? 0.003*this.cityLights()*c : 0.0),
         uGround: S.ground,
         uGroundColor: S.groundColor,
         uGroundRange: domain.L[0],
@@ -618,7 +629,7 @@ Renderer.prototype.renderJobs = function*(solver)
         uCamY: camUp.toArray(),
         uTanHalfFov: Math.tan(0.5*camera.fov*Math.PI/180.0),
         uJitter: jitter,
-        uStoreDistance: building,
+        uStoreDistance: building || (this.hasSparks() && !this.transparent),
         motion_sampler: solver.motion,
         uBehind: solver.behind,
         uVoxel: Renderer.finestVoxel(solver),
@@ -627,6 +638,7 @@ Renderer.prototype.renderJobs = function*(solver)
         uAirScattering: [5.802e-6, 13.558e-6, 33.1e-6].map(x => air*S.air*x), // (as in render-sky.glsl)
         uHazeExtinction: air*S.turbidity*4.44e-6,
         uClouds: air*S.clouds,
+        uLights: this.cityLights(),
         uMountains: S.mountains && S.ground,
         uSea: S.sea,
         uBushes: S.bushes,
@@ -663,6 +675,7 @@ Renderer.prototype.renderJobs = function*(solver)
         this.spp++;
     }
     if (building) this.buildUp(solver, viewUniforms);
+    this.view = viewUniforms;
 
     this.display(running);
     if (S.show_bounds && !this.transparent) this.drawBounds(camera, domain);
@@ -689,11 +702,46 @@ Renderer.prototype.buildUp = function(solver, view)
     this.history_valid = true;
 }
 
+/** Does the scene contain anything which gives off sparks? */
+Renderer.prototype.hasSparks = function()
+{
+    let fragments = trinity.getSolver().settings.fragments;
+    return !!(fragments && fragments.points);
+}
+
+/** Returns a copy of the image with any sparks on top, or the image itself if there are none (see js/sparks.js) */
+Renderer.prototype.addSparks = function(image)
+{
+    let solver = trinity.getSolver();
+    let fragments = this.hasSparks() && solver.fragments;
+    if (this.sparks && this.sparks.fragments != fragments)
+    {
+        this.sparks.dispose();
+        this.sparks = null;
+    }
+    if (!fragments || !this.view || solver.frame == 0) return image;
+    if (!this.sparks) this.sparks = Object.assign(new Sparks(fragments), { fragments: fragments });
+    if (!this.sparkling) this.sparkling = new GLU.RenderTarget([new GLU.Texture(this.output_size, 'rgba16f', {linear: true})]);
+    this.sparkling.bind();
+    this.programs['copy'].bind().set({ image_sampler: image });
+    GLU.drawFullscreen();
+    let S = solver.settings;
+    let domain = solver.getShownDomain();
+    let parameters = solver.getUserUniforms();
+    let view = {};
+    for (const name of ['uCamPos', 'uCamDir', 'uCamX', 'uCamY', 'uTanHalfFov', 'uAirScattering', 'uHazeExtinction']) view[name] = this.view[name];
+    this.sparks.draw(this.programs['sparks'], solver.shown_time - (parameters[this.sparks.after] || 0.0), parameters.wind || 0.0, Object.assign(view, {
+        scene_sampler: this.scene.textures[0], gas_sampler: this.images[0].textures[0], uImageSize: this.image_size, uResolution: this.output_size,
+        uShutter: 0.025*S.timestep*(S.pace || Trinity.PACE), uHidden: domain.dL,
+        uOrigin: [0, 1, 2].map(a => (a == 1) ? domain.boundsMin[1] : 0.5*(domain.boundsMin[a] + domain.boundsMax[a])) }));
+    return this.sparkling.textures[0];
+}
+
 /** Post-process the image, and show it on the canvas (or write it to another render target) */
 Renderer.prototype.display = function(running, target=null)
 {
     let S = this.settings;
-    let image = (this.history_valid && running) ? this.history[0].textures[0] : this.images[0].textures[0];
+    let image = this.addSparks((this.history_valid && running) ? this.history[0].textures[0] : this.images[0].textures[0]);
     let bloom = image;
     let levels = this.bloomDown.length;
     if ((S.bloom > 0.0 || S.auto_exposure) && levels > 1)

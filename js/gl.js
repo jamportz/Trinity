@@ -322,7 +322,8 @@ uniform int ZERO; // (this is never set. Starting a loop from it stops compilers
     * @constructor
     * @param {number[]} size  - [width, height]
     * @param {string} format  - one of the names in formatInfo
-    * @param {object} [options] - {linear: bilinear filtering, repeat: wrap around, mips: allocate a mip chain, slanted: average over long thin areas, data: initial texels}
+    * @param {object} [options] - {linear: bilinear filtering, repeat: wrap around, mips: allocate a mip chain, slanted: average over long thin areas, data: initial texels,
+    *                              sampled: this is never rendered to (so can be 32-bit everywhere, without having to be stored as integers)}
     */
     this.Texture = function(size, format, options={})
     {
@@ -330,7 +331,7 @@ uniform int ZERO; // (this is never set. Starting a loop from it stops compilers
         this.target = gl.TEXTURE_2D;
         this.size = [size[0], size[1]];
         this.format = format;
-        this.info = formatInfo(format);
+        this.info = (options.sampled && format == 'rgba32f') ? { internal: gl.RGBA32F, format: gl.RGBA, type: gl.FLOAT, channels: 4, bytes: 16, filter: false } : formatInfo(format);
         this.levels = options.mips ? 1 + Math.floor(Math.log2(Math.max(size[0], size[1]))) : 1;
         this.glName = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, this.glName);
@@ -894,7 +895,7 @@ ${store}    }
             gl.bindBuffer(gl.ARRAY_BUFFER, tiles.instances);
             if (this.largest) { gl.enable(gl.BLEND); gl.blendEquation(gl.MAX); }
         };
-        let end = () => { if (this.largest) gl.disable(gl.BLEND); };
+        let end = () => { if (this.largest) { gl.blendEquation(gl.FUNC_ADD); gl.disable(gl.BLEND); } };
         begin();
         let pending = 0;
         const perTile = this.tile*this.tile*this.slab;

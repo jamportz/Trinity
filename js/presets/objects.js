@@ -830,7 +830,9 @@ void car(in vec3 c, in float paint, inout float d, inout int material, inout flo
         description: 'A tanker catches fire next to the pumps. When it bursts, the fuel inside turns into a fireball and takes the building with it.',
         solver: Object.assign({}, solver, grid, {
             timestep: 1.0/48.0, pace: 24.0, max_time: 16.0, piece_size: 1.8, fire_speed: 6.0, wind_load: 1.5,
-            fragments: { after: 'delay', count: 28, from: [-3.5, 2.6, -3.2], within: 1.6, start: [0.0, 0.1], speed: [8.0, 28.0], up: 0.3, drag: 0.01, lasts: 3.5, width: 0.3, gives: [2100.0, 0.4, 1.0, 0.0] },
+            fragments: { after: 'delay', count: 28, from: [-3.5, 2.6, -3.2], within: 1.6, start: [0.0, 0.1], speed: [8.0, 28.0], up: 0.3, drag: 0.01, lasts: 3.5, width: 0.3, gives: [2100.0, 0.4, 1.0, 0.0],
+                         points: { glow: 4.0, size: 0.16, sheds: 30, spark_glow: 2.5, spark_size: 0.4, lasts: [0.3, 1.6], speed: 2.5, keeps: 0.35, drag: 2.0, falls: 1.8,
+                                   more: { count: 900, within: 2.0, start: [0.0, 0.3], speed: [6.0, 45.0], up: -0.1, drag: 0.04, lasts: 2.4, width: 0.07 } } },
             structure: { model: 'Petrol station', size: [57.6, 24, 48], voxel: 0.2 }
         }),
         renderer: Object.assign({}, renderer, { sunLatitude: 6.0, sunLongitude: 150.0, turbidity: 6.0, clouds: 0.6, exposure: 0.3, highlights: 0.6, groundColor: [0.20, 0.20, 0.13] }),
@@ -1155,6 +1157,171 @@ void groundRemap(in vec3 X, in float time, inout vec3 albedo)
     albedo = mix(albedo, asphalt, road);
     float path = smoothstep(0.75, 0.65, abs(X.z - 4.6));
     albedo = mix(albedo, vec3(0.38, 0.37, 0.35), path);
+}
+`
+        })
+    });
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// A rocket launch
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+{
+    let { solver: grid, camera } = place([360, 288, 270], [160, 128, 120], { pos: [-168, 7, 262], tar: [14, 76, 0], fov: 41 });
+    Presets.add('Rocket launch', {
+        group: 'Space',
+        description: 'The exhaust hits a wedge under the launch pad, which turns it aside, and boils the water sprayed there to protect the pad from the noise. Most of what you see is steam.',
+        solver: Object.assign({}, solver, grid, {
+            timestep: 1.0/48.0, pace: 24.0, max_time: 18.0, wind_load: 0.0, start_label: 'Launch', start_paused: false, billows: 1.8, billow_contrast: 0.1, vorticity_scale: 0.15,
+            fragments: { count: 0, from: [0.0, 13.6, 0.0], within: 2.4, start: [0.5, 2.4], speed: [3.0, 15.0], up: -0.4, drag: 0.03, lasts: 1.0, width: 0.35,
+                         points: { glow: 3.0, size: 0.3, sheds: 0, more: [
+                             { count: 900 },
+                             { count: 700, from: [0.0, 42.0, 0.0], within: [2.7, 24.0, 2.7], start: [3.6, 9.0], speed: [0.2, 2.5], up: -1.0, drag: 0.02, lasts: 4.0, width: 0.5, color: [0.045, 0.045, 0.045], cools: 0.0 }] } }, // (ice)
+            structure: { model: 'Rocket launch', size: [160, 96, 128], voxel: 1.0 }
+        }),
+        renderer: Object.assign({}, renderer, { sunLatitude: 7.0, sunLongitude: 205.0, turbidity: 3.5, clouds: 0.5, exposure: 0.4, highlights: 0.35, contrast: 1.25, groundColor: [0.20, 0.21, 0.12],
+                                                colliderSpec: [0.10, 0.10, 0.10], colliderRoughness: 0.05 }),
+        parameters: {},
+        camera: camera,
+        programs: programs({
+            title: 'A rocket takes off',
+            uniforms: `
+// Rocket
+uniform float ignition;       // {"name":"ignition", "label":"Engines start after (seconds)", "min":0.0, "max":10.0, "step":0.01, "default":1.6}
+uniform float held;           // {"name":"held", "label":"It is held down for (seconds)", "min":0.0, "max":10.0, "step":0.01, "default":2.4}
+uniform float climb;          // {"name":"climb", "label":"Acceleration (m/s²)", "min":0.5, "max":20.0, "step":0.01, "default":2.4}
+uniform float exhaust_speed;  // {"name":"exhaust_speed", "label":"Speed of the exhaust (m/s)", "min":20.0, "max":250.0, "step":1.0, "default":150.0}
+uniform float deluge;         // {"name":"deluge", "label":"Water sprayed on the pad", "min":0.0, "max":4.0, "step":0.01, "default":1.0}
+
+const float DECK = 14.0;      // height of the launch pad
+
+// Position relative to the bottom of its engines
+vec3 fromRocket(in vec3 X, in float time)
+{
+    float t = max(0.0, time - ignition - held);
+    return X - vec3(0.0, DECK + 1.2 + 0.5*climb*t*t*(1.0 + 0.02*t), 0.0);
+}
+`,
+            defaults: { wind: 2.0, dust_lift: 0.35, dust_opacity: 0.25, dust_color: [0.62, 0.55, 0.45], burn_rate: 7.0, heat: 1500.0, soot: 0.25, cooling: 0.3,
+                        smoke_opacity: 0.45, smoke_color: [0.93, 0.93, 0.94], glow: 0.05 },
+            sources: `
+    // Exhaust from the engines
+    vec3 q = fromRocket(X, time);
+    float across = length(q.xz);
+    float width = max(2.1, 0.8*dL);
+    float jet = smoothstep(ignition, ignition + 0.7, time)*smoothstep(width + 0.5*dL, width - 0.5*dL, across)*smoothstep(-12.0, -9.0, q.y)*step(q.y, 0.4);
+    if (jet > 0.0)
+    {
+        float core = 1.0 - 0.3*min(1.0, across/width);
+        v = mix(v, vec3(0.0, -exhaust_speed*core, 0.0), jet);
+        T = mix(T, vec4(2350.0*core, 0.9, 0.5, 0.0), jet);
+    }
+
+    // The water boils where the exhaust meets it, which takes most of the heat away
+    float wet = deluge*smoothstep(52.0, 30.0, abs(X.x))*smoothstep(24.0, 14.0, abs(X.z))*smoothstep(15.0, 9.0, X.y);
+    float boiling = wet*timestep*5.0*smoothstep(60.0, 300.0, T.r)*(1.0 - jet);
+    T.g += boiling*max(0.0, 1.6 - T.g);
+    T.r = mix(T.r, min(T.r, 130.0), 1.0 - exp(-1.5*boiling));
+`,
+            object: `${addObject}
+// The tower which supports the rocket until it leaves, and other things around the pad. See the scene "Nevada test house" for the meaning of the arguments
+float structureSDF(in vec3 X, inout int material, inout float shade, inout float fuel)
+{
+    float d = 1.0e3;
+    fuel = 0.0;
+
+    // Lattice tower, 78 m high, with arms which carry cables and pipes
+    vec3 p = X - vec3(0.0, 0.0, -13.5);
+    vec2 a = abs(p.xz);
+    float top = p.y - 78.0;
+    float posts = max(abs(a.x - 3.5), abs(a.y - 3.5)) - 0.55;
+    float side = max(a.x, a.y) - 3.5, along = min(a.x, a.y);
+    float level = abs(fract(p.y/7.0) - 0.5)*7.0;
+    float rings = max(abs(side) - 0.5, 3.5 - level - 0.5);
+    float braces = max(abs(side) - 0.5, abs(abs(along) - level) - 0.45);
+    add(max(min(posts, min(rings, braces)), max(top, -p.y)), STEEL, 0.5, d, material, shade);
+    add(max(box(p - vec3(0.0, 39.0, 0.0), vec3(1.3, 39.0, 1.3)), 0.0), STEEL, 0.3, d, material, shade); // (the lift shaft)
+    add(box(vec3(p.x, abs(p.y - 49.0) - 11.0, p.z - 6.3), vec3(1.0, 0.8, 4.2)), STEEL, 0.3, d, material, shade);
+    add(max(length(p.xz) - 0.55, abs(p.y - 84.0) - 7.0), STEEL, 0.9, d, material, shade);
+
+    // Masts, which attract any lightning
+    vec3 m = vec3(abs(X.x) - 42.0, X.y, X.z + 36.0);
+    add(max(length(m.xz) - 0.6, abs(m.y - 43.0) - 43.0), STEEL, 0.9, d, material, shade);
+
+    // A water tank
+    vec3 w = X - vec3(-62.0, 0.0, -42.0);
+    add(length(w - vec3(0.0, 31.0, 0.0)) - 7.5, STEEL, 1.0, d, material, shade);
+    add(max(length(w.xz) - 1.5 - 1.6*smoothstep(6.0, 0.0, w.y), abs(w.y - 13.0) - 13.0), STEEL, 1.0, d, material, shade);
+    return d;
+}
+`,
+            collider: `
+float rocketDistance(in vec3 p)
+{
+    float r = length(p.xz);
+    float tank = max(r - 2.6, abs(p.y - 25.5) - 23.5);
+    float skirt = max(0.97*(r - 2.6 - 0.16*clamp(6.0 - p.y, 0.0, 5.0)), abs(p.y - 3.6) - 2.6);
+    float bell = max(0.9*(r - mix(2.2, 1.2, clamp(p.y/2.0, 0.0, 1.0))), abs(p.y - 0.9) - 0.9);
+    float fairing = max(0.95*(r - 2.6 - 0.25*clamp(p.y - 47.0, 0.0, 2.4)), abs(p.y - 53.0) - 6.0);
+    float nose = (length(vec2(r, max(0.0, p.y - 59.0)*0.36)) - 3.2)*0.9;
+    nose = max(nose, 58.9 - p.y);
+
+    // Four fins
+    vec2 a = abs(p.xz);
+    float out_ = max(a.x, a.y), across = min(a.x, a.y);
+    float fin = max(across - 0.16, max(0.72*(out_ - 2.6 - 3.0*clamp((9.0 - p.y)/7.0, 0.0, 1.0)), max(p.y - 9.0, 1.3 - p.y)));
+    return min(min(min(tank, skirt), min(bell, fairing)), min(nose, fin));
+}
+
+// The pad stands on two walls, and has a hole in the middle for the exhaust
+float padDistance(in vec3 X)
+{
+    vec3 q = abs(X);
+    float slab = max(max(max(q.x - 15.0, q.z - 13.0), abs(X.y - DECK + 1.5) - 1.5), 4.6 - length(X.xz));
+    float walls = max(max(q.x - 15.0, abs(q.z - 11.0) - 2.0), max(X.y - DECK + 1.0, -X.y));
+    float wedge = max(max(q.z - 9.5, -X.y), 0.5*(X.y - 8.5*exp(-X.x*X.x/28.0)));
+    return min(slab, min(walls, wedge));
+}
+
+float colliderDistance(in vec3 X, in float time)
+{
+    return min(rocketDistance(fromRocket(X, time)), padDistance(X));
+}
+`,
+            render: `
+// Color of anything which can't be destroyed (optional function)
+vec3 colliderColor(in vec3 X, in vec3 normal)
+{
+    vec3 p = fromRocket(X, uTime);
+    if (rocketDistance(p) > 0.05) return vec3(0.40, 0.385, 0.36)*(0.85 + 0.3*noise(0.3*X) + 0.15*noise(2.0*X))*mix(0.45, 1.0, smoothstep(3.0, 13.0, length(X.xz)));
+    if (p.y < 1.8) return vec3(0.16, 0.15, 0.14);
+    float around = atan(p.z, p.x);
+    if (p.y > 45.2 && p.y < 47.0) return vec3(0.05);                                  // between the stages
+    if (p.y > 48.8 && p.y < 49.7) return vec3(0.02, 0.20, 0.24);                      // a band of color
+    if (p.y > 31.0 && p.y < 36.0 && sin(2.0*around + 0.9) > 0.0) return vec3(0.04);   // painted so that films show whether it is turning
+    if (length(p.xz) > 3.3) return vec3(0.02, 0.20, 0.24);                            // fins
+    float frost = smoothstep(-0.3, 0.5, noise(vec3(1.3*around, 0.25*p.y, 3.0)) + 0.5*noise(vec3(5.0*around, 1.0*p.y, 7.0)));
+    return mix(vec3(0.70, 0.70, 0.69), vec3(0.80, 0.82, 0.84), frost);
+}
+
+// Color of the object (optional function)
+vec3 structureColor(in vec3 X, in vec3 normal, in int material, in float shade)
+{
+    return (shade > 0.95) ? vec3(0.62, 0.63, 0.63) : (shade > 0.8) ? vec3(0.50) : (shade < 0.4) ? vec3(0.22, 0.23, 0.24) : vec3(0.34, 0.13, 0.08);
+}
+
+// Change the color of the ground (optional function)
+void groundRemap(in vec3 X, in float time, inout vec3 albedo)
+{
+    float n = noise(0.05*X) + 0.5*noise(0.13*X + 4.0);
+    albedo = mix(albedo, vec3(0.42, 0.37, 0.28), smoothstep(0.0, 0.5, n)*0.6);
+    vec2 q = abs(X.xz);
+    float concrete = max(smoothstep(1.5, 0.0, length(X.xz) - 44.0), smoothstep(1.0, 0.0, max(q.y - 10.0, q.x - 95.0)));
+    float road = smoothstep(0.8, 0.0, abs(X.x - 24.0*sin(0.012*X.z + 0.6) + 14.0) - 5.0)*step(20.0, X.z);
+    vec3 paved = vec3(0.36, 0.35, 0.33)*(0.9 + 0.25*noise(0.4*X))*(abs(fract(X.x/6.0) - 0.5) > 0.485 || abs(fract(X.z/6.0) - 0.5) > 0.485 ? 0.75 : 1.0);
+    albedo = mix(albedo, paved, max(concrete, 0.8*road));
+    albedo *= mix(0.35, 1.0, smoothstep(0.0, 9.0, q.y)*0.5 + 0.5*smoothstep(10.0, 70.0, q.x)); // (soot from earlier launches)
 }
 `
         })

@@ -1412,6 +1412,7 @@ vec3 mapToDirection(in vec2 uv)
 }
 
 // The sky is tabulated by azimuth relative to the sun, and elevation (with more resolution near the horizon)
+uniform vec3 uSkyGlow; // light of a city at night, scattered by the air above it
 vec3 skyRadiance(in vec3 dir)
 {
     if (!uAtmosphere) return uSkyColor;
@@ -1419,7 +1420,7 @@ vec3 skyRadiance(in vec3 dir)
     vec2 b = uSunDir.xz;
     float c = clamp(dot(a, b)/max(1.0e-6, length(a)*length(b)), -1.0, 1.0);
     vec2 uv = vec2(acos(c)/PI_, sqrt(asin(clamp(dir.y, 0.0, 1.0))/(0.5*PI_)));
-    return uSkyColor*textureLod(sky_sampler, uv, 0.0).rgb;
+    return uSkyColor*textureLod(sky_sampler, uv, 0.0).rgb + uSkyGlow*(0.25 + 0.75*exp(-6.0*max(0.0, dir.y)));
 }
 
 // Distances along a ray at which it enters and leaves a box
@@ -1433,6 +1434,18 @@ bool intersectBox(in vec3 pos, in vec3 dir, in vec3 lo, in vec3 hi, out float t0
     t0 = max(max(tmin.x, tmin.y), tmin.z);
     t1 = min(min(tmax.x, tmax.y), tmax.z);
     return t1 > max(t0, 0.0);
+}
+`,
+
+'render-copy': `
+// Copy an image, enlarging it if necessary
+in vec2 vTexCoord;
+layout(location = 0) out vec4 color_out;
+uniform sampler2D image_sampler;
+
+void main()
+{
+    color_out = texture(image_sampler, vTexCoord);
 }
 `,
 
@@ -2601,7 +2614,11 @@ vec3 colliderRadiance(in vec3 pos, in vec3 dir)
     vec3 R = reflect(-uSunDir, N);
     vec3 specular = uColliderSpec*pow(max(0.0, -dot(R, dir)), 1.0/max(1.0e-3, uColliderRoughness));
     vec3 ambient = textureLod(fluence_sampler, toVolume(origin), 0.0).rgb/4.0;
-    return uColliderDiffuse*(Li*cosine/PI_ + ambient/PI_) + specular*Li*step(0.0, cosine)/PI_;
+    vec3 diffuse = uColliderDiffuse;
+#ifdef HAS_COLLIDER_COLOR
+    diffuse = colliderColor(fromCenter(pos), N);
+#endif
+    return diffuse*(Li*cosine/PI_ + ambient/PI_) + specular*Li*step(0.0, cosine)/PI_;
 }
 
 #ifdef HAS_STRUCTURE
@@ -2682,14 +2699,19 @@ Surface groundSurface(in vec3 pos, in vec3 dir, in float dist)
         water *= 1.0 - covered;
     }
     vec3 N = normalize(groundNormal(s.xz, pixel) + vec3(-slope.x, 0.0, -slope.y));
-    return Surface(N, albedo, vec3(0.0), water, 0.0, 0.5, 0.0, false);
+    vec3 glow = vec3(0.0);
+#if defined(HAS_STRUCTURE) && !defined(HAS_MODEL)
+    glow = streetLight;
+#endif
+    return Surface(N, albedo, glow, water, 0.0, 0.5, 0.0, false);
 }
 
 // The surface of a lake or the sea, which reflects the sky and the cloud
 vec3 waterRadiance(in vec3 pos, in vec3 dir, in vec3 E)
 {
     // Waves are too small to see, but spread out the reflections, mostly vertically
-    vec2 slope = 0.05*vec2(rand() + rand() - 1.0, rand() + rand() - 1.0) + 0.02*vec2(noise2(pos.xz/90.0) - 0.5, noise2(pos.zx/90.0 + 31.7) - 0.5);
+    vec2 slope = 0.11*vec2(rand() + rand() - 1.0, rand() + rand() - 1.0) + 0.02*vec2(noise2(pos.xz/90.0) - 0.5, noise2(pos.zx/90.0 + 31.7) - 0.5);
+    if (dot(slope, dir.xz) < dir.y) slope = -slope; // (this side of the wave is hidden)
     vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
     vec3 R = reflect(dir, N);
     R.y = max(abs(R.y), 0.01);
@@ -3088,6 +3110,176 @@ void main()
 }
 `,
 
+'render-sparks-vertex': `
+// Sparks (see js/sparks.js). Each instance is a small quad around the streak which one of them leaves on the film while the shutter is open
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+uniform sampler2D paths_sampler;   // one row for each fragment: when it sets off, how long it lasts for, and its radius; its color, and how much redder that becomes; then points along its path
+uniform sampler2D scene_sampler;   // distance to whatever solid thing the camera sees, in the alpha channel
+uniform sampler2D gas_sampler;     // the same for the gas, but negative
+uniform vec2  uImageSize;          // size of these two, in pixels
+uniform int   uFirst;              // number of the first fragment to draw
+uniform int   uEach;               // number of instances for each: itself, and the sparks which it sheds
+uniform float uTime;
+uniform float uShutter;            // how long the shutter is open for
+uniform float uHidden;             // how far into the gas they can still be seen
+uniform vec3  uOrigin;             // center of the floor
+uniform vec3  uWind;
+
+uniform vec2  uResolution;
+uniform vec3  uCamPos;
+uniform vec3  uCamDir;
+uniform vec3  uCamX;
+uniform vec3  uCamY;
+uniform float uTanHalfFov;
+uniform vec3  uAirScattering;
+uniform float uHazeExtinction;
+
+uniform float uGlow;               // (see Sparks.defaults)
+uniform float uSparkGlow;
+uniform float uSparkSize;
+uniform vec3  uSparkColor;
+uniform vec2  uLasts;
+uniform float uSpeed;
+uniform float uKeeps;
+uniform float uDrag;
+uniform float uFalls;
+uniform float uGlitter;
+
+flat out vec3  vLight;
+flat out vec4  vEnds;              // of the streak, in pixels
+flat out float vRadius;
+
+const int SAMPLES = 24;
+const int HEADER = 2;
+
+vec4 random4(in ivec2 seed)
+{
+    uvec4 v = uvec4(seed.x, seed.y, seed.x + 5531*seed.y, 77)*1664525u + 1013904223u;
+    v.x += v.y*v.w; v.y += v.z*v.x; v.z += v.x*v.y; v.w += v.y*v.z;
+    v ^= v >> 16u;
+    v.x += v.y*v.w; v.y += v.z*v.x; v.z += v.x*v.y; v.w += v.y*v.z;
+    return vec4(v >> 8u)/16777216.0;
+}
+
+// Where a fragment is after a given fraction of its life, and how strongly it is burning
+vec4 pathAt(in int piece, in float fraction)
+{
+    float f = clamp(fraction, 0.0, 1.0);
+    int i = min(int(sqrt(f)*float(SAMPLES - 1)), SAMPLES - 2);
+    vec2 t = vec2(i, i + 1)/float(SAMPLES - 1);
+    t *= t;
+    return mix(texelFetch(paths_sampler, ivec2(HEADER + i, piece), 0), texelFetch(paths_sampler, ivec2(HEADER + i + 1, piece), 0), clamp((f - t.x)/(t.y - t.x), 0.0, 1.0));
+}
+
+// Pixel coordinates, and the distance in front of the camera
+vec3 project(in vec3 p)
+{
+    vec3 d = p - uCamPos;
+    float z = dot(d, uCamDir);
+    vec2 ndc = vec2(dot(d, uCamX)*uResolution.y/uResolution.x, dot(d, uCamY))/(uTanHalfFov*max(1.0e-3, z));
+    return vec3((0.5*ndc + 0.5)*uResolution, z);
+}
+
+void main()
+{
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // (out of sight)
+    vLight = vec3(0.0);
+    vEnds = vec4(0.0);
+    vRadius = 1.0;
+
+    int piece = uFirst + gl_InstanceID/uEach;
+    int n = gl_InstanceID % uEach;
+    vec4 when = texelFetch(paths_sampler, ivec2(0, piece), 0);
+    vec4 color = texelFetch(paths_sampler, ivec2(1, piece), 0);
+    float age = uTime - when.x;
+    float life = when.y;
+    float radius = when.z;
+    if (age <= 0.0) return;
+
+    vec3 a, b, light;
+    if (n == 0)
+    {
+        // The fragment itself
+        float before = max(0.0, age - uShutter);
+        if (before >= life) return;
+        vec4 p = pathAt(piece, before/life), q = pathAt(piece, age/life);
+        a = p.xyz;
+        b = q.xyz;
+        float bright = random4(ivec2(piece, 0)).x; // (those made of hot metal are not all as hot)
+        light = uGlow*max(p.w, q.w)*mix(1.0, 0.15 + 1.5*bright*bright, color.a)*color.rgb*mix(vec3(1.0), vec3(1.0, 0.50, 0.25), color.a*min(1.0, age/life));
+    }
+    else
+    {
+        // A spark which it shed somewhere along its way
+        vec4 r = random4(ivec2(piece, n));
+        vec4 s = random4(ivec2(piece + 7919, n));
+        float shed = (float(n - 1) + r.x)/float(uEach - 1)*life;
+        float old = age - shed;
+        float lasts = mix(uLasts.x, uLasts.y, r.y*r.y);
+        if (old <= 0.0 || old >= lasts) return;
+        float dt = 0.02*life;
+        vec4 start = pathAt(piece, shed/life);
+        vec3 velocity = uKeeps*(pathAt(piece, (shed + dt)/life).xyz - start.xyz)/dt;
+        float y = 2.0*r.z - 1.0, angle = 6.2831853*r.w;
+        velocity += uSpeed*(0.3 + 1.2*s.x)*vec3(sqrt(1.0 - y*y)*vec2(cos(angle), sin(angle)), y).xzy;
+        vec3 final = uWind - vec3(0.0, uFalls*(0.5 + s.y), 0.0);
+        float before = max(0.0, old - uShutter);
+        a = start.xyz + final*before + (velocity - final)*(1.0 - exp(-uDrag*before))/uDrag;
+        b = start.xyz + final*old + (velocity - final)*(1.0 - exp(-uDrag*old))/uDrag;
+        float f = old/lasts;
+        float flicker = mix(1.0, 2.2*pow(random4(ivec2(piece*131 + n, int(floor(uTime*24.0 + 9.0*s.z)))).x, 3.0), uGlitter);
+        light = uSparkGlow*(0.4 + 1.2*s.w)*min(1.0, 2.0*start.w)*(1.0 - f*f)*flicker*uSparkColor*mix(vec3(1.0), vec3(1.0, 0.45, 0.22), f);
+        radius *= uSparkSize;
+    }
+    a += uOrigin;
+    b += uOrigin;
+    if (max(a.y, b.y) < uOrigin.y) return;
+
+    // Is it in front of everything else?
+    vec3 p = project(a), q = project(b);
+    if (min(p.z, q.z) < 0.02) return;
+    ivec2 texel = ivec2(q.xy/uResolution*uImageSize);
+    if (any(lessThan(texel, ivec2(0))) || any(greaterThanEqual(texel, ivec2(uImageSize)))) return;
+    float distance = length(b - uCamPos);
+    if (texelFetch(scene_sampler, texel, 0).a < distance) return;
+    float gas = texelFetch(gas_sampler, texel, 0).a;
+    if (gas < 0.0) light *= exp(-max(0.0, distance + gas)/uHidden);
+    light *= exp(-distance*(uAirScattering + uHazeExtinction));
+
+    // Those which are smaller than a pixel are fainter instead
+    float pixels = radius*uResolution.y/(2.0*uTanHalfFov*q.z);
+    vRadius = max(0.85, pixels);
+    vLight = light*min(1.0, pixels/vRadius);
+    vEnds = vec4(p.xy, q.xy);
+
+    vec2 along = q.xy - p.xy;
+    along = (dot(along, along) > 1.0e-4) ? normalize(along) : vec2(1.0, 0.0);
+    vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
+    vec2 pixel = ((corner.x < 0.0) ? p.xy : q.xy) + 2.0*vRadius*(corner.x*along + corner.y*vec2(-along.y, along.x));
+    gl_Position = vec4(2.0*pixel/uResolution - 1.0, 0.0, 1.0);
+}
+`,
+
+'render-sparks': `
+// The streak left by a spark (see render-sparks-vertex.glsl)
+
+flat in vec3  vLight;
+flat in vec4  vEnds;
+flat in float vRadius;
+layout(location = 0) out vec4 light_out;
+
+void main()
+{
+    vec2 p = gl_FragCoord.xy - vEnds.xy;
+    vec2 along = vEnds.zw - vEnds.xy;
+    vec2 d = p - along*clamp(dot(p, along)/max(1.0e-4, dot(along, along)), 0.0, 1.0);
+    light_out = vec4(vLight*exp(-2.0*dot(d, d)/(vRadius*vRadius)), 0.0);
+}
+`,
+
 'render-structure': `
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 // Drawing the city (see structure-common.glsl)
@@ -3098,6 +3290,7 @@ uniform sampler3D map_sampler;
 uniform sampler3D colors_sampler;     // colors of the walls in each column
 uniform sampler3D around_sampler;     // what covers the surrounding area: (water, plants, anything else)
 uniform float uAroundWidth;           // width of that in meters, or zero if it is not known
+uniform float uLights;                // brightness of windows and streets at night
 uniform vec2  uFlattened;             // distances from the center within which the shock wave has flattened and damaged whatever is outside the map
 
 // Normal of the side of a box through which a ray passes, given its direction, and the distances at which it crosses each of the three planes
@@ -3513,6 +3706,26 @@ float pattern(in float x, in float width, in float cover)
     return mix(sharp, cover, smoothstep(0.3, 1.0, width));
 }
 
+// Light from the rooms of a building at night, if the given fraction of them is lit. Once they are too small to see, this has to find the average over several of them. That
+// varies less the more there are, but never becomes completely uniform
+vec3 litRooms(in vec2 room, in vec2 pixel, in float lit, in float shade)
+{
+    vec2 detail = max(vec2(0.0), log2(1.6*pixel));
+    vec3 sum = vec3(0.0);
+    for (int n=ZERO; n<2; ++n)
+    {
+        vec2 number = exp2(floor(detail) + float(n));
+        vec3 r = hash3(ivec2(floor(room/number)) + 131*ivec2(1, 3)*(n + int(floor(detail.y))) + int(4096.0*shade));
+        float count = number.x*number.y;
+        float each = (count < 1.5) ? step(1.0 - lit, r.x)*(0.3 + 1.4*r.y*r.y) : 0.77*clamp(lit + (r.x - 0.5)*sqrt(5.0*lit*(1.0 - lit)/count), 0.0, 1.0);
+        vec3 color = mix(vec3(1.0, 0.56, 0.24), vec3(0.95, 0.90, 0.78), smoothstep(0.55, 0.8, r.z + 0.5*shade - 0.25));
+        float w = (n == 0) ? 1.0 - fract(max(detail.x, detail.y)) : fract(max(detail.x, detail.y));
+        sum += w*each*color;
+    }
+    return sum;
+}
+vec3 roomLight; // from the last wall to be looked up
+
 // The arrangement of windows on a wall, in one of several styles. Returns the fraction of the pixel covered by glass, and a random number for each window.
 //    at:     horizontal and vertical position, in meters
 //    shade:  a random number for each building
@@ -3526,6 +3739,13 @@ float windows(in vec2 at, in float pixel, in int material, in float shade, out f
     else if (material == CONCRETE && style < 0.35) { period = vec2(6.0, 3.6); cover = vec2(0.96, 0.46); } // continuous bands
     else if (material == CONCRETE && style < 0.55) { period = vec2(1.9, 3.6); cover = vec2(0.52, 0.90); } // vertical ribs
     vec2 x = at/period;
+    roomLight = vec3(0.0);
+    if (uLights > 0.0)
+    {
+        // (the staff of a few offices are all still at work, while other buildings are almost empty)
+        float busy = fract(17.3*shade + 0.31*float(material));
+        roomLight = uLights*litRooms(x, vec2(pixel)/period, (busy > 0.93) ? 0.7 : 0.03 + 0.26*busy*busy, fract(5.17*shade));
+    }
     pane = mix(hash2(floor(x) + 61.0*shade), 0.5, smoothstep(0.25, 0.8, pixel/period.x));
     return pattern(x.x, pixel/period.x, cover.x)*pattern(x.y, pixel/period.y, cover.y);
 }
@@ -3688,6 +3908,7 @@ Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 norm
         float flicker = 0.5 + 0.8*noise2(vec2(s.x + s.z, s.y*0.7 - 6.0*uTime)*0.35 + float(cell.x + cell.z));
         flames = FLAMES*state.b*flicker*(window > 0.0 || normal.y != 0.0 ? 1.0 : 0.35);
     }
+    if (window > 0.0 && !broken) flames += window*roomLight;
     return Surface(normal, albedo, flames, 0.0, window, pane, (material == GLASS) ? 0.14 : 0.06, broken);
 }
 #endif
@@ -3712,9 +3933,11 @@ Surface outskirtsSurface(in vec3 pos, in float dist, in ivec2 cell, in vec3 norm
         window = windows(vec2(dot(s.xz, vec2(-normal.z, normal.x)), s.y), pixel, MASONRY, r.z, pane);
     if (ruined) albedo = mix(vec3(0.23, 0.21, 0.19), wall, 0.2)*(0.6 + 0.7*r.y);
     if (normal.y < 0.5) albedo *= smoothstep(-6.0, 9.0, s.y - groundLevel(s.xz)); // (darker towards the bottom)
-    vec3 flames = (ruined && r.y < 0.12) ? FLAMES*(0.4 + 0.8*noise2(vec2(s.x + s.z, s.y - 6.0*uTime)*0.25 + 9.0*r.x)) : vec3(0.0);
+    vec3 flames = (ruined && r.y < 0.12) ? FLAMES*(0.4 + 0.8*noise2(vec2(s.x + s.z, s.y - 6.0*uTime)*0.25 + 9.0*r.x)) : ruined ? vec3(0.0) : window*roomLight;
     return Surface(normal, albedo, flames, 0.0, ruined ? 0.0 : window, pane, 0.06, ruined);
 }
+
+vec3 streetLight = vec3(0.0); // coming from the last piece of ground to be looked up
 
 // Color of the ground between the buildings, and how much of it is water. (The position is relative to the center, and pixel is the size of one there)
 vec3 cityGround(in vec2 xz, in vec3 elsewhere, in float pixel, out float water)
@@ -3734,6 +3957,12 @@ vec3 cityGround(in vec2 xz, in vec3 elsewhere, in float pixel, out float water)
         vec3 built = mix(mix(vec3(0.10, 0.10, 0.10), PARK, 0.3), mix(vec3(0.07, 0.065, 0.06), vec3(0.40, 0.37, 0.34), clamp(speckle - 0.15, 0.0, 1.0)), smoothstep(3.0, 14.0, pixel));
         if (length(xz) < uFlattened.x) built = vec3(0.20, 0.185, 0.165)*(0.6 + 0.8*speckle);
         water = smoothstep(0.35, 0.65, cover.x);
+        if (uLights > 0.0 && length(xz) > uFlattened.y)
+        {
+            // (streets and windows which are too small to see)
+            float spots = mix(smoothstep(0.80, 0.97, hash2(floor(xz/23.0) + 3.1))*6.0, 0.55, smoothstep(8.0, 23.0, pixel));
+            streetLight = uLights*(1.0 - water)*(1.0 - smoothstep(0.3, 0.7, cover.y))*(0.35 + 1.3*noise2(xz/700.0 + 9.0))*spots*vec3(0.42, 0.25, 0.11);
+        }
         far = mix(mix(built, PARK*(0.7 + 0.6*noise2(xz/130.0))*(0.7 + 0.6*noise2(xz/23.0)), smoothstep(0.3, 0.7, cover.y)), WATER, water);
     }
 
@@ -3761,6 +3990,13 @@ vec3 cityGround(in vec2 xz, in vec3 elsewhere, in float pixel, out float water)
         wet += weight*color.a;
     }
     water = wet;
+    if (uLights > 0.0)
+    {
+        // Lamps along the streets
+        vec2 lamp = fract(xz/31.0) - 0.5;
+        float pools = mix(exp(-14.0*dot(lamp, lamp)), 0.22, smoothstep(5.0, 25.0, pixel));
+        streetLight = (length(xz) > uFlattened.y) ? uLights*road*(0.10 + 1.1*pools)*vec3(0.50, 0.30, 0.13) : vec3(0.0);
+    }
 
     // Cars
     float visible = road*smoothstep(4.0, 1.0, pixel);
@@ -5175,11 +5411,13 @@ void kernel(in ivec3 X, out vec4 div_out)
 //////////////////////////////////////////////////////////////////////////////////////////////////////
 
 uniform sampler2D paths_sampler; // one column for each of them: its position at the start and at the end of the step, relative to the center of the floor, and how
-                                 // strongly it was burning. Then the radius of the trail
-uniform int  uFragments;         // how many there are
-uniform vec4 uGives;             // the fields in the middle of a trail
+                                 // strongly it was burning. Then the radius of its trail, and the fields in the middle of that
+uniform sampler2D lists_sampler; // one row for each tile: the numbers of those which could affect it (then negative)
 
+const int MOST = 24;
 const float UNCHANGED = -6.0e4;
+
+int listRow = -1;
 
 float lumps(in vec3 p)
 {
@@ -5202,16 +5440,25 @@ float lumps(in vec3 p)
 
 void kernel(in ivec3 X, out vec4 result)
 {
+    if (listRow < 0)
+    {
+        // (the number of the row comes along with the level of the tile)
+        listRow = brickLevel >> 2;
+        brickLevel = brickLevel & 3;
+    }
     vec3 x = (vec3(X) + 0.5)*brickVoxel();
     vec3 wsP = worldPosition(x);
     vec3 s = wsP - GRID_CENTER*uL;
     float voxel = brickVoxel()*uDL*dot(voxelSize(x), vec3(1.0/3.0));
-    float most = 0.0;
-    for (int n=ZERO; n<uFragments; ++n)
+    result = vec4(UNCHANGED);
+    for (int n=ZERO; n<MOST; ++n)
     {
-        vec4 a = texelFetch(paths_sampler, ivec2(n, 0), 0);
-        vec4 b = texelFetch(paths_sampler, ivec2(n, 1), 0);
-        float width = texelFetch(paths_sampler, ivec2(n, 2), 0).x;
+        vec4 four = texelFetch(lists_sampler, ivec2(n >> 2, listRow), 0);
+        int piece = int(((n & 3) == 0) ? four.x : ((n & 3) == 1) ? four.y : ((n & 3) == 2) ? four.z : four.w);
+        if (piece < 0) break;
+        vec4 a = texelFetch(paths_sampler, ivec2(piece, 0), 0);
+        vec4 b = texelFetch(paths_sampler, ivec2(piece, 1), 0);
+        float width = texelFetch(paths_sampler, ivec2(piece, 2), 0).x;
         vec3 along = b.xyz - a.xyz;
         float t = clamp(dot(s - a.xyz, along)/max(1.0e-9, dot(along, along)), 0.0, 1.0);
         float strength = mix(a.w, b.w, t);
@@ -5219,12 +5466,14 @@ void kernel(in ivec3 X, out vec4 result)
         if (strength <= 0.0 || d > 1.5*max(width, 1.3*voxel)) continue;
 
         // (the trail is never thinner than the grid can resolve, but then it contains less)
-        float radius = width*(0.4 + 0.6*strength)*(0.5 + lumps(s/(2.5*width) + 7.0*float(n)));
+        float radius = width*(0.4 + 0.6*strength)*(0.5 + lumps(s/(2.5*width) + 7.0*float(piece)));
         float wide = max(radius, 1.3*voxel);
-        most = max(most, smoothstep(1.0, 0.25, d/wide)*min(1.0, strength*2.0)*min(1.0, radius/wide + 0.3));
+        float amount = smoothstep(1.0, 0.25, d/wide)*min(1.0, strength*2.0)*min(1.0, radius/wide + 0.3);
+        if (amount <= 0.0) continue;
+        vec4 gives = texelFetch(paths_sampler, ivec2(piece, 3), 0);
+        result = max(result, mix(packFields(amount*gives, wsP.y), vec4(UNCHANGED), equal(gives, vec4(0.0))));
     }
-    result = vec4(UNCHANGED);
-    if (most > 0.0) result = toHalf(mix(packFields(most*uGives, wsP.y), vec4(UNCHANGED), equal(uGives, vec4(0.0))));
+    result = toHalf(result);
 }
 `,
 
@@ -5873,7 +6122,7 @@ void kernel(in ivec3 X, out vec4 state_out)
     float y = (float(X.y) + 0.5)*uStructureH;
     float top = map.w + map.x;
     bool filled = (map.x > 0.0 && y < top && y > map.w - 1.5*uStructureH);
-    if (material == 6) filled = (y > top - 2.0*uStructureH && y < max(top, map.w + uStructureH)); // the deck of a bridge
+    if (material == 6) filled = (y > top - max(uStructureH, 5.0) && y < max(top, map.w + uStructureH)); // the deck of a bridge
     if (!filled)
     {
         state_out = vec4(0.0);
