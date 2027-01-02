@@ -224,6 +224,104 @@ City.invent = function(seed, width, voxel)
 }
 
 ///////////////////////////////////////////////////////////////
+// An invented mountain
+///////////////////////////////////////////////////////////////
+
+/** Smooth noise, between -1 and 1 or so, which is different for each seed */
+City.noise = function(seed)
+{
+    let random = City.random(seed);
+    let table = Float32Array.from({length: 65536}, () => 2.0*random() - 1.0);
+    return (x, z) => {
+        let i = Math.floor(x), k = Math.floor(z);
+        let f = x - i, g = z - k;
+        f = f*f*(3.0 - 2.0*f);
+        g = g*g*(3.0 - 2.0*g);
+        let at = (i, k) => table[((i & 255) + 256*(k & 255))];
+        return (1.0 - g)*((1.0 - f)*at(i, k) + f*at(i + 1, k)) + g*((1.0 - f)*at(i, k + 1) + f*at(i + 1, k + 1));
+    };
+}
+
+/** The path which an avalanche would take: how far to the side it is, at a given distance from the center */
+City.gully = function(z) { return 70.0*Math.sin(z/520.0 + 0.6); }
+
+/** Make up one side of a valley: a snowy mountain, which rises towards -z, with a gully down the middle, a forest lower down, and a few houses at the bottom */
+City.mountain = function(seed, width, voxel)
+{
+    const FOOT = 620.0; // (where the slope starts)
+    let noise = City.noise(seed), random = City.random(seed + 1);
+    let smoothstep = (a, b, x) => { let t = Math.min(1.0, Math.max(0.0, (x - a)/(b - a))); return t*t*(3.0 - 2.0*t); };
+    let level = (x, z) => {
+        // Steeper towards the top, up to a ridge
+        let up = Math.max(0.0, FOOT - z);
+        let h = 0.24*up + 1.15e-4*up*up;
+        h = 1750.0*Math.tanh(h/1750.0);
+
+        // Crags, which run downhill, and the gully between them
+        let crags = 0.0, size = 1.0;
+        for (let n=0; n<5; ++n)
+        {
+            let s = Math.pow(2.03, n);
+            let ridge = 1.0 - 2.0*Math.abs(noise(x*s/620.0 + 7.1*n, z*s/1150.0 + 3.7*n));
+            crags += size*ridge;
+            size *= 0.47;
+        }
+        let gully = Math.exp(-Math.pow((x - City.gully(z))/190.0, 2.0));
+        let steep = smoothstep(0.0, 1500.0, up);
+        h += (26.0 + 190.0*steep)*(crags*(1.0 - 0.85*gully) + 0.3) - 130.0*gully*smoothstep(0.0, 500.0, up)*smoothstep(2700.0, 1700.0, up);
+        return Math.max(0.0, (h + 9.0*noise(x/150.0, z/150.0) + 4.0)*smoothstep(-60.0, 260.0, up) + 5.0*(1.0 + noise(x/210.0 + 5.0, z/210.0)));
+    };
+    const size = 512, across = 8192.0;
+    let terrain = { size: size, width: across, data: new Float32Array(size*size) };
+    for (let k=0, n=0; k<size; ++k)
+        for (let i=0; i<size; ++i, ++n) terrain.data[n] = level(((i + 0.5)/size - 0.5)*across, ((k + 0.5)/size - 0.5)*across);
+
+    let map = City.blank(width, voxel, 0.0);
+    map.terrain = terrain;
+    let [nx, nz] = map.size;
+    map.ground = new Float32Array(nx*nz);
+    for (let k=0, n=0; k<nz; ++k)
+        for (let i=0; i<nx; ++i, ++n)
+        {
+            map.ground[n] = City.groundLevel(terrain, (i + 0.5 - 0.5*nx)*voxel, (k + 0.5 - 0.5*nz)*voxel);
+            map.data[4*n + 3] = City.PARK;
+        }
+    map.height = 1e5;
+
+    // Houses, in a hamlet beside the path
+    for (let n=0; n<26; ++n)
+    {
+        let x = 330.0 + 460.0*random(), z = 700.0 + 330.0*random();
+        let a = 0.3 + 0.5*random(), u = 5.5 + 3.0*random(), v = 7.0 + 4.0*random();
+        let corner = (p, q) => [x + p*Math.cos(a) - q*Math.sin(a), z + p*Math.sin(a) + q*Math.cos(a)];
+        City.build(map, [[corner(-u, -v), corner(u, -v), corner(u, v), corner(-u, v)]], 7.0 + 3.0*random(), City.WOOD, random());
+    }
+
+    // The forest does not grow where avalanches usually come down, nor high up
+    const SPACING = Math.max(5.0, voxel);
+    let edge = 0.5*width;
+    for (let z=-edge; z<edge; z+=SPACING)
+        for (let x=-edge; x<edge; x+=SPACING)
+        {
+            let [px, pz] = [x + SPACING*(random() - 0.5), z + SPACING*(random() - 0.5)];
+            let chance = random(), tall = random();
+            let ground = City.groundLevel(terrain, px, pz);
+            let aside = Math.abs(px - City.gully(pz)) - 115.0 - 60.0*noise(px/170.0, pz/170.0 + 9.0) - 0.05*Math.max(0.0, pz + 200.0);
+            let dense = smoothstep(0.0, 60.0, aside)*smoothstep(640.0, 430.0, ground + 90.0*noise(px/260.0 + 3.0, pz/260.0))*smoothstep(-0.55, 0.05, noise(px/330.0 + 20.0, pz/330.0) + 0.25);
+            dense *= (pz > FOOT - 30.0) ? 0.06 : 1.0;
+            dense *= smoothstep(edge, 0.8*edge, Math.max(Math.abs(px), Math.abs(pz)) + 0.1*edge*noise(px/120.0, pz/120.0 + 40.0));
+            if (chance > 0.62*dense) continue;
+            let n = 4*(Math.floor(px/voxel + 0.5*nx) + nx*Math.floor(pz/voxel + 0.5*nz));
+            if (!(n >= 0 && n < map.data.length) || map.data[n] > 0.0) continue;
+            map.data.set([8.0 + 15.0*tall, City.TREE, random()], n);
+        }
+    let highest = 0.0;
+    for (let n=0; n<nx*nz; ++n) highest = Math.max(highest, map.ground[n] + map.data[4*n]);
+    map.height = 8*Math.ceil((highest/voxel + 2.0)/8);
+    return map;
+}
+
+///////////////////////////////////////////////////////////////
 // Real cities, from OpenStreetMap
 ///////////////////////////////////////////////////////////////
 
@@ -607,6 +705,7 @@ City.title = function(description)
 {
     if (description.model) return description.model;
     if (description.city) return City.packed[description.city] || City.places[description.city] || description.city;
+    if (description.mountain) return 'an invented mountain';
     return description.place ? description.place.name : 'an invented city';
 }
 
@@ -634,6 +733,7 @@ City.fetch = async function(description)
 * Make the map of a city from its description, as stored in the settings of a scene:
 *
 *   { seed, width, voxel }                       an invented city
+*   { mountain: seed, width, voxel }             an invented mountain
 *   { city, width, voxel }                       one of those which come with the program (see City.packed)
 *   { place: { name, lat, lon }, width, voxel }  anywhere else
 *   { model: name, size: [x, y, z], voxel }      not a city at all, but whatever shape is defined by structureSDF in the "collide" program
@@ -660,6 +760,7 @@ City.fromDescription = function(description, quality, bytes=Infinity)
             let N = description.size.map((x, a) => (a == 1) ? 8*Math.ceil(x/voxel/8) : 16*Math.ceil(x/voxel/16));
             map = { size: [N[0], N[2]], height: N[1], voxel: voxel, data: new Float32Array(4*N[0]*N[2]), dense: true };
         }
+        else if (description.mountain) map = City.mountain(description.mountain, description.width, voxel);
         else map = City.invent(description.seed, description.width, voxel);
         let structure = new Structure(map);
         if (structure.bytes() <= bytes || voxel > 16.0) return structure;

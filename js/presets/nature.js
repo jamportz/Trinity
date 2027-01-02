@@ -559,4 +559,144 @@ ${phase}`
     });
 }
 
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// An avalanche
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+{
+    let { solver: grid, camera } = place([1728, 960, 2592], [144, 80, 216], { pos: [-640, 165, 1830], tar: [40, 330, -250], fov: 40 });
+    Presets.add('Avalanche', {
+        group: 'Nature',
+        description: 'A slab of snow comes loose near the top of a mountain. It turns into a cloud of powder, which is heavier than air, and picks up more on its way down.',
+        solver: Object.assign({}, physics, grid, {
+            timestep: 0.16, pace: 15.0, max_time: 75.0, start_paused: true, start_label: 'Release', air_temperature: 266.0, billow_size: 5.0, billows: 2.0, billow_contrast: 0.0, heat_smoothing: 0.0,
+            structure: { mountain: 11, width: 2400, voxel: 5.0 },
+            channels: ['temperature', null, null, 'snow']
+        }),
+        renderer: Object.assign({}, appearance, { sunLatitude: 31.0, sunLongitude: 158.0, turbidity: 1.3, clouds: 0.12, air: 0.8, exposure: 1.7, contrast: 1.3, saturation: 1.15, highlights: 0.6, multiple_scattering: 1.5, groundColor: [0.80, 0.82, 0.86] }),
+        parameters: {},
+        camera: camera,
+        programs: {
+common: `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// An avalanche of powder snow, in SI units (meters, seconds, Kelvin).
+//
+// Snow which is stirred up into the air makes it several times heavier, so it pours downhill. Where it is fast enough it stirs up more, and grows. The fields are:
+//    T.a:  concentration of snow in the air
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+uniform float slab_size;      // {"name":"slab_size", "label":"Width of what comes loose (m)", "min":50.0, "max":800.0, "step":1.0, "default":440.0}
+uniform float slab_depth;     // {"name":"slab_depth", "label":"How much of it (m)", "min":2.0, "max":120.0, "step":0.1, "default":65.0}
+uniform float slab_distance;  // {"name":"slab_distance", "label":"How far up the slope (m)", "min":300.0, "max":1200.0, "step":1.0, "default":960.0}
+uniform float snow_weight;    // {"name":"snow_weight", "label":"Weight of snow in the air", "min":0.0, "max":10.0, "step":0.01, "default":4.0}
+uniform float loose_snow;     // {"name":"loose_snow", "label":"Loose snow on the slope", "min":0.0, "max":4.0, "step":0.01, "default":1.0}
+uniform float settling;       // {"name":"settling", "label":"How fast it settles (1/s)", "min":0.0, "max":1.0, "step":0.001, "default":0.018}
+uniform float snow_opacity;   // {"name":"snow_opacity", "label":"Thickness of snow", "min":0.0, "max":0.5, "step":0.001, "default":0.16}
+
+void init() {}
+
+// Position relative to the center of the floor
+vec3 fromCenter(in vec3 wsP, in vec3 L) { return wsP - vec3(0.5*L.x, 0.0, 0.5*L.z); }
+
+// Where the gully is (the same as City.gully, in js/city.js)
+float gully(in float z) { return 70.0*sin(z/520.0 + 0.6); }
+${noise}`,
+
+initial: `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// The air is still
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void initial_conditions${arguments_.initial}{
+    v = vec3(0.0);
+    T = vec4(0.0);
+}
+`,
+
+inject: `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Snow comes loose, and is stirred up
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void inject${arguments_.inject}{
+    vec3 X = fromCenter(wsP, L);
+    float height = X.y - groundLevel(X.xz);
+    float layer = max(1.3*dL, 12.0);
+
+    // Trees and houses slow down the wind
+    vec4 things = sampleStructure(X);
+    v /= 1.0 + 0.012*things.r*length(v)*timestep;
+    if (height < 0.0) return;
+
+    // The slab breaks off along a line, and then slides away
+    if (time < 5.0)
+    {
+        vec2 q = vec2(X.x - gully(-slab_distance), -slab_distance - X.z - 40.0*noise(vec3(X.x/90.0, 0.0, 2.0)));
+        float slab = smoothstep(0.5*slab_size, 0.4*slab_size, abs(q.x))*smoothstep(20.0, -10.0, q.y)*smoothstep(-0.55*slab_size, -0.4*slab_size, q.y);
+        float deep = max(layer, slab_depth);
+        slab *= smoothstep(deep, 0.6*deep, height)*smoothstep(5.0, 3.0, time)*(1.0 + 0.9*fbm(X/45.0 + 0.4*time));
+        Tinflow.a += 1.1*slab*slab_depth/deep*max(0.0, 2.0 - T.a);
+    }
+
+    // Strong gusts along the ground pick up more, as long as there is some left
+    if (height < layer)
+    {
+        float gust = max(0.0, length(v) - 7.0);
+        float cover = smoothstep(-20.0, 60.0, X.y - 22.0)*loose_snow*(1.0 + 1.1*noise(vec3(X.x, 0.0, X.z)/55.0));
+        Tinflow.a += 0.085*gust*cover*(12.0/layer)*max(0.0, 1.0 - 0.4*T.a);
+    }
+    T.a *= exp(-timestep*settling*(1.0 + 4.0*smoothstep(3.0*layer, 0.0, height)*smoothstep(9.0, 2.0, length(v))*smoothstep(8.0, 20.0, time)));
+}
+`,
+
+influence: `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Forces, and density of the gas
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// Density relative to the surrounding air (optional function)
+float fluidDensity(in vec3 wsP, in float time, in vec3 L, in float dL, in vec4 T, in vec3 medium)
+{
+    return 1.0 + snow_weight*max(0.0, T.a);
+}
+
+vec3 externalForces${arguments_.forces}{
+    return vec3(0.0, uGravity*(1.0/fluidDensity(wsP, time, L, dL, T, medium) - 1.0), 0.0);
+}
+`,
+
+collide: collide,
+
+render: `
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+// Specify the appearance of the snow, in the air and on the ground
+//////////////////////////////////////////////////////////////////////////////////////////////////////
+
+vec3 temperatureToEmission(in vec4 T) { return vec3(0.0); }
+
+// Specify the medium density (extinction) and albedo in terms of the advected fields (optional function)
+void mediumFromFields(in vec3 wsP, in float time, in vec3 L, in float dL, in vec4 T,
+                      inout vec3 medium, inout vec3 mediumAlbedo)
+{
+    medium = vec3(snow_opacity*max(0.0, T.a)*smoothstep(0.01, 0.2, T.a));
+    mediumAlbedo = vec3(0.985, 0.988, 0.992);
+}
+
+// Change the color of the ground (optional function)
+void groundRemap(in vec3 X, in float time, inout vec3 albedo)
+{
+    // Rock shows wherever it is too steep for snow to stay
+    const float e = 14.0;
+    float h = groundLevel(X.xz);
+    vec2 slope = vec2(groundLevel(X.xz + vec2(e, 0.0)) - groundLevel(X.xz - vec2(e, 0.0)), groundLevel(X.xz + vec2(0.0, e)) - groundLevel(X.xz - vec2(0.0, e)))/(2.0*e);
+    float steep = length(slope) + 0.28*noise(vec3(X.x/34.0, h/16.0, X.z/34.0)) + 0.16*noise(vec3(X.x/11.0, h/5.0, X.z/11.0));
+    vec3 rock = mix(vec3(0.17, 0.155, 0.145), vec3(0.34, 0.31, 0.28), 0.5 + 0.6*noise(vec3(X.x/60.0, h/9.0, X.z/60.0)));
+    vec3 snow = vec3(0.80, 0.82, 0.86)*(1.0 + 0.05*noise(X/40.0));
+    albedo = mix(snow, rock, smoothstep(1.02, 1.22, steep));
+}
+${phase}`
+        }
+    });
+}
+
 })();
