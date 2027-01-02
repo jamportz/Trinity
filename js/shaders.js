@@ -2011,7 +2011,7 @@ uniform ivec3 uFluenceN;
 // is only the surface, which is not shaded by the gas below it. So there is an upper limit to this
 const float THICKEST = 1.0;
 
-float thickness(in vec3 x, in float voxel)
+float extinctionNear(in vec3 x, in float voxel)
 {
     if (uHasLook)
     {
@@ -2035,7 +2035,7 @@ float depthTowards(in vec3 x, in vec3 dir, in int steps, in float first, in floa
     float dt = first;
     for (int n=ZERO; n<steps; ++n)
     {
-        depth += dt*thickness(x + (t + 0.5*dt)*through, voxel);
+        depth += dt*extinctionNear(x + (t + 0.5*dt)*through, voxel);
         t += dt;
         dt *= growth;
     }
@@ -2043,7 +2043,7 @@ float depthTowards(in vec3 x, in vec3 dir, in int steps, in float first, in floa
     return depth;
 }
 
-float brightness(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
+float meanFluence(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
 
 // Indirect light reaching a point, relative to that in the table. The table is too coarse to contain the shading of small features, so look for
 // whatever is in the way close by, in the direction from which most of the light comes
@@ -2051,8 +2051,8 @@ float shelter(in vec3 uvw, in vec3 x)
 {
     vec2 e = vec2(1.0, 0.0);
     vec3 n = 1.0/vec3(uFluenceN);
-    float mean = brightness(uvw);
-    vec3 change = vec3(brightness(uvw + e.xyy*n) - brightness(uvw - e.xyy*n), brightness(uvw + e.yxy*n) - brightness(uvw - e.yxy*n), brightness(uvw + e.yyx*n) - brightness(uvw - e.yyx*n));
+    float mean = meanFluence(uvw);
+    vec3 change = vec3(meanFluence(uvw + e.xyy*n) - meanFluence(uvw - e.xyy*n), meanFluence(uvw + e.yxy*n) - meanFluence(uvw - e.yxy*n), meanFluence(uvw + e.yyx*n) - meanFluence(uvw - e.yyx*n));
     float steepness = length(change);
     float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
     if (directed < 0.02) return 1.0;
@@ -3808,7 +3808,17 @@ vec3 windowRadiance(in vec3 pos, in vec3 dir, in vec3 E, in vec3 facing, in Surf
                         + facing*6.0*pow(max(0.0, dot(r, ray)), 40.0));
 }
 
-const vec3 FLAMES = vec3(0.55, 0.14, 0.018); // light of a building on fire (not quite as bright as a wall in the sun)
+const vec3 FLAMES = vec3(0.55, 0.14, 0.018); // average light of a building on fire (not quite as bright as a wall in the sun)
+
+// How that varies over a surface, given the size of a pixel there. (corner says how close this is to the edges of a block, so that the fire does not look like a set of squares)
+vec3 flamesAt(in vec3 s, in vec3 normal, in float corner, in float seed, in float pixel)
+{
+    vec2 p = (normal.y != 0.0) ? s.xz + vec2(0.0, 2.0*uTime) : vec2(s.x + s.z, 0.55*s.y - 5.0*uTime);
+    float n = 0.62*noise2(0.42*p + seed) + 0.38*noise2(vec2(1.27, 1.15)*p - 3.0*seed);
+    float heat = smoothstep(0.32, 0.80, n + 0.16 - 0.30*corner*corner);
+    heat = mix(heat, 0.42, smoothstep(1.5, 6.0, pixel));
+    return 2.4*heat*mix(vec3(0.50, 0.075, 0.006), vec3(0.62, 0.20, 0.032), heat);
+}
 
 #ifdef HAS_MODEL
 Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 normal)
@@ -3915,8 +3925,8 @@ Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 norm
     vec3 flames = vec3(0.0);
     if (state.b > 0.0)
     {
-        float flicker = 0.5 + 0.8*noise2(vec2(s.x + s.z, s.y*0.7 - 6.0*uTime)*0.35 + float(cell.x + cell.z));
-        flames = FLAMES*state.b*flicker*(window > 0.0 || normal.y != 0.0 ? 1.0 : 0.35);
+        vec3 f = abs(s/uStructureH + 0.5*vec3(uStructureN)*vec3(1.0, 0.0, 1.0) - vec3(cell) - 0.5)*(1.0 - abs(normal));
+        flames = flamesAt(s, normal, 2.0*max(f.x, max(f.y, f.z)), float((cell.x*7 + cell.z*13) & 63), pixel)*state.b*(window > 0.0 || normal.y != 0.0 ? 1.0 : 0.35);
     }
     if (window > 0.0 && !broken) flames += window*roomLight;
     return Surface(normal, albedo, flames, 0.0, window, pane, (material == GLASS) ? 0.14 : 0.06, broken);
@@ -4368,17 +4378,17 @@ vec3 selfShadow(in vec3 pos, in float xi)
     return exp(-depth);
 }
 
-float brightness(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
+float meanFluence(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
 
 // Indirect light reaching a point, relative to that in the table. The table is too coarse to contain the shading of small features, so look for
 // whatever is in the way close by, in the direction from which most of the light comes
 float shelter(in vec3 pos, in float xi)
 {
     vec3 uvw = toVolume(pos);
-    float mean = brightness(uvw);
+    float mean = meanFluence(uvw);
     vec2 e = vec2(1.0, 0.0);
     vec3 n = 1.0/vec3(uFluenceN);
-    vec3 change = vec3(brightness(uvw + e.xyy*n) - brightness(uvw - e.xyy*n), brightness(uvw + e.yxy*n) - brightness(uvw - e.yxy*n), brightness(uvw + e.yyx*n) - brightness(uvw - e.yyx*n));
+    vec3 change = vec3(meanFluence(uvw + e.xyy*n) - meanFluence(uvw - e.xyy*n), meanFluence(uvw + e.yxy*n) - meanFluence(uvw - e.yxy*n), meanFluence(uvw + e.yyx*n) - meanFluence(uvw - e.yyx*n));
     float steepness = length(change);
     float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
     if (directed < 0.02) return 1.0;
@@ -5311,7 +5321,7 @@ CORRECT(correct_u, 0, x, vec3(0.5, 0.0, 0.0))
 CORRECT(correct_v, 1, y, vec3(0.0, 0.5, 0.0))
 CORRECT(correct_w, 2, z, vec3(0.0, 0.0, 0.5))
 
-vec3 acceleration(in vec3 x)
+vec3 forceOnGas(in vec3 x)
 {
     vec3 invN = 1.0/vec3(uN);
     vec3 uvw = x*invN;
@@ -5354,7 +5364,7 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 impulse_out)
     vec3 xu = vec3(X) + vec3(0.0, 0.5, 0.5);
     vec3 xv = vec3(X) + vec3(0.5, 0.0, 0.5);
     vec3 xw = vec3(X) + vec3(0.5, 0.5, 0.0);
-    vec3 impulse = uImplicit*uDt*vec3(acceleration(xu).x, acceleration(xv).y, acceleration(xw).z);
+    vec3 impulse = uImplicit*uDt*vec3(forceOnGas(xu).x, forceOnGas(xv).y, forceOnGas(xw).z);
     V_out = toHalf(vec4(uMomentumKept*vec3(correct_u(xu), correct_v(xv), correct_w(xw)) + impulse, 0.0));
     impulse_out = toHalf(vec4(impulse, 0.0));
 }

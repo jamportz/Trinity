@@ -48,17 +48,17 @@ vec3 selfShadow(in vec3 pos, in float xi)
     return exp(-depth);
 }
 
-float brightness(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
+float meanFluence(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
 
 // Indirect light reaching a point, relative to that in the table. The table is too coarse to contain the shading of small features, so look for
 // whatever is in the way close by, in the direction from which most of the light comes
 float shelter(in vec3 pos, in float xi)
 {
     vec3 uvw = toVolume(pos);
-    float mean = brightness(uvw);
+    float mean = meanFluence(uvw);
     vec2 e = vec2(1.0, 0.0);
     vec3 n = 1.0/vec3(uFluenceN);
-    vec3 change = vec3(brightness(uvw + e.xyy*n) - brightness(uvw - e.xyy*n), brightness(uvw + e.yxy*n) - brightness(uvw - e.yxy*n), brightness(uvw + e.yyx*n) - brightness(uvw - e.yyx*n));
+    vec3 change = vec3(meanFluence(uvw + e.xyy*n) - meanFluence(uvw - e.xyy*n), meanFluence(uvw + e.yxy*n) - meanFluence(uvw - e.yxy*n), meanFluence(uvw + e.yyx*n) - meanFluence(uvw - e.yyx*n));
     float steepness = length(change);
     float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
     if (directed < 0.02) return 1.0;

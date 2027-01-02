@@ -48,7 +48,7 @@ CORRECT(correct_u, 0, x, vec3(0.5, 0.0, 0.0))
 CORRECT(correct_v, 1, y, vec3(0.0, 0.5, 0.0))
 CORRECT(correct_w, 2, z, vec3(0.0, 0.0, 0.5))
 
-vec3 acceleration(in vec3 x)
+vec3 forceOnGas(in vec3 x)
 {
     vec3 invN = 1.0/vec3(uN);
     vec3 uvw = x*invN;
@@ -91,7 +91,7 @@ void kernel(in ivec3 X, out vec4 V_out, out vec4 impulse_out)
     vec3 xu = vec3(X) + vec3(0.0, 0.5, 0.5);
     vec3 xv = vec3(X) + vec3(0.5, 0.0, 0.5);
     vec3 xw = vec3(X) + vec3(0.5, 0.5, 0.0);
-    vec3 impulse = uImplicit*uDt*vec3(acceleration(xu).x, acceleration(xv).y, acceleration(xw).z);
+    vec3 impulse = uImplicit*uDt*vec3(forceOnGas(xu).x, forceOnGas(xv).y, forceOnGas(xw).z);
     V_out = toHalf(vec4(uMomentumKept*vec3(correct_u(xu), correct_v(xv), correct_w(xw)) + impulse, 0.0));
     impulse_out = toHalf(vec4(impulse, 0.0));
 }

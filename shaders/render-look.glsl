@@ -21,7 +21,7 @@ uniform ivec3 uFluenceN;
 // is only the surface, which is not shaded by the gas below it. So there is an upper limit to this
 const float THICKEST = 1.0;
 
-float thickness(in vec3 x, in float voxel)
+float extinctionNear(in vec3 x, in float voxel)
 {
     if (uHasLook)
     {
@@ -45,7 +45,7 @@ float depthTowards(in vec3 x, in vec3 dir, in int steps, in float first, in floa
     float dt = first;
     for (int n=ZERO; n<steps; ++n)
     {
-        depth += dt*thickness(x + (t + 0.5*dt)*through, voxel);
+        depth += dt*extinctionNear(x + (t + 0.5*dt)*through, voxel);
         t += dt;
         dt *= growth;
     }
@@ -53,7 +53,7 @@ float depthTowards(in vec3 x, in vec3 dir, in int steps, in float first, in floa
     return depth;
 }
 
-float brightness(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
+float meanFluence(in vec3 uvw) { return dot(textureLod(fluence_sampler, uvw, 0.0).rgb, vec3(1.0/3.0)); }
 
 // Indirect light reaching a point, relative to that in the table. The table is too coarse to contain the shading of small features, so look for
 // whatever is in the way close by, in the direction from which most of the light comes
@@ -61,8 +61,8 @@ float shelter(in vec3 uvw, in vec3 x)
 {
     vec2 e = vec2(1.0, 0.0);
     vec3 n = 1.0/vec3(uFluenceN);
-    float mean = brightness(uvw);
-    vec3 change = vec3(brightness(uvw + e.xyy*n) - brightness(uvw - e.xyy*n), brightness(uvw + e.yxy*n) - brightness(uvw - e.yxy*n), brightness(uvw + e.yyx*n) - brightness(uvw - e.yyx*n));
+    float mean = meanFluence(uvw);
+    vec3 change = vec3(meanFluence(uvw + e.xyy*n) - meanFluence(uvw - e.xyy*n), meanFluence(uvw + e.yxy*n) - meanFluence(uvw - e.yxy*n), meanFluence(uvw + e.yyx*n) - meanFluence(uvw - e.yyx*n));
     float steepness = length(change);
     float directed = smoothstep(0.05, 0.6, steepness/max(1.0e-9, mean));
     if (directed < 0.02) return 1.0;
