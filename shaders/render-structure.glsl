@@ -487,7 +487,7 @@ vec3 windowRadiance(in vec3 pos, in vec3 dir, in vec3 E, in vec3 facing, in Surf
                         + facing*6.0*pow(max(0.0, dot(r, ray)), 40.0));
 }
 
-const vec3 FLAMES = vec3(0.85, 0.24, 0.035); // light of a building on fire (about as bright as a wall in the sun)
+const vec3 FLAMES = vec3(0.55, 0.14, 0.018); // light of a building on fire (not quite as bright as a wall in the sun)
 
 #ifdef HAS_MODEL
 Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 normal)

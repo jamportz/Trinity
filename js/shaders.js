@@ -127,7 +127,7 @@ vec3 billows(in vec3 uvw, out float deep, out float near, out vec3 outwards)
     lod += log2(6.1);
     vec3 small = max(uBillowWeights.x*textureLod(billows_sampler, 6.1*c0.zxy, lod.x).xyz, uBillowWeights.y*textureLod(billows_sampler, 6.1*c1.zxy, lod.y).xyz);
     deep = dot(1.0 - large, vec3(0.50, 0.27, 0.14)) + dot(1.0 - small.xy, vec2(0.08, 0.04));
-    float shift = (deep - 0.28)*surface.w*uBillowDepth*uBillowSize; // (on average, the surface stays where it was)
+    float shift = (deep - 0.33)*surface.w*uBillowDepth*uBillowSize; // (on average, the surface stays where it was)
     shift = min(shift, 0.6*max(0.0, floor_)/max(0.25, surface.y));  // (creases should not go all the way through a layer of dust)
     deep *= surface.w*min(1.0, uBillowDepth);
     return shift*surface.xyz/(size*vec3(uN));
@@ -3578,7 +3578,7 @@ vec3 windowRadiance(in vec3 pos, in vec3 dir, in vec3 E, in vec3 facing, in Surf
                         + facing*6.0*pow(max(0.0, dot(r, ray)), 40.0));
 }
 
-const vec3 FLAMES = vec3(0.85, 0.24, 0.035); // light of a building on fire (about as bright as a wall in the sun)
+const vec3 FLAMES = vec3(0.55, 0.14, 0.018); // light of a building on fire (not quite as bright as a wall in the sun)
 
 #ifdef HAS_MODEL
 Surface structureSurface(in vec3 pos, in float dist, in ivec3 cell, in vec3 normal)
@@ -4446,7 +4446,8 @@ void kernel(in ivec3 X, out vec4 result)
 
 'sim-billows': `
 // A tiling pattern of rounded bumps with creases between them, like the surface of a cauliflower. This is the height of a crowd of
-// overlapping balls of various sizes, at three scales: with 8, 16 and 32 of them across the texture. See billows.glsl for its use.
+// overlapping balls of various sizes, which have been squashed and bent out of shape, at three scales: with 8, 16 and 32 of them across the texture.
+// See billows.glsl for its use.
 
 uvec3 random(in ivec3 cell, in int count, in int seed)
 {
@@ -4459,9 +4460,25 @@ uvec3 random(in ivec3 cell, in int count, in int seed)
     return q;
 }
 
+vec3 smoothNoise(in vec3 p, in int count, in int seed)
+{
+    ivec3 i = ivec3(floor(p));
+    vec3 f = p - vec3(i);
+    f = f*f*(3.0 - 2.0*f);
+    vec3 sum = vec3(0.0);
+    for (int n=0; n<8; ++n)
+    {
+        ivec3 o = ivec3(n & 1, (n >> 1) & 1, n >> 2);
+        vec3 w = mix(1.0 - f, f, vec3(o));
+        sum += w.x*w.y*w.z*vec3(random(i + o, count, seed) >> 8u)/8388608.0;
+    }
+    return sum - 1.0;
+}
+
 float height(in vec3 uvw, in int count, in int seed)
 {
     vec3 p = uvw*float(count);
+    p += 0.35*smoothNoise(p, count, seed + 40) + 0.5*smoothNoise(0.5*p, count/2, seed + 50);
     ivec3 i = ivec3(floor(p));
     float highest = 0.0;
     for (int k=-1; k<=1; ++k)
@@ -4471,7 +4488,7 @@ float height(in vec3 uvw, in int count, in int seed)
         ivec3 cell = i + ivec3(i0, j, k);
         uvec3 q = random(cell, count, seed);
         vec3 d = p - vec3(cell) - vec3(q >> 8u)/16777216.0;
-        float radius = 0.62 + 0.38*float((q.x ^ q.y) & 255u)/255.0;
+        float radius = 0.35 + 0.65*pow(float((q.x ^ q.y) & 255u)/255.0, 0.7);
         highest = max(highest, radius*radius - dot(d, d));
     }
     return sqrt(highest);

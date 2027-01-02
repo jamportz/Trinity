@@ -465,12 +465,30 @@ function insert(program, line, code)
     return program.slice(0, i) + code + program.slice(i);
 }
 
-const cityCommon = insert(common, '"default":0.35}\n', `
+// Replace part of a program
+function replace(program, old, code)
+{
+    if (!program.includes(old)) throw new Error('missing code: ' + old);
+    return program.replace(old, () => code);
+}
+
+// (here the air is dry, since the smoke from fires needs one of the four fields)
+const cityCommon = replace(insert(replace(common, /uniform float humidity;.*\n/.exec(common)[0], ''), '"default":0.3}\n', `
 // City
 uniform float building_dust;  // {"name":"building_dust", "label":"Dust from falling buildings", "min":0.0, "max":4.0, "step":0.01, "default":1.0}
 uniform float fire_heat;      // {"name":"fire_heat", "label":"Heat of fires", "min":0.0, "max":4.0, "step":0.01, "default":1.0}
 uniform float fire_smoke;     // {"name":"fire_smoke", "label":"Smoke from fires", "min":0.0, "max":4.0, "step":0.01, "default":1.0}
-`);
+uniform vec3 soot_color;      // {"name":"soot_color", "label":"Color of smoke from fires", "default":[0.30, 0.27, 0.25]}
+`), 'T.a:  water content of the air, relative to that at the ground', 'T.a:  concentration of smoke from burning buildings');
+
+const cityInitial = replace(initial, 'vec4(0.0, 0.0, 0.0, exp(-wsP.y/2300.0))', 'vec4(0.0)');
+
+const cityRender = replace(replace(render, /    \/\/ Water condenses where[^]*?saturation\);\n/.exec(render)[0], `    // Smoke from burning buildings
+    float soot = smoke_opacity*max(0.0, T.a)*smoothstep(0.005, 0.08, T.a);
+`), `    medium = smoke + dust + water;
+    mediumAlbedo = (cold*(smoke*smoke_color + dust*dust_color) + water*vec3(0.99))/max(medium, vec3(1.0e-9));`,
+`    medium = smoke + dust + soot;
+    mediumAlbedo = cold*(smoke*smoke_color + dust*dust_color + soot*soot_color)/max(medium, vec3(1.0e-9));`);
 
 const cityInject = insert(inject, '    vec3 X = fromGroundZero(wsP, L);\n', `
     // The state of the buildings here: (solid fraction, fraction which just turned to dust, fire)
@@ -479,10 +497,14 @@ const cityInject = insert(inject, '    vec3 X = fromGroundZero(wsP, L);\n', `
     // Buildings slow down the wind
     v /= 1.0 + 0.02*city.r*length(v)*timestep;
 
-    // They turn to dust as they fall, and fires heat the air and fill it with smoke
-    T.b += 5.0*building_dust*city.g*max(0.0, 1.0 - 0.1*T.b);
-    Tinflow.r += fire_heat*900.0*city.b*max(0.0, 1.0 - T.r/1400.0);
-    Tinflow.g += fire_smoke*0.35*city.b;
+    // They turn to dust as they fall, and fires heat the air and fill it with smoke. None of this is even
+    if (city.g + city.b > 0.0)
+    {
+        float lumps = max(0.1, 1.0 + 1.8*fbm(vec3(X.x, X.y - 9.0*time, X.z)/16.0));
+        T.b += 5.0*building_dust*lumps*city.g*max(0.0, 1.0 - 0.1*T.b);
+        Tinflow.r += fire_heat*900.0*lumps*city.b*max(0.0, 1.0 - T.r/1400.0);
+        Tinflow.a += fire_smoke*lumps*city.b;
+    }
 `).replace('dust_lift*0.02*', 'dust_lift*0.006*');
 
 add('City', 'Trinity',
@@ -492,11 +514,12 @@ add('City', 'Trinity',
         description: 'What one of these bombs would do to a city. The shock wave, falling buildings, dust and fires are all simulated.',
         solver: Object.assign({}, physics, {
             max_timesteps: 100000, air_pressure: 1.013e5, air_temperature: 293.0, billow_size: 4.0,
-            structure: { city: 'new-york', width: 6000, voxel: 4.0 }, fire_speed: 3.0, always_label: true, start_paused: true, start_label: 'Detonate'
+            structure: { city: 'new-york', width: 6000, voxel: 4.0 }, fire_speed: 3.0, always_label: true, start_paused: true, start_label: 'Detonate',
+            channels: ['temperature', 'smoke', 'dust', 'soot']
         }),
         renderer: Object.assign({}, appearance, { sunLatitude: 20.0, sunLongitude: 205.0, sunColor: [1.15, 1.0, 0.82], turbidity: 3.0, clouds: 0.6, groundColor: [0.27, 0.27, 0.22], exposure: 1.8, highlights: 0.5, saturation: 1.2, contrast: 1.6, bloom: 0.05 }),
-        parameters: { humidity: 0.45, dust_color: [0.72, 0.64, 0.54], dust_weight: 0.04 },
-        programs: { common: cityCommon, initial, inject: cityInject, influence, collide, render }
+        parameters: { dust_color: [0.72, 0.64, 0.54], dust_weight: 0.04 },
+        programs: { common: cityCommon, initial: cityInitial, inject: cityInject, influence, collide, render: cityRender }
     });
 
 })();
