@@ -416,7 +416,13 @@ uniform int ZERO; // (this is never set. Starting a loop from it stops compilers
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.readFBO);
         gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.glName, 0, layer);
         gl.readBuffer(gl.COLOR_ATTACHMENT0);
-        gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, out);
+        if (this.info.type == gl.UNSIGNED_BYTE)
+        {
+            let bytes = new Uint8Array(4*w*h);
+            gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+            for (let n=0; n<bytes.length; ++n) out[n] = bytes[n]/255.0;
+        }
+        else gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, out);
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
         return out;
     }

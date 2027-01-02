@@ -485,7 +485,7 @@ const cityInject = insert(inject, '    vec3 X = fromGroundZero(wsP, L);\n', `
 `).replace('dust_lift*0.02*', 'dust_lift*0.006*');
 
 add('City', 'Trinity',
-    { N: [176, 144, 176], size: 3168.0, stretch: [2.25, 1.6, 2.25], core: [0.6, 0.7, 0.6], smallest: 0.45, growing: 1.2, blast: 3.6, spreading: 40.0, timestep: 0.125, duration: 80.0, camera: { pos: [-1254.0, 420.0, 1696.0], tar: [0.0, 390.0, 0.0] }, closeness: 0.4 },
+    { N: [176, 144, 176], size: 3168.0, stretch: [2.25, 1.6, 2.25], core: [0.6, 0.7, 0.6], smallest: 0.45, growing: 1.2, blast: 2.0, spreading: 40.0, timestep: 0.125, duration: 80.0, camera: { pos: [-1254.0, 420.0, 1696.0], tar: [0.0, 390.0, 0.0] }, closeness: 0.4 },
     {
         group: 'Nuclear',
         description: 'What one of these bombs would do to a city. The shock wave, falling buildings, dust and fires are all simulated.',

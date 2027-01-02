@@ -330,7 +330,7 @@ Structure.prototype.followShock = function(solver, dt, peak)
 {
     let front = solver.blast && solver.blast.front;
     if (front) front = Object.assign({}, front, { pressure: peak*front.pressure });
-    if (!this.shock && front && front.left && front.pressure > 0.0) this.shock = { radius: front.radius, pressure: front.pressure };
+    if (!this.shock && front && (front.left || !solver.blasting) && front.pressure > 0.0) this.shock = { radius: front.radius, pressure: front.pressure };
     let { radius: reached, pressure: strength } = this.shock || front || { radius: 0.0, pressure: 0.0 };
     this.flattened = [3.5e4, 1.4e4].map((least, n) => (strength > least) ? Math.max(this.flattened[n], reached) : this.flattened[n]);
     if (!this.shock) return [0.0, 0.0, 0.0];
